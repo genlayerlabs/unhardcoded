@@ -2335,8 +2335,10 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     " FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s",
                     (amount, tenant_id, scope_subject)).fetchone()
                 if flat:
-                    # Fail closed until an allowance is set; never reserve past it.
-                    exhausted = account is None or account[0] is None or account[0] <= account[1]
+                    # Fail closed until an allowance is set; zero refuses even when
+                    # a negative correction makes committed spend negative.
+                    exhausted = (account is None or account[0] is None or account[0] <= 0
+                                 or account[0] <= account[1])
                     if not exhausted:
                         amount = min(amount, account[0] - account[1])
                 else:

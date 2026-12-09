@@ -857,7 +857,11 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     store.shared_budget_account(81, "common", change=(0, Decimal("0"), Decimal("0")))
     assert store.reserve_scoped_budget(*args, "zero", 900, flat=True)[:2] == (
         store.SHARED_ALLOWANCE_EXHAUSTED, True)
-    store.shared_budget_account(81, "common", change=(1, Decimal("0.12"), Decimal("0")))
+    # A negative correction cannot make a zero allowance admit.
+    store.shared_budget_account(81, "common", change=(1, Decimal("0"), Decimal("-1")))
+    assert store.reserve_scoped_budget(*args, "negative", 900, flat=True)[:2] == (
+        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    store.shared_budget_account(81, "common", change=(2, Decimal("0.12"), Decimal("0")))
     outcomes = [store.reserve_scoped_budget(*args, f"r{i}", 900, flat=True)[0] for i in range(4)]
     assert outcomes == [None, None, None, store.SHARED_ALLOWANCE_EXHAUSTED]
     state = store.shared_budget_account(81, "common")
@@ -865,9 +869,9 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     # Settling below a reservation frees room; a lowered allowance stays exact.
     assert store.settle_subject_budget("r2", Decimal("0")) == (True, True)
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.10")
-    store.shared_budget_account(81, "common", change=(2, Decimal("0.10"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(3, Decimal("0.10"), Decimal("0")))
     assert store.reserve_scoped_budget(*args, "full", 900, flat=True)[0] == store.SHARED_ALLOWANCE_EXHAUSTED
-    store.shared_budget_account(81, "common", change=(3, Decimal("0.13"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(4, Decimal("0.13"), Decimal("0")))
     assert store.reserve_scoped_budget(*args, "last", 900, flat=True)[0] is None
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.13")
 

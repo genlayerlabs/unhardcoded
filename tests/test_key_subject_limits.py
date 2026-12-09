@@ -1202,7 +1202,7 @@ def test_shared_allowance_refuses_when_exhausted_and_follows_changes(monkeypatch
 
 
 @pytest.mark.parametrize("cost,status,expected", [
-    (None, 200, "0.050000000000"), (None, 500, "0.000000000000"), (0.01, 500, "0.010000000000")])
+    (None, 200, "0.050000000000"), (None, 500, "0.050000000000"), (0.01, 500, "0.010000000000")])
 def test_shared_allowance_unknown_cost_keeps_precharge(monkeypatch, cost, status, expected):
     require_host_store()
     monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
@@ -1213,6 +1213,34 @@ def test_shared_allowance_unknown_cost_keeps_precharge(monkeypatch, cost, status
     _set_allowance(client, "1")
     _post(client)
     assert Decimal(_allowance_state(client)["committed_usd"]) == Decimal(expected)
+
+
+def test_shared_allowance_unsent_call_releases_and_clamped_disconnect_keeps_precharge(monkeypatch):
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setattr(auth_proxy, "CLOUD_BUDGET_RESERVATION_USD", 0.05)
+    up = _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE},
+               upstream=_Upstream(lambda: _StreamResp(cost=0.03)))
+    client = TestClient(auth_proxy.app)
+    _set_allowance(client, "0.03")
+
+    async def disconnect():
+        resp = await auth_proxy.proxy("v1/chat/completions", _request())
+        await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        await resp.background()
+    asyncio.run(disconnect())
+    # The reservation was clamped to the 0.03 remaining; it is not raised to 0.05.
+    assert Decimal(_allowance_state(client)["committed_usd"]) == Decimal("0.03")
+    assert _live_reservations() == 0
+
+    def boom(*a, **k):
+        raise RuntimeError("bad request build")
+    monkeypatch.setattr(up, "build_request", boom)
+    _set_allowance(client, "1", revision=_allowance_state(client)["revision"])
+    before = Decimal(_allowance_state(client)["committed_usd"])
+    assert _post(client).status_code == 502
+    assert Decimal(_allowance_state(client)["committed_usd"]) == before
 
 
 def test_shared_allowance_composes_with_key_limit(monkeypatch):

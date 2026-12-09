@@ -4565,9 +4565,10 @@ async def proxy(path: str, request: Request) -> Response:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
                 elif shared_allowance:
-                    # Unknown cost on a served call keeps the precharge.
+                    # Once dispatched, an unknown total keeps the exact precharge,
+                    # whatever the status; only a call never sent is released.
                     _settle_reservation(cost_usd if cost_usd is not None
-                                        else 0.0 if status >= 400 or not upstream_started else None)
+                                        else None if upstream_started else 0.0)
                 else:
                     _settle_reservation(cost_usd if cost_usd is not None or status >= 400
                                         else reservation["amount"] if reservation else None)
@@ -4700,9 +4701,11 @@ async def proxy(path: str, request: Request) -> Response:
                 except Exception:
                     pass
                 if (client_gone_at is not None and not drain_complete and cost_usd is None
-                        and cost_basis != "unknown_total" and status < 400 and not shared_budget):
+                        and cost_basis != "unknown_total" and status < 400 and not shared_budget
+                        and not shared_allowance):
                     # Cut off before the usage event: never book a served call
-                    # as free. Same floor Cloud key budgets reserve per call.
+                    # as free. Same floor Cloud key budgets reserve per call; an
+                    # allowance scope keeps its actual (possibly clamped) precharge.
                     cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
 
             def _client_left() -> None:
