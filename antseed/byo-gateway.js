@@ -67,13 +67,15 @@ if (require.main === module && process.env.ANTSEED_BYO_TOKEN) {
   const snapshot = async () => {
     const [offers, status] = await Promise.all([
       pool.query(`SELECT peer_id, service, price_in, price_out, price_cached_in,
-                         max_concurrency, reputation, last_seen, last_reached_at, observed_at
+                         max_concurrency, reputation, last_seen, last_reached_at, observed_at,
+                         seller_stake_ants, seller_stake_observed_at
                   FROM peer_offers WHERE observed_at >= $1 LIMIT 10000`, [Date.now() - 900000]),
       pool.query(`SELECT pinned_peer_id, deposits_available, fetched_at
                   FROM buyer_status WHERE pid = $1`, [pid]),
     ]);
     return { peer_offers: offers.rows.map(row => ({ ...row, observed_at: Number(row.observed_at),
         last_reached_at: row.last_reached_at == null ? null : Number(row.last_reached_at),
+        seller_stake_observed_at: row.seller_stake_observed_at == null ? null : Number(row.seller_stake_observed_at),
         last_seen: row.last_seen == null ? null : Number(row.last_seen) })),
       buyer_status: status.rows[0] ? { ...status.rows[0], fetched_at: Number(status.rows[0].fetched_at) } : null };
   };

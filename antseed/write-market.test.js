@@ -9,7 +9,14 @@ test('browse writer preserves decision protocols and supports older announcement
   const peer = (id, protocols) => ({ peerId: id, providerPricing: {
     typesafe: { services: { 'jev-1.13': {inputUsdPerMillion: 0.05, outputUsdPerMillion: 0} } } },
     ...(protocols ? { providerServiceApiProtocols: {typesafe: {services: {'jev-1.13': protocols}}} } : {}) });
-  const input = JSON.stringify({peers: [peer('modern', ['typesafe-systemone']), peer('legacy'), peer('malformed', [7])]});
+  const verifiedAt = Date.now();
+  const input = JSON.stringify({peers: [
+    {...peer('modern', ['typesafe-systemone']), onChainPoolStakeAnts: 0, onChainStatsFetchedAt: verifiedAt},
+    {...peer('legacy'), stakeAmountUSDC: 5000},
+    {...peer('malformed', [7]), onChainPoolStakeAnts: '4000', onChainStatsFetchedAt: verifiedAt},
+    {...peer('stale'), onChainPoolStakeAnts: 4000, onChainStatsFetchedAt: verifiedAt - 1_000_000},
+    {...peer('verified'), onChainPoolStakeAnts: 1250.5, onChainStatsFetchedAt: verifiedAt},
+  ]});
   class Client {
     async connect() {}
     async end() {}
@@ -28,7 +35,8 @@ test('browse writer preserves decision protocols and supports older announcement
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(processMock.exitCode, undefined);
   const inserts = queries.filter(q => q.sql.startsWith('INSERT'));
-  assert.equal(inserts.length, 3);
+  assert.equal(inserts.length, 5);
+  assert.deepEqual(inserts.map(q => q.params[13]), [0, null, null, null, 1250.5]);
   assert.deepEqual(Array.from(inserts[0].params[12]), ['typesafe-systemone']);
   assert.equal(inserts[1].params[12], null);
   assert.equal(inserts[2].params[12], null);

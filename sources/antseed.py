@@ -283,6 +283,16 @@ async def _fetch_chain_balances(rpc_url: str, address: str) -> dict:
     return out
 
 
+def _fresh_seller_stake(row: dict, now_ms: int) -> float | None:
+    stake = row.get("seller_stake_ants")
+    observed = row.get("seller_stake_observed_at")
+    # Verified pool stake is denominated in ANTS (18 decimals on-chain).
+    if (type(stake) in (int, float) and 0 <= stake <= 2**256 / 1e18
+            and type(observed) is int and 0 <= now_ms - observed <= STALE_AFTER_S * 1000):
+        return float(stake)
+    return None
+
+
 class AntSeedSource:
     name = "antseed"
     poll_interval_s = 300
@@ -947,6 +957,7 @@ class AntSeedSource:
                 # read pointwise by the algebra as `field reputation_score`
                 # (config.live.lua). None when unreported -> field default.
                 "reputation_score": row.get("reputation"),
+                "seller_stake_ants": _fresh_seller_stake(row, now_ms),
                 # host-measured reliability for THIS route, stamped like price and
                 # read pointwise by the algebra (offer.success_rate, llm-router
                 # #14). None until observed -> algebra default/engine fallback.
