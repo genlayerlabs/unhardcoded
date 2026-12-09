@@ -198,6 +198,47 @@ docker compose --profile antseed up -d --build antseed
 The `model` field we send is the offer's wire id (the peer's service name),
 forwarded verbatim; AntSeed translates protocols and serves it.
 
+### Guided marketplace routing
+
+Guided route intents can set `peer_signals` for up to four marketplace
+providers and `provider_priority` for up to four distinct provider IDs.
+
+```json
+{
+  "targets": ["antseed|qwen3-235b-a22b", "openrouter|qwen3-235b-a22b"],
+  "provider_priority": ["antseed"],
+  "peer_signals": {
+    "antseed": {
+      "thresholds": {"reputation_score": 70, "seller_stake_ants": 1000},
+      "weights": {"success_rate": 0.6, "price_out": 0.4}
+    }
+  }
+}
+```
+
+| Signal | Threshold | Range |
+| --- | --- | --- |
+| `reputation_score` | Minimum | 0–100 |
+| `success_rate` | Minimum | 0–1 |
+| `latency_ms` | Maximum | 0–120,000 ms |
+| `price_in`, `price_out` | Maximum | 0–1,000 USD per million tokens, using effective ranking prices |
+| `seller_stake_ants` | Minimum | 0–1,000,000 ANTS in the seller pool |
+
+Each weight is between 0 and 1. The router scales each signal to the range
+0–1 using the bounds above, caps it at those bounds, and adds the weighted
+contribution to the goal score. Lower latency and prices contribute higher
+scores. An unknown value contributes zero and fails any threshold for that
+signal. Provider priority applies before within-provider ordering, with
+unlisted providers still eligible for fallback. Explicit targets still
+restrict which models can run. Ranking uses offers admitted by the source’s
+existing health, funding, and per-model seller limits.
+
+Preview includes the peer ID, score, and the six signal values for the
+first 20 ranked peer offers. Missing values are returned as `null`.
+Seller stake comes from the buyer's verified on-chain pool reading and
+expires with the marketplace freshness window. The same compiled terms
+apply to the route and any authorized per-task preferences.
+
 ### Private daily buyer spend
 
 Enable the sidecar's read-only listener with `ANTSEED_SPEND_TOKEN` (a dedicated

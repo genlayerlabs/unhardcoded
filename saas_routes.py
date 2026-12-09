@@ -17,6 +17,17 @@ from llm_router_host import ManagedProviderUnavailable
 from provider_connections import connections, credential_names, label
 
 _GOALS = ("reliability", "cost", "speed", "quality")
+# Signal bounds also define the scale of each weighted contribution.
+_PEER_SIGNALS = {
+    "reputation_score": ("ge", 100),
+    "success_rate": ("ge", 1),
+    "latency_ms": ("le", 120_000),
+    "price_in": ("le", 1_000),
+    "price_out": ("le", 1_000),
+    "seller_stake_ants": ("ge", 1_000_000),
+}
+_MAX_PROVIDERS = 4
+_MAX_PEER_EXPLANATIONS = 20
 
 _active = contextvars.ContextVar("saas_host", default=None)
 _revision = contextvars.ContextVar("saas_revision", default=None)
@@ -93,6 +104,40 @@ def finite(value):
     return round(value, 6) if isinstance(value, (float, int)) and math.isfinite(value) else None
 
 
+def _provider_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", value)
+
+
+def _peer_controls(intent, gates):
+    controls = intent.get("peer_signals", {})
+    if not isinstance(controls, dict) or len(controls) > _MAX_PROVIDERS:
+        raise ValueError("Configure peer signals for up to four providers.")
+    scores = []
+    for provider, config in controls.items():
+        if not _provider_id(provider) or not isinstance(config, dict) or config.keys() - {"thresholds", "weights"}:
+            raise ValueError("Choose valid provider peer signal settings.")
+        scope = ["provider_eq", provider]
+        for kind in ("thresholds", "weights"):
+            values = config.get(kind, {})
+            if not isinstance(values, dict) or values.keys() - _PEER_SIGNALS.keys():
+                raise ValueError("Choose supported peer signals.")
+            for signal, value in values.items():
+                direction, maximum = _PEER_SIGNALS[signal]
+                limit = 1 if kind == "weights" else maximum
+                if type(value) not in (int, float) or not 0 <= value <= limit:
+                    raise ValueError(f"{kind.capitalize()} for {signal} must be between 0 and {limit}.")
+                field = f"peer_{signal}"
+                known = ["cmp", field, "ge", 0]
+                if kind == "thresholds":
+                    gates.append(["or", ["not", scope], ["and", known, ["cmp", field, direction, value]]])
+                elif value:
+                    score = ["clamp", 0, 1, ["scale", 1 / maximum, ["field", field]]]
+                    if direction == "le":
+                        score = ["neg", score]
+                    scores.append(["scale", value, ["gate", ["and", scope, known], score]])
+    return scores
+
+
 def compile_intent(intent):
     """Compile explicit provider/model targets or the opt-in "all" target scope."""
     if not isinstance(intent, dict):
@@ -108,6 +153,7 @@ def compile_intent(intent):
     targets = intent.get("targets")
     gates = ["and", ["meets_req"], ["not", ["is", "disabled"]]]
     scorer, selector = ["zero"], ["ordered"]
+    predicates = []
     if targets != "all":
         if not isinstance(targets, list) or not 1 <= len(targets) <= 4:
             raise ValueError("Choose all eligible models, or a primary model and up to three alternatives.")
@@ -116,7 +162,7 @@ def compile_intent(intent):
             if not isinstance(value, str) or len(value) > 240 or value.count("|") != 1:
                 raise ValueError("Choose models from your connected providers.")
             provider, family = value.split("|", 1)
-            if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', provider) or not family:
+            if not _provider_id(provider) or not family:
                 raise ValueError("Choose a valid provider and model from the dataplane catalog.")
             pairs.append({"provider": provider, "model": family})
         if len(set(targets)) != len(targets):
@@ -150,6 +196,23 @@ def compile_intent(intent):
     elif goal == "quality":
         scorer = ["field", "bench_intelligence"]
         selector = ["argmax"]
+    peer_scores = _peer_controls(intent, gates)
+    if peer_scores:
+        if selector[0] == "chain":
+            # Keep explicit model order while scoring peers within each model.
+            selector = ["argmax"]
+            for predicate in reversed(predicates):
+                selector = ["prefer", predicate, selector]
+        else:
+            selector = ["argmax"]
+        scorer = ["add", scorer, *peer_scores]
+    priority = intent.get("provider_priority", [])
+    if (not isinstance(priority, list) or len(priority) > _MAX_PROVIDERS
+            or any(not _provider_id(provider) for provider in priority)
+            or len(set(priority)) != len(priority)):
+        raise ValueError("Prioritize up to four distinct providers.")
+    for provider in reversed(priority):
+        selector = ["prefer", ["provider_eq", provider], selector]
     # Never retry refusals, invalid requests or a stream already delivered.
     failure = ["always", {"action": "abort"}]
     for reason in ("timeout", "server_error", "network_error", "rate_limit",
@@ -164,9 +227,15 @@ def preview(host, intent):
         from policy_selection import compile_automatic
         return compile_automatic(host, intent)
     term = compile_intent(intent)
+    if intent.get("peer_signals"):
+        providers = host.catalog().get("providers", {})
+        if any(providers.get(provider, {}).get("discovery") != "marketplace"
+               for provider in intent["peer_signals"]):
+            raise ValueError("Choose marketplace providers for peer signal settings.")
     normalized = host.normalize_policy(term, admit=True)
     ranked, rejected = host.rank({"policy_ir": normalized["policy_ir"]})
     rows = []
+    explained = 0
     for r in ranked:
         c = r["candidate"]
         rows.append({"id": f"{c['provider_id']}|{c['model_family']}",
@@ -174,6 +243,15 @@ def preview(host, intent):
                      "label": f"{c['model_family']} · {label(c['provider_id'])}",
                      "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
                      "price_out": finite(c.get("raw_price_out", c.get("price_out")))})
+        offer = c.get("offer") or {}
+        if offer.get("peer_id") and explained < _MAX_PEER_EXPLANATIONS:
+            rows[-1]["peer_signals"] = {
+                name: finite(c.get(name) if name in {"price_in", "price_out"} else offer.get(name))
+                for name in _PEER_SIGNALS
+            }
+            rows[-1]["peer_id"] = offer["peer_id"]
+            rows[-1]["score"] = finite(r.get("score"))
+            explained += 1
     excluded_targets = set()
     if intent["targets"] != "all":
         excluded_targets = set(intent["targets"]) - {r["id"] for r in rows}

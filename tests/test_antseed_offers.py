@@ -355,3 +355,25 @@ def test_suppressed_tick_clears_last_ticks_curation_queue(tmp_path):
     # UNKNOWN, not False: `stale` answers "did the last market read find fresh
     # rows", and this tick performed no read at all.
     assert stats["stale"] is None
+
+
+def test_seller_stake_from_local_and_byo_snapshots():
+    from tenant_providers import BuyerSnapshot
+
+    _seed_market([_peer("known", 1.0), _peer("unknown", 1.0), _peer("stale", 1.0)])
+    now = int(time.time() * 1000)
+    with host_store._get_pool().connection() as conn:
+        conn.execute(
+            "UPDATE peer_offers SET seller_stake_ants = 0, seller_stake_observed_at = %s WHERE peer_id = 'known'",
+            (now,),
+        )
+        conn.execute(
+            "UPDATE peer_offers SET seller_stake_ants = 400, seller_stake_observed_at = %s WHERE peer_id = 'stale'",
+            (now - 901_000,),
+        )
+    rows = [{**row, "observed_at": now} for row in host_store.peer_offers()]
+    for store in (host_store, BuyerSnapshot({"peer_offers": rows})):
+        offers = AntSeedSource(CATALOG, store=store).offers_sync("antseed")
+        assert {o["peer_id"]: o["seller_stake_ants"] for o in offers} == {
+            "known": 0.0, "unknown": None, "stale": None,
+        }

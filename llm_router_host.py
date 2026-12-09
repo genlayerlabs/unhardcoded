@@ -215,7 +215,7 @@ class LLMRouterHost:
 
     def _inject_host_fields(self) -> None:
         """Declare host-universal observation fields that every catalog gets for
-        free because they denote a HOST measurement, not catalog data — currently
+        free because they denote host measurements: marketplace peer signals and
         the per-session cache-affinity Bool `cache_hot`. Done here (once, after the
         config loads, before router.init and the flow schema read cfg.fields) so no
         catalog .lua repeats the getter and the field exists for example/live/any
@@ -238,6 +238,24 @@ class LLMRouterHost:
         self.lua.eval("""
 function(cfg)
     cfg.fields = cfg.fields or {}
+    for _, name in ipairs({"reputation_score", "success_rate", "latency_ms",
+                           "price_in", "price_out", "seller_stake_ants"}) do
+        cfg.fields["peer_" .. name] = {
+            sort = "Num", default = -1, group = "route",
+            get = function(c)
+                if not c.offer or not c.offer.peer_id then return nil end
+                local value
+                if name == "price_in" or name == "price_out" then
+                    value = c[name]
+                else
+                    value = c.offer[name]
+                end
+                if type(value) == "number" and value >= 0 and value < math.huge then
+                    return value
+                end
+            end,
+        }
+    end
     cfg.fields.cache_hot = {
         sort = "Bool", default = false, group = "route",
         get = function(c, ctx)

@@ -4,6 +4,7 @@ return {
  providers = {
   openai = {discovery='static', base_url='http://provider.test', api_kind='openai_compatible', auth_env='OPENAI_API_KEY', tier='partner'},
   anthropic = {discovery='static', base_url='http://provider.test', api_kind='anthropic', auth_env='ANTHROPIC_API_KEY', tier='partner'},
+  marketplace = {discovery='marketplace', discovery_id='marketplace', api_kind='openai_compatible', tier='marketplace'},
   platform_only = {discovery='static', base_url='http://provider.test', api_kind='openai_compatible', tier='partner'},
  },
  models = {

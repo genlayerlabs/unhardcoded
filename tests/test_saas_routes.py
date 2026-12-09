@@ -165,3 +165,85 @@ def test_live_catalog_accepts_guided_policy_without_platform_credentials():
     assert {m['provider'] for m in models} <= {'openai','anthropic'}
     result = preview(child, intent(targets=[models[0]['id']]))
     assert result['ranked'][0]['id'] == models[0]['id']
+
+
+@pytest.mark.parametrize('controls', [
+    {'peer_signals': {'marketplace': {'weights': {'latency_ms': True}}}},
+    {'peer_signals': {'marketplace': {'thresholds': {'success_rate': 1.01}}}},
+    {'peer_signals': {'marketplace': {'thresholds': {'seller_stake_ants': float('nan')}}}},
+    {'peer_signals': {'marketplace': {'weights': {'unknown': 1}}}},
+    {'provider_priority': ['openai', 'openai']},
+    {'provider_priority': [{'provider': 'openai'}]},
+])
+def test_invalid_peer_controls(controls):
+    with pytest.raises(ValueError):
+        compile_intent(intent(**controls))
+
+
+def test_peer_controls_preview_and_execution():
+    offers = [
+        {'peer_id': 'unknown', 'reputation_score': 99},
+        {'peer_id': 'below', 'seller_stake_ants': 0, 'reputation_score': 99},
+        {'peer_id': 'lower', 'seller_stake_ants': 2000, 'reputation_score': 60},
+        {'peer_id': 'higher', 'seller_stake_ants': 1000, 'reputation_score': 90},
+    ]
+    for offer in offers:
+        offer.update(model_family='primary', price_in_usd_per_mtok=2, price_out_usd_per_mtok=4)
+    host = LLMRouterHost(
+        ROOT / 'core/router.lua', ROOT / 'tests/fixtures/saas.lua',
+        discover=lambda _: {'ok': True, 'offers': offers},
+        now_ms=lambda: 1000, enforce_provider_auth=False,
+    )
+    host.init()
+    host.update_metrics('openai', 'primary', {'ok': True, 'price_in': 2, 'price_out': 4})
+    settings = intent(
+        targets=['openai|primary', 'marketplace|primary'],
+        provider_priority=['marketplace'],
+        peer_signals={'marketplace': {
+            'thresholds': {'seller_stake_ants': 1000},
+            'weights': {'reputation_score': 1},
+        }},
+        allowed_preferences=['cost'],
+    )
+    out = preview(host, settings)
+    assert [row.get('peer_id') for row in out['ranked']] == ['higher', 'lower', None]
+    assert out['ranked'][0]['peer_signals'] == {
+        'reputation_score': 90, 'seller_stake_ants': 1000,
+        'success_rate': None, 'latency_ms': None, 'price_in': 2, 'price_out': 4,
+    }
+    assert out['task_previews'][0]['eligible'] == 3
+    assert out['policy_id'] != preview(host, intent(targets=settings['targets']))['policy_id']
+
+    tried = []
+
+    async def call(request):
+        tried.append((request['provider_id'], (request.get('offer') or {}).get('peer_id')))
+        if request['provider_id'] == 'marketplace':
+            return {'ok': False, 'error': 'server_error', 'error_kind': 'server_error'}
+        return {'ok': True, 'response': {'text': 'fallback', 'tokens_in': 2, 'tokens_out': 2}}
+
+    host.set_async_call_hook(call)
+    result = asyncio.run(host.execute_async({
+        'policy_ir': out['policy_ir'], 'messages': [{'role': 'user', 'content': 'hello'}],
+    }))
+    assert result['ok']
+    assert tried == [('marketplace', 'higher'), ('marketplace', 'lower'), ('openai', None)]
+
+
+def test_preview_bounds_peer_explanations():
+    offers = [
+        {'peer_id': f'peer-{i}', 'model_family': 'primary',
+         'price_in_usd_per_mtok': 2, 'price_out_usd_per_mtok': 4}
+        for i in range(25)
+    ]
+    host = LLMRouterHost(
+        ROOT / 'core/router.lua', ROOT / 'tests/fixtures/saas.lua',
+        discover=lambda _: {'ok': True, 'offers': offers},
+        now_ms=lambda: 1000, enforce_provider_auth=False,
+    )
+    host.init()
+    out = preview(host, intent(targets=['marketplace|primary']))
+    assert len(out['ranked']) == 25
+    explained = [row for row in out['ranked'] if 'peer_signals' in row]
+    assert len(explained) == 20
+    assert all(row['peer_signals']['seller_stake_ants'] is None for row in explained)
