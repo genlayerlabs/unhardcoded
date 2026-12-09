@@ -188,19 +188,22 @@ async def select_policy(host, contract, execution, *, provider=None, trace=None,
         try:
             if provider is None:
                 bound_options = {"allowance": allowance} if allowance is not None else {}
-                provider = JevDecisionProvider(decision_credential(host), model=config["model"], **bound_options)
+                credential = decision_credential(host)
+                provider = JevDecisionProvider(credential, model=config["model"], **bound_options)
+                if credential:
+                    trace.update(provider=config["provider"], credential_origin="tenant")
             request = DecisionRequest(decision_id, INSTRUCTION, project_task(contract, config["use_case"]),
                 tuple(DecisionChoice(name, policies[name]["description"]) for name in legal))
             # Wrap even injected providers so the application, not a provider,
             # enforces the total decision deadline.
             async with asyncio.timeout(config["decision_timeout_ms"] / 1000):
                 result = await provider.decide(request, deadline=started + config["decision_timeout_ms"] / 1000)
-            trace.update(cost_usd=result.cost_usd, attempts=result.attempts)
+            trace.update(provider=result.provider, cost_usd=result.cost_usd, attempts=result.attempts,
+                         cost_basis="reported" if result.cost_usd is not None else None)
             selected_id, _, confidence, entropy = validate_answer({"type": "choice", "choice": result.selected_id,
                 "probabilities": result.probabilities, "confidence": result.confidence}, legal,
                 probability_decimals=probability_decimals_for_model(result.model))
-            trace.update(provider=result.provider, model=result.model, cost_usd=result.cost_usd,
-                         confidence=confidence, normalized_entropy=entropy, attempts=result.attempts,
+            trace.update(model=result.model, confidence=confidence, normalized_entropy=entropy,
                          proposed_id=selected_id, disagrees_with_default=selected_id != "general")
             if (confidence is None or entropy is None or confidence < config["min_confidence"]
                     or entropy > config["max_normalized_entropy"]):
@@ -212,6 +215,8 @@ async def select_policy(host, contract, execution, *, provider=None, trace=None,
                          cost_usd=(exc.cost_usd if isinstance(exc, DecisionError) and exc.cost_usd is not None
                                    else trace.get("cost_usd")),
                          attempts=max(trace.get("attempts", 0), getattr(exc, "attempts", 0)))
+            if isinstance(exc, DecisionError) and exc.attempts and exc.cost_usd is not None:
+                trace["cost_basis"] = "reported"
         finally:
             trace["latency_ms"] = round((time.monotonic() - started) * 1000, 2)
     # Recheck the selection against current provider state and request limits.

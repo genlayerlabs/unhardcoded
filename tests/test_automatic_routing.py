@@ -239,6 +239,14 @@ async def test_both_api_surfaces_use_the_same_authorized_selection(automatic_hos
     assert r.status_code == 200, r.text
     assert len(provider.calls) == 1 and len(calls) == 1
     assert 'coding-agent' in r.text and '0.011' in r.text
+    from auth_proxy import _parse_stream_tail
+    metadata = (_parse_stream_tail(r.content) if stream else r.json())["x_router"]
+    assert metadata["winning_inference_cost_usd"] == .01
+    assert metadata["credential_origin"] == "tenant"
+    assert metadata["decision_provider"] == "fake"
+    assert metadata["decision_cost_usd"] == .001
+    assert metadata["decision_cost_basis"] == "reported"
+    assert metadata["decision_credential_origin"] == "tenant"
 
 
 @pytest.mark.asyncio
