@@ -4371,24 +4371,51 @@ async def proxy(path: str, request: Request) -> Response:
         return JSONResponse(status_code=400, content={"error": {
             "message": "A cost bound is unavailable for this request shape",
             "type": "invalid_request_error", "code": "shared_cost_unbounded"}})
-    if budget_limit is not None or shared_budget is not None:
+    shared_allowance = key_limits.get("shared_allowance")
+    if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
+                  CLOUD_BUDGET_RESERVATION_USD if budget_limit is None else
                   min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
+
+        async def _admit(fn, *args, **kwargs):
+            # The worker thread outlives a cancelled request. If it commits the
+            # reservation after we unwound, queue the zero-cost settlement so a
+            # call that was never sent cannot keep its precharge.
+            task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                def release(done: asyncio.Future) -> None:
+                    if done.cancelled() or done.exception() is not None:
+                        return
+                    result = done.result()
+                    if result[1] and (result[0] is None or result[0] is True):
+                        _submit_settle(reservation["id"], 0.0, caller)
+                task.add_done_callback(release)
+                raise
+
         if shared_budget:
             shared_expiry = time.time() + KEY_BUDGET_RESERVATION_TTL_S
             scope = shared_budget["scope"]
-            rejected, store_ok, spent_usd = await asyncio.to_thread(
+            rejected, store_ok, spent_usd = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
             allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
+        elif shared_allowance:
+            rejected, store_ok, spent_usd = await _admit(
+                host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
+                None, budget_limit, shared_allowance["scope"], None, amount,
+                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+            allowed = rejected is None
+            allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
             period = time.strftime("%Y-%m", time.gmtime())
-            allowed, store_ok, spent_usd, _reserved = await asyncio.to_thread(
+            allowed, store_ok, spent_usd, _reserved = await _admit(
                 host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
                 period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
         if not store_ok:
@@ -4401,16 +4428,18 @@ async def proxy(path: str, request: Request) -> Response:
         if not allowed:
             kind = "shared" if shared_exhausted else "key"
             code = f"{kind}_budget_exhausted"
-            limit = shared_budget["monthly_budget_usd"] if shared_exhausted else budget_limit
-            error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
-                     "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
+            limit = (shared_budget["monthly_budget_usd"] if shared_exhausted and shared_budget
+                     else budget_limit)
             if allowance_exhausted:
                 code = "shared_allowance_exhausted"
                 error = {"message": "shared allowance exhausted", "type": "budget_error",
                          "code": code, "spent_usd": format(spent_usd, "f")}
+            else:
+                error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
+                         "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
             if shared_exhausted:
                 for field in ("guidance", "help_url"):
-                    if value := shared_budget.get(field):
+                    if value := (shared_budget or shared_allowance).get(field):
                         error[field] = value
             _record_reject(reason=code, path="/" + path,
                            caller=caller, status=402, route=requested_route,
@@ -4555,6 +4584,11 @@ async def proxy(path: str, request: Request) -> Response:
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
+                elif shared_allowance:
+                    # Once dispatched, an unknown total keeps the exact precharge,
+                    # whatever the status; only a call never sent is released.
+                    _settle_reservation(cost_usd if cost_usd is not None
+                                        else None if upstream_started else 0.0)
                 else:
                     _settle_reservation(cost_usd if cost_usd is not None or status >= 400
                                         else reservation["amount"] if reservation else None)
@@ -4688,9 +4722,11 @@ async def proxy(path: str, request: Request) -> Response:
                 except Exception:
                     pass
                 if (client_gone_at is not None and not drain_complete and cost_usd is None
-                        and cost_basis != "unknown_total" and status < 400 and not shared_budget):
+                        and cost_basis != "unknown_total" and status < 400 and not shared_budget
+                        and not shared_allowance):
                     # Cut off before the usage event: never book a served call
-                    # as free. Same floor Cloud key budgets reserve per call.
+                    # as free. Same floor Cloud key budgets reserve per call; an
+                    # allowance scope keeps its actual (possibly clamped) precharge.
                     cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
 
             def _client_left() -> None:

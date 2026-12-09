@@ -853,3 +853,56 @@ def test_shared_budget_handoff_blocks_until_previous_commitment_is_retired(
     assert reserve("2031-01", "new") == (None, True)
     previous = store.subject_budgets(86, "2030-12", ["s:common"])[0]
     assert previous["spent_usd"] == (0.03 if settled else 0.05)
+
+
+def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    flat = Decimal("0.05")
+    args = (81, "k:1", "2030-01", None, "common", None, flat)
+    # Unset or zero allowance refuses every call.
+    assert store.reserve_scoped_budget(*args, "unset", 900, flat=True)[:2] == (
+        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    store.shared_budget_account(81, "common", change=(0, Decimal("0"), Decimal("0")))
+    assert store.reserve_scoped_budget(*args, "zero", 900, flat=True)[:2] == (
+        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    # A negative correction cannot make a zero allowance admit.
+    store.shared_budget_account(81, "common", change=(1, Decimal("0"), Decimal("-1")))
+    assert store.reserve_scoped_budget(*args, "negative", 900, flat=True)[:2] == (
+        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    store.shared_budget_account(81, "common", change=(2, Decimal("0.12"), Decimal("0")))
+    outcomes = [store.reserve_scoped_budget(*args, f"r{i}", 900, flat=True)[0] for i in range(4)]
+    assert outcomes == [None, None, None, store.SHARED_ALLOWANCE_EXHAUSTED]
+    state = store.shared_budget_account(81, "common")
+    assert Decimal(state["committed_usd"]) == Decimal("0.12")  # 0.05 + 0.05 + the remaining 0.02
+    # Settling below a reservation frees room; a lowered allowance stays exact.
+    assert store.settle_subject_budget("r2", Decimal("0")) == (True, True)
+    assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.10")
+    store.shared_budget_account(81, "common", change=(3, Decimal("0.10"), Decimal("0")))
+    assert store.reserve_scoped_budget(*args, "full", 900, flat=True)[0] == store.SHARED_ALLOWANCE_EXHAUSTED
+    store.shared_budget_account(81, "common", change=(4, Decimal("0.13"), Decimal("0")))
+    assert store.reserve_scoped_budget(*args, "last", 900, flat=True)[0] is None
+    assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.13")
+
+
+def test_flat_allowance_admission_is_atomic_across_replicas(host_store_clean):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from threading import Barrier
+
+    store = host_store_clean
+    store.shared_budget_account(81, "common", change=(0, Decimal("0.52"), Decimal("0")))
+    ready = Barrier(12)
+
+    def reserve(i):
+        ready.wait(timeout=5)
+        return store.reserve_scoped_budget(
+            81, f"k:{i}", None, Decimal("1"), "common", None, Decimal("0.05"), f"c{i}", 900, flat=True)[0]
+
+    with ThreadPoolExecutor(12) as replicas:
+        outcomes = list(replicas.map(reserve, range(12)))
+    # Ten flat reservations and one clamped to the remaining 0.02 fit; the twelfth does not.
+    assert outcomes.count(None) == 11
+    assert outcomes.count(store.SHARED_ALLOWANCE_EXHAUSTED) == 1
+    assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.52")
