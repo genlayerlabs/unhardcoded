@@ -698,7 +698,12 @@ def test_export_cursor_pages_in_id_order_with_watermark(monkeypatch):
                         "status", "tokens_in", "tokens_out", "tokens_cached", "tokens_total",
                         "cost_usd", "cost_basis", "cost_source",
                         "winning_inference_cost_usd", "winning_inference_cost_basis",
-                        "served_model_id", "latency_ms"}
+                        "served_model_id", "latency_ms", "credential_origin",
+                        "decision_provider", "decision_cost_usd", "decision_cost_basis",
+                        "decision_credential_origin"}
+    assert row["credential_origin"] is None
+    assert row["decision_cost_usd"] is None
+    assert row["decision_provider"] is None
     assert row["key_sha256"] == "a" * 64 and row["subject"] == "g:7" and row["route"] == "route:production"
     assert row["served_model_id"] == "provider/model-v2"
     assert row["latency_ms"] == 12.5
@@ -1031,8 +1036,15 @@ def test_route_outcomes_and_usage_for_responses_stream(monkeypatch, host_store_c
 
 
 @pytest.mark.parametrize("surface", ["json", "chat_stream", "responses_stream"])
-def test_scoped_export_preserves_winning_cost_after_automatic_fallback(
-        monkeypatch, host_store_clean, surface):
+@pytest.mark.parametrize("fallback,inference_cost,decision_cost,expected_total", [
+    (False, 0.01, 0.001, 0.011),
+    (True, 0.01, 0.001, None),
+    (False, 0.01, None, None),
+    (False, None, 0.001, None),
+    (False, 0.01, 0.0, 0.01),
+])
+def test_scoped_export_preserves_automatic_cost_components(
+        monkeypatch, host_store_clean, surface, fallback, inference_cost, decision_cost, expected_total):
     from shim import _build_x_router
 
     scope = {"project_id": 8, "environment_id": 9}
@@ -1045,11 +1057,12 @@ def test_scoped_export_preserves_winning_cost_after_automatic_fallback(
 
     metadata = _build_x_router({
         "chosen": {"provider_id": "openrouter"},
-        "response": {"cost_reported": 0.01},
-        "trace": {"automatic": {"cost_usd": 0.001}, "decision_path": [
-            {"event": "attempted", "attempt": 1, "error_kind": "timeout"},
-            {"event": "attempted", "attempt": 2},
-        ]},
+        "credential_origin": "managed",
+        "response": {"cost_reported": inference_cost},
+        "trace": {"automatic": {"cost_usd": decision_cost, "provider": "typesafe",
+                                "cost_basis": "reported" if decision_cost is not None else None,
+                                "credential_origin": "tenant"},
+                  "decision_path": [{"event": "attempted", "error_kind": "timeout"}] if fallback else []},
     })
 
     class Stream(_StreamResp):
@@ -1082,11 +1095,16 @@ def test_scoped_export_preserves_winning_cost_after_automatic_fallback(
     row, = export.json()["rows"]
     assert row["subject"] == KEY["subject"]
     assert row["provider"] == "openrouter"
-    assert row["cost_usd"] is None
-    assert row["cost_basis"] == "unknown_total"
-    assert row["cost_source"] == "none"
-    assert row["winning_inference_cost_usd"] == 0.01
-    assert row["winning_inference_cost_basis"] == "reported"
+    assert row["cost_usd"] == expected_total
+    assert row["cost_basis"] == ("unknown_total" if expected_total is None else "reported")
+    assert row["cost_source"] == ("none" if expected_total is None else "estimated")
+    assert row["credential_origin"] == "managed"
+    assert row["decision_provider"] == "typesafe"
+    assert row["decision_cost_usd"] == decision_cost
+    assert row["decision_cost_basis"] == ("reported" if decision_cost is not None else None)
+    assert row["decision_credential_origin"] == "tenant"
+    assert row["winning_inference_cost_usd"] == inference_cost
+    assert row["winning_inference_cost_basis"] == ("reported" if inference_cost is not None else None)
 
 
 @pytest.mark.parametrize("options", [{"stream": True}, {"tools": [{"type": "function"}]},

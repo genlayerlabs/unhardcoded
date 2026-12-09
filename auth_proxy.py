@@ -4486,6 +4486,7 @@ async def proxy(path: str, request: Request) -> Response:
     cost_usd = None
     cost_basis = None
     winning_inference_cost_usd = winning_inference_cost_basis = None
+    usage_cost_details = None
     input_usd_per_million = output_usd_per_million = None
     decision_trace = None
     error_type = error_code = error_message = None
@@ -4542,6 +4543,7 @@ async def proxy(path: str, request: Request) -> Response:
                 tokens_total=tokens_total, tokens_cached=tokens_cached, cost_usd=cost_usd,
                 cost_basis=cost_basis, winning_inference_cost_usd=winning_inference_cost_usd,
                 winning_inference_cost_basis=winning_inference_cost_basis,
+                usage_cost_details=usage_cost_details,
                 input_usd_per_million=input_usd_per_million,
                 output_usd_per_million=output_usd_per_million, decision_trace=decision_trace,
                 error_type=error_type, error_code=error_code, error_message=error_message,
@@ -4644,7 +4646,7 @@ async def proxy(path: str, request: Request) -> Response:
                     tokens_in, tokens_out, tokens_total, tokens_cached, cost_usd, \
                     cost_basis, input_usd_per_million, output_usd_per_million, \
                     decision_trace, error_type, error_code, error_message
-                nonlocal winning_inference_cost_usd, winning_inference_cost_basis
+                nonlocal winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
                 nonlocal first_token_ms, incomplete_stream, responses_stream_outcome, upstream_error
                 try:
                     meta = _parse_stream_tail(tail)
@@ -4668,6 +4670,7 @@ async def proxy(path: str, request: Request) -> Response:
                         cost_basis = xr.get("cost_basis")
                         winning_inference_cost_usd = xr.get("winning_inference_cost_usd")
                         winning_inference_cost_basis = xr.get("winning_inference_cost_basis")
+                        usage_cost_details = _usage_cost_details(xr)
                         input_usd_per_million = xr.get("input_usd_per_million")
                         output_usd_per_million = xr.get("output_usd_per_million")
                         if isinstance(xr.get("tokens_cached"), int):
@@ -4778,6 +4781,7 @@ async def proxy(path: str, request: Request) -> Response:
                     cost_basis = xr.get("cost_basis")
                     winning_inference_cost_usd = xr.get("winning_inference_cost_usd")
                     winning_inference_cost_basis = xr.get("winning_inference_cost_basis")
+                    usage_cost_details = _usage_cost_details(xr)
                     input_usd_per_million = xr.get("input_usd_per_million")
                     output_usd_per_million = xr.get("output_usd_per_million")
                     if isinstance(xr.get("tokens_cached"), int):
@@ -4924,6 +4928,15 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
         if "usage" in out and "x_router" in out:
             break
     return out
+
+
+def _usage_cost_details(metadata):
+    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS
+               if metadata.get(field) is not None}
+    for field in ("credential_origin", "decision_credential_origin"):
+        if details.get(field) not in ("managed", "tenant"):
+            details.pop(field, None)
+    return details
 
 
 def _record_request(**event: Any) -> None:

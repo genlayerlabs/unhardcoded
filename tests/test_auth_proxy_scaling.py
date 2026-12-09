@@ -40,7 +40,12 @@ def test_background_ledger_preserves_cost_provenance(host_store_clean, monkeypat
     store.insert_call_async({"caller": "cost-test", "ts": now + len(rows),
                              "cost_basis": "unknown_total", "provider": "codex",
                              "winning_inference_cost_usd": 0.0,
-                             "winning_inference_cost_basis": "subscription"})
+                             "winning_inference_cost_basis": "subscription",
+                             "usage_cost_details": {"credential_origin": "managed",
+                                                    "decision_provider": "openrouter",
+                                                    "decision_cost_usd": 0.0,
+                                                    "decision_cost_basis": "reported",
+                                                    "decision_credential_origin": "tenant"}})
     store._write_q.join()
     usage = store.usage_rows(caller="cost-test")
     assert [(row["cost_usd"], row["cost_source"]) for row in usage] == [
@@ -50,6 +55,11 @@ def test_background_ledger_preserves_cost_provenance(host_store_clean, monkeypat
         (cost, basis, source) for cost, basis, _, source in rows] + [(None, "unknown_total", "none")]
     assert exported[-1]["winning_inference_cost_usd"] == 0.0
     assert exported[-1]["winning_inference_cost_basis"] == "subscription"
+    assert exported[-1]["credential_origin"] == "managed"
+    assert exported[-1]["decision_provider"] == "openrouter"
+    assert exported[-1]["decision_cost_usd"] == 0.0
+    assert exported[-1]["decision_cost_basis"] == "reported"
+    assert exported[-1]["decision_credential_origin"] == "tenant"
 
 
 def test_background_ledger_exports_served_model_and_latency(host_store_clean, monkeypatch):

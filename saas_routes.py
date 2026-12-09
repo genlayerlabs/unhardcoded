@@ -66,6 +66,11 @@ class ScopedHost:
             except (ValueError, DecisionError):
                 return {"ok": False, "error": "no_candidates", "trace": automatic_trace()}
         result = await host.execute_async(contract, **kwargs)
+        provider = (result.get("chosen") or {}).get("provider_id")
+        if provider and host._tenant_id is None:
+            result["credential_origin"] = "managed"
+        elif host._tenant_id is not None and provider in host._tenant_allowed:
+            result["credential_origin"] = "managed" if provider in host._tenant_managed else "tenant"
         if revision := _revision.get():
             result.setdefault("trace", {}).update(revision)
         if _automatic.get():

@@ -174,6 +174,7 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS cost_basis TEXT",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_usd DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_basis TEXT",
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS usage_cost_details JSONB",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS input_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS output_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS routing_summary JSONB",
@@ -612,6 +613,7 @@ def insert_call(row: dict[str, Any]) -> None:
             json.dumps(summary),
             row.get("input_usd_per_million"), row.get("output_usd_per_million"),
             row.get("winning_inference_cost_usd"), row.get("winning_inference_cost_basis"),
+            json.dumps(row["usage_cost_details"]) if row.get("usage_cost_details") else None,
         )
         with _get_pool().connection() as conn:   # one transaction, auto commit/rollback
             conn.execute(
@@ -620,8 +622,8 @@ def insert_call(row: dict[str, Any]) -> None:
                 " requested_model, status, error_type, latency_ms, tokens_in,"
                 " tokens_out, tokens_total, tokens_cached, cost_usd, served_by,"
                 " cost_basis, routing_summary, input_usd_per_million, output_usd_per_million,"
-                " winning_inference_cost_usd, winning_inference_cost_basis)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s)", values)
+                " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb)", values)
             caller = row.get("caller")
             cost = row.get("cost_usd")
             if caller and isinstance(cost, (int, float)) and float(cost) > 0:
@@ -2105,6 +2107,10 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
             for k, n, e, ti, to, tc, tt, c, ts in rows]
 
 
+USAGE_COST_DETAIL_FIELDS = ("credential_origin", "decision_provider", "decision_cost_usd",
+                            "decision_cost_basis", "decision_credential_origin")
+
+
 _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "provider",
                 "status", "tokens_in", "tokens_out", "tokens_cached", "tokens_total",
                 "cost_usd", "cost_basis", "cost_source",
@@ -2132,7 +2138,7 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
            " model_family, provider_id, status, tokens_in, tokens_out, tokens_cached,"
            f" {_TOKENS_TOTAL_SQL}, cost_usd, cost_basis, {_COST_SOURCE_SQL},"
            " winning_inference_cost_usd, winning_inference_cost_basis,"
-           f" served_model_id, latency_ms FROM calls{where}"
+           f" served_model_id, latency_ms, usage_cost_details FROM calls{where}"
            " AND id > %s AND COALESCE(recorded_at,0) <= %s ORDER BY id LIMIT %s")
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
@@ -2143,7 +2149,11 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
     watermark = ledger_watermark(stamp)
     if oldest is not None:
         watermark = min(watermark, int(oldest))
-    return {"rows": [dict(zip(_EXPORT_COLS, row)) for row in rows],
+    return {"rows": [
+                {**dict(zip(_EXPORT_COLS, row)),
+                 **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS}}
+                for row in rows
+            ],
             "next_after_id": next_after_id, "watermark_ts": watermark}
 
 

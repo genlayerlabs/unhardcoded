@@ -1552,7 +1552,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 err = str(result.get("error") or "router error")
                 yield _rapi.responses_failed_event(
                     rid, err, str(result.get("error") or "error"), seq=1,
-                    x_router={"decision_trace": _trim_trace(result.get("trace"))})
+                    x_router=_failed_x_router(result.get("trace")))
                 return
             obj = _responses_object_with_router(result, req, response_id=rid)
             for ev in _rapi.responses_sse_events(obj):
@@ -2161,6 +2161,25 @@ def _openai_usage(response: dict) -> dict:
     return usage
 
 
+def _decision_cost_fields(automatic):
+    if not isinstance(automatic, dict):
+        return {}
+    return {
+        "decision_cost_usd": automatic.get("cost_usd"),
+        "decision_provider": automatic.get("provider"),
+        "decision_cost_basis": automatic.get("cost_basis"),
+        "decision_credential_origin": automatic.get("credential_origin"),
+    }
+
+
+def _failed_x_router(trace):
+    automatic = (trace or {}).get("automatic")
+    metadata = {"decision_trace": _trim_trace(trace)}
+    if isinstance(automatic, dict):
+        metadata.update(_decision_cost_fields(automatic), cost_usd=None, cost_basis="unknown_total")
+    return metadata
+
+
 def _build_x_router(result: dict, subscription_providers=frozenset(),
                     session: str | None = None, owner: str | None = None) -> dict:
     """The `x_router` metadata block shared by every response surface (chat
@@ -2188,6 +2207,12 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         "decision_trace": _trim_trace(result.get("trace")),
         "compact": _compact_suggested(resp),
     }
+    if x_router["provider"] and x_router["provider"] != "flow":
+        x_router.update(
+            winning_inference_cost_usd=x_router["cost_usd"],
+            winning_inference_cost_basis=basis if x_router["cost_usd"] is not None else None,
+            credential_origin=result.get("credential_origin"),
+        )
     if computed_rates is not None:
         for field, rate in zip(("input_usd_per_million", "output_usd_per_million"), computed_rates):
             if rate is not None and rate >= 0 and math.isfinite(rate):
@@ -2195,15 +2220,14 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     automatic = (result.get("trace") or {}).get("automatic")
     if isinstance(automatic, dict):
         inference_cost = x_router["cost_usd"]
-        decision_cost = automatic.get("cost_usd")
+        x_router.update(_decision_cost_fields(automatic))
+        decision_cost = x_router["decision_cost_usd"]
         # Failed attempts may still be charged; their usage is not reported by
         # the engine. Do not present only the winning attempt as a full total.
         if any(step.get("event") == "attempted" and step.get("error_kind")
                for step in (result.get("trace") or {}).get("decision_path", []) if isinstance(step, dict)):
-            x_router["winning_inference_cost_usd"] = inference_cost
-            x_router["winning_inference_cost_basis"] = basis if inference_cost is not None else None
             inference_cost = None
-        x_router.update(inference_cost_usd=inference_cost, decision_cost_usd=decision_cost,
+        x_router.update(inference_cost_usd=inference_cost,
                         cost_usd=(inference_cost + decision_cost
                                   if inference_cost is not None and decision_cost is not None else None))
         if x_router["cost_usd"] is None:
@@ -2336,10 +2360,7 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
                 "provider": None,
                 "model_family": None,
                 "served_model_id": None,
-                "decision_trace": _trim_trace(trace),
-                **({"decision_cost_usd": trace["automatic"].get("cost_usd"),
-                    "cost_usd": None,
-                    "cost_basis": "unknown_total"} if isinstance(trace.get("automatic"), dict) else {}),
+                **_failed_x_router(trace),
             },
         },
     )
