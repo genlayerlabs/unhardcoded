@@ -2207,7 +2207,7 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         "decision_trace": _trim_trace(result.get("trace")),
         "compact": _compact_suggested(resp),
     }
-    if x_router["provider"] and x_router["provider"] != "flow":
+    if x_router["provider"] != "flow":
         x_router.update(
             winning_inference_cost_usd=x_router["cost_usd"],
             winning_inference_cost_basis=basis if x_router["cost_usd"] is not None else None,
