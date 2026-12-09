@@ -195,6 +195,38 @@ UTC month, while its reservation is retained. A correction can account for
 information that arrives after the reservation is gone. These totals survive
 reservation pruning and are separate from the ordinary usage export.
 
+### Allowance-only scope
+
+A route can instead publish `limits.shared_allowance`, which enforces only the
+durable allowance and applies to every request shape (streaming, tools,
+Responses, any path the route serves). It cannot be combined with
+`limits.shared_budget`.
+
+```json
+{
+  "scope": "search",
+  "guidance": "Contact your administrator for more capacity.",
+  "help_url": "https://example.org/limits"
+}
+```
+
+There is no monthly limit and no per-call ceiling. The ingress reserves the
+same flat amount as the key-only path, `min(CLOUD_BUDGET_RESERVATION_USD,
+allowance - committed_usd)`, read under the scope lock in the transaction that
+reserves any key or group limit. It refuses with `402 shared_allowance_exhausted`
+when nothing remains, including a zero allowance and a scope whose allowance
+has not been set yet (the scope fails closed; a null allowance set by `PUT`
+does the same). Raising or lowering the allowance applies to the next
+admission and keeps the totals exact. The request is forwarded unchanged to the
+requested path.
+
+Settlement replaces the reservation with the known cost on the bounded
+background queue. A call with unknown cost keeps the reservation, and a failed
+call with unknown cost books zero. Because the reservation is flat, a call can
+cost more than it reserved. The overshoot beyond the allowance is bounded by the sum over
+open reservations of (actual cost - reservation); open reservations are limited
+by each replica's in-flight capacity (`MAX_INFLIGHT_REQUESTS`).
+
 Reconciliation endpoints (same shared secret; `caller` and the complete
 project/environment pair behave as for `/internal/usage`, filtering before
 aggregation or paging):

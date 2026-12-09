@@ -4371,8 +4371,10 @@ async def proxy(path: str, request: Request) -> Response:
         return JSONResponse(status_code=400, content={"error": {
             "message": "A cost bound is unavailable for this request shape",
             "type": "invalid_request_error", "code": "shared_cost_unbounded"}})
-    if budget_limit is not None or shared_budget is not None:
+    shared_allowance = key_limits.get("shared_allowance")
+    if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
+                  CLOUD_BUDGET_RESERVATION_USD if budget_limit is None else
                   min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
@@ -4386,6 +4388,13 @@ async def proxy(path: str, request: Request) -> Response:
             allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
+        elif shared_allowance:
+            rejected, store_ok, spent_usd = await asyncio.to_thread(
+                host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
+                None, budget_limit, shared_allowance["scope"], None, amount,
+                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+            allowed = rejected is None
+            allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
             period = time.strftime("%Y-%m", time.gmtime())
             allowed, store_ok, spent_usd, _reserved = await asyncio.to_thread(
@@ -4401,16 +4410,18 @@ async def proxy(path: str, request: Request) -> Response:
         if not allowed:
             kind = "shared" if shared_exhausted else "key"
             code = f"{kind}_budget_exhausted"
-            limit = shared_budget["monthly_budget_usd"] if shared_exhausted else budget_limit
-            error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
-                     "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
+            limit = (shared_budget["monthly_budget_usd"] if shared_exhausted and shared_budget
+                     else budget_limit)
             if allowance_exhausted:
                 code = "shared_allowance_exhausted"
                 error = {"message": "shared allowance exhausted", "type": "budget_error",
                          "code": code, "spent_usd": format(spent_usd, "f")}
+            else:
+                error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
+                         "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
             if shared_exhausted:
                 for field in ("guidance", "help_url"):
-                    if value := shared_budget.get(field):
+                    if value := (shared_budget or shared_allowance).get(field):
                         error[field] = value
             _record_reject(reason=code, path="/" + path,
                            caller=caller, status=402, route=requested_route,
@@ -4553,6 +4564,10 @@ async def proxy(path: str, request: Request) -> Response:
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
+                elif shared_allowance:
+                    # Unknown cost on a served call keeps the precharge.
+                    _settle_reservation(cost_usd if cost_usd is not None
+                                        else 0.0 if status >= 400 or not upstream_started else None)
                 else:
                     _settle_reservation(cost_usd if cost_usd is not None or status >= 400
                                         else reservation["amount"] if reservation else None)

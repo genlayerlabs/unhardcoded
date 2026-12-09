@@ -2255,14 +2255,20 @@ def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd:
 
 
 def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_limit: Decimal | None,
-                          scope: str, scope_limit: Decimal, ceiling: Decimal,
-                          reservation_id: str, ttl_s: float) -> tuple[str | None, bool, Decimal]:
-    """Precharge both limits, using PostgreSQL UTC time when period is omitted."""
-    budgets = [(f"s:{scope}", scope_limit, f"{reservation_id}:scope")]
+                          scope: str, scope_limit: Decimal | None, ceiling: Decimal,
+                          reservation_id: str, ttl_s: float, *,
+                          flat: bool = False) -> tuple[str | None, bool, Decimal]:
+    """Precharge both limits, using PostgreSQL UTC time when period is omitted.
+
+    With `flat`, `scope_limit` is ignored and the scope is bounded only by its
+    durable allowance, which must be set: the reservation is
+    min(ceiling, allowance - committed), read under the scope lock, and is
+    refused when nothing remains."""
+    budgets = [(f"s:{scope}", None if flat else scope_limit, f"{reservation_id}:scope")]
     if key_limit is not None:
         budgets.insert(0, (subject, key_limit, reservation_id))
     rejected, ok, spent, _ = _reserve_budgets(
-        tenant_id, budgets, period, ceiling, ttl_s, precharge=True)
+        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat)
     return rejected, ok, spent
 
 
@@ -2313,7 +2319,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
             for field, value in zip(_SHARED_BUDGET_FIELDS, row)}
 
 
-def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None):
+def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None, flat=False):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2328,8 +2334,15 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     f" allowance_usd = 0 OR ({_SHARED_COMMITTED}) + %s > allowance_usd"
                     " FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s",
                     (amount, tenant_id, scope_subject)).fetchone()
-                if account and account[2]:
-                    return SHARED_ALLOWANCE_EXHAUSTED, True, account[1], Decimal(0)
+                if flat:
+                    # Fail closed until an allowance is set; never reserve past it.
+                    exhausted = account is None or account[0] is None or account[0] <= account[1]
+                    if not exhausted:
+                        amount = min(amount, account[0] - account[1])
+                else:
+                    exhausted = bool(account and account[2])
+                if exhausted:
+                    return SHARED_ALLOWANCE_EXHAUSTED, True, account[1] if account else Decimal(0), Decimal(0)
                 if period is None:
                     period, stamp = conn.execute(
                         "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM'),"
@@ -2363,9 +2376,10 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                         "SELECT COALESCE(sum(amount_usd),0) FROM subject_budget_reservations"
                         " WHERE tenant_id=%s AND subject=%s AND period=%s AND NOT released",
                         key).fetchone()[0]
-                limit = Decimal(str(limit))
-                if not limit or spent + reserved + amount > limit:
-                    return subject, True, spent, reserved
+                if limit is not None:
+                    limit = Decimal(str(limit))
+                    if not limit or spent + reserved + amount > limit:
+                        return subject, True, spent, reserved
                 accepted.append((key, reservation_id, reserved))
 
             if precharge:

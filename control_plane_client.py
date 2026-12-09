@@ -451,6 +451,23 @@ def _parse_shared_budget(value: Any) -> dict | None:
     }
 
 
+def _parse_shared_allowance(value: Any) -> dict | None:
+    """An operator-supplied durable allowance scope: no per-call ceiling and no
+    monthly limit, only the allowance set through the internal budgets API."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("invalid shared allowance")
+    scope = value.get("scope")
+    if not isinstance(scope, str) or not CONNECTION_REF_RE.fullmatch(scope):
+        raise ValueError("invalid allowance scope")
+    return {
+        "scope": scope,
+        "guidance": _optional_public_text(value.get("guidance"), 512),
+        "help_url": _rate_limit_help_url(value.get("help_url")),
+    }
+
+
 def _positive_int_or_none(value: Any) -> int | None:
     if value is None:
         return None
@@ -492,6 +509,11 @@ def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
     shared = _parse_shared_budget(limits.get("shared_budget"))
     if shared is not None:
         normalized["shared_budget"] = shared
+    allowance = _parse_shared_allowance(limits.get("shared_allowance"))
+    if allowance is not None:
+        if shared is not None:
+            raise ValueError("a route takes one shared scope")
+        normalized["shared_allowance"] = allowance
     return {"id": key_id, "subject": subject, "labels": dict(labels)}, normalized
 
 
