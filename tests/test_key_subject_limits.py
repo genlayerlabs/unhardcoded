@@ -72,13 +72,15 @@ class _StreamResp:
     status_code = 200
     headers = {"content-type": "text/event-stream"}
 
-    def __init__(self, cost=0.03, fail_mid_stream=False, cost_basis=None):
-        self.cost, self.fail = cost, fail_mid_stream
+    def __init__(self, cost=0.03, fail_mid_stream=False, cost_basis=None, stall=False):
+        self.cost, self.fail, self.stall = cost, fail_mid_stream, stall
         self.cost_basis = cost_basis
         self.closed = False
 
     async def aiter_raw(self):
         yield b'data: {"choices":[]}\n\n'
+        if self.stall:  # never reaches the usage event
+            await asyncio.sleep(3600)
         if self.fail:
             raise httpx.ReadError("upstream reset")
         yield ('data: ' + json.dumps({"usage": {"prompt_tokens": 1, "completion_tokens": 1},
@@ -1215,12 +1217,13 @@ def test_shared_allowance_unknown_cost_keeps_precharge(monkeypatch, cost, status
     assert Decimal(_allowance_state(client)["committed_usd"]) == Decimal(expected)
 
 
-def test_shared_allowance_unsent_call_releases_and_clamped_disconnect_keeps_precharge(monkeypatch):
+def test_shared_allowance_disconnect_without_usage_keeps_clamped_precharge(monkeypatch):
     require_host_store()
     monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     monkeypatch.setattr(auth_proxy, "CLOUD_BUDGET_RESERVATION_USD", 0.05)
-    up = _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE},
-               upstream=_Upstream(lambda: _StreamResp(cost=0.03)))
+    monkeypatch.setattr(auth_proxy, "STREAM_DRAIN_TIMEOUT_S", 0.05)
+    _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE},
+          upstream=_Upstream(lambda: _StreamResp(stall=True)))
     client = TestClient(auth_proxy.app)
     _set_allowance(client, "0.03")
 
@@ -1229,18 +1232,63 @@ def test_shared_allowance_unsent_call_releases_and_clamped_disconnect_keeps_prec
         await resp.body_iterator.__anext__()
         await resp.body_iterator.aclose()
         await resp.background()
+        await asyncio.sleep(0.3)  # let the drain time out and settle
     asyncio.run(disconnect())
-    # The reservation was clamped to the 0.03 remaining; it is not raised to 0.05.
-    assert Decimal(_allowance_state(client)["committed_usd"]) == Decimal("0.03")
-    assert _live_reservations() == 0
+    # No usage event arrived: the 0.03 reservation (clamped from 0.05) stays unreplaced.
+    state = _allowance_state(client)
+    assert Decimal(state["precharged_usd"]) == Decimal("0.03")
+    assert Decimal(state["replaced_usd"]) == Decimal(state["settled_usd"]) == 0
+    assert Decimal(state["committed_usd"]) == Decimal("0.03")
+
+
+def test_shared_allowance_unsent_call_releases_precharge(monkeypatch):
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    up = _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE})
+    client = TestClient(auth_proxy.app)
+    _set_allowance(client, "1")
 
     def boom(*a, **k):
         raise RuntimeError("bad request build")
     monkeypatch.setattr(up, "build_request", boom)
-    _set_allowance(client, "1", revision=_allowance_state(client)["revision"])
-    before = Decimal(_allowance_state(client)["committed_usd"])
     assert _post(client).status_code == 502
-    assert Decimal(_allowance_state(client)["committed_usd"]) == before
+    assert Decimal(_allowance_state(client)["committed_usd"]) == 0
+
+
+def test_shared_allowance_cancel_during_admission_releases_late_commit(monkeypatch):
+    import threading
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    upstream = _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE})
+    client = TestClient(auth_proxy.app)
+    _set_allowance(client, "1")
+    real = host_store.reserve_scoped_budget
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(host_store, "reserve_scoped_budget", slow)
+
+    async def run():
+        task = asyncio.ensure_future(auth_proxy.proxy("v1/chat/completions", _request()))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()  # the transaction commits after the request unwound
+        for _ in range(200):
+            if auth_proxy._pending_settles:
+                break
+            await asyncio.sleep(0.05)
+    asyncio.run(run())
+    state = _allowance_state(client)
+    assert upstream.requests == []
+    assert Decimal(state["precharged_usd"]) == Decimal(state["replaced_usd"]) > 0
+    assert Decimal(state["committed_usd"]) == 0
+    assert _live_reservations() == 0
 
 
 def test_shared_allowance_composes_with_key_limit(monkeypatch):

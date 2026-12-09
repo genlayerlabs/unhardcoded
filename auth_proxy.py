@@ -4378,10 +4378,28 @@ async def proxy(path: str, request: Request) -> Response:
                   min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
+
+        async def _admit(fn, *args, **kwargs):
+            # The worker thread outlives a cancelled request. If it commits the
+            # reservation after we unwound, queue the zero-cost settlement so a
+            # call that was never sent cannot keep its precharge.
+            task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                def release(done: asyncio.Future) -> None:
+                    if done.cancelled() or done.exception() is not None:
+                        return
+                    result = done.result()
+                    if result[1] and (result[0] is None or result[0] is True):
+                        _submit_settle(reservation["id"], 0.0, caller)
+                task.add_done_callback(release)
+                raise
+
         if shared_budget:
             shared_expiry = time.time() + KEY_BUDGET_RESERVATION_TTL_S
             scope = shared_budget["scope"]
-            rejected, store_ok, spent_usd = await asyncio.to_thread(
+            rejected, store_ok, spent_usd = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
@@ -4389,7 +4407,7 @@ async def proxy(path: str, request: Request) -> Response:
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
         elif shared_allowance:
-            rejected, store_ok, spent_usd = await asyncio.to_thread(
+            rejected, store_ok, spent_usd = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, shared_allowance["scope"], None, amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
@@ -4397,7 +4415,7 @@ async def proxy(path: str, request: Request) -> Response:
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
             period = time.strftime("%Y-%m", time.gmtime())
-            allowed, store_ok, spent_usd, _reserved = await asyncio.to_thread(
+            allowed, store_ok, spent_usd, _reserved = await _admit(
                 host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
                 period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
         if not store_ok:
