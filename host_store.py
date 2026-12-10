@@ -175,6 +175,10 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_usd DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_basis TEXT",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS usage_cost_details JSONB",
+    # Admission provenance: the shared scope a call was admitted against and the
+    # amount held for it. NULL for calls without a scope and for older rows.
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS admission_scope VARCHAR(128)",
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS admission_hold_usd NUMERIC(30,12)",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS input_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS output_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS routing_summary JSONB",
@@ -463,6 +467,15 @@ _SCHEMA_STATEMENTS = [
         settled_usd NUMERIC NOT NULL DEFAULT 0,
         PRIMARY KEY (tenant_id, subject)
     )""",
+    # Guarded: ADD COLUMN IF NOT EXISTS takes an exclusive table lock even when
+    # the column exists, which would stall admissions on every replica start.
+    """DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_attribute
+                       WHERE attrelid = 'shared_budget_accounts'::regclass
+                         AND attname = 'allowance_expires_at' AND NOT attisdropped) THEN
+            ALTER TABLE shared_budget_accounts ADD COLUMN allowance_expires_at BIGINT;
+        END IF;
+    END $$""",
     "ALTER TABLE subject_budget_reservations"
     " ADD COLUMN IF NOT EXISTS tracked_scope BOOLEAN NOT NULL DEFAULT FALSE",
     "CREATE INDEX IF NOT EXISTS idx_subject_budget_live"
@@ -582,6 +595,14 @@ def routing_summary(trace) -> dict | None:
             (decision.get('legal_choice_ids') or [])[:32]]
     return summary
 
+def _admission_values(row: dict[str, Any]) -> tuple[str | None, Decimal | None]:
+    """Provenance written with the ledger row; both or neither."""
+    scope, hold = row.get("admission_scope"), _budget_cost(row.get("admission_hold_usd"))
+    if not isinstance(scope, str) or not scope or len(scope) > 128 or hold is None:
+        return None, None
+    return scope, hold
+
+
 def insert_call(row: dict[str, Any]) -> None:
     """Record one call into the ledger from a usage-history-shaped row. Fail-soft:
     never raises into the request path. Best-effort telemetry."""
@@ -614,6 +635,7 @@ def insert_call(row: dict[str, Any]) -> None:
             row.get("input_usd_per_million"), row.get("output_usd_per_million"),
             row.get("winning_inference_cost_usd"), row.get("winning_inference_cost_basis"),
             json.dumps(row["usage_cost_details"]) if row.get("usage_cost_details") else None,
+            *_admission_values(row),
         )
         with _get_pool().connection() as conn:   # one transaction, auto commit/rollback
             conn.execute(
@@ -622,8 +644,9 @@ def insert_call(row: dict[str, Any]) -> None:
                 " requested_model, status, error_type, latency_ms, tokens_in,"
                 " tokens_out, tokens_total, tokens_cached, cost_usd, served_by,"
                 " cost_basis, routing_summary, input_usd_per_million, output_usd_per_million,"
-                " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb)", values)
+                " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details,"
+                " admission_scope, admission_hold_usd)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s)", values)
             caller = row.get("caller")
             cost = row.get("cost_usd")
             if caller and isinstance(cost, (int, float)) and float(cost) > 0:
@@ -2116,6 +2139,7 @@ _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "p
                 "cost_usd", "cost_basis", "cost_source",
                 "winning_inference_cost_usd", "winning_inference_cost_basis",
                 "served_model_id", "latency_ms")
+_EXPORT_ADMISSION_SQL = "admission_scope, admission_hold_usd::text"
 
 
 def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_id=None,
@@ -2138,7 +2162,7 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
            " model_family, provider_id, status, tokens_in, tokens_out, tokens_cached,"
            f" {_TOKENS_TOTAL_SQL}, cost_usd, cost_basis, {_COST_SOURCE_SQL},"
            " winning_inference_cost_usd, winning_inference_cost_basis,"
-           f" served_model_id, latency_ms, usage_cost_details FROM calls{where}"
+           f" served_model_id, latency_ms, {_EXPORT_ADMISSION_SQL}, usage_cost_details FROM calls{where}"
            " AND id > %s AND COALESCE(recorded_at,0) <= %s ORDER BY id LIMIT %s")
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
@@ -2151,6 +2175,8 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
         watermark = min(watermark, int(oldest))
     return {"rows": [
                 {**dict(zip(_EXPORT_COLS, row)),
+                 **({"admission_scope": row[-3], "admission_hold_usd": row[-2]}
+                    if row[-3] is not None else {}),
                  **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS}}
                 for row in rows
             ],
@@ -2258,7 +2284,7 @@ def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd:
                            amount_usd: float, reservation_id: str, ttl_s: float = 900.0, *,
                            now: float | None = None) -> tuple[bool, bool, float, float]:
     """Legacy single-subject admission. Returns allowed, store status, spent, reserved."""
-    rejected, ok, spent, reserved = _reserve_budgets(
+    rejected, ok, spent, reserved, _ = _reserve_budgets(
         tenant_id, [(subject, limit_usd, reservation_id)], period, amount_usd, ttl_s,
         precharge=False, now=now)
     return rejected is None and ok, ok, float(spent), float(reserved)
@@ -2267,19 +2293,26 @@ def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd:
 def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_limit: Decimal | None,
                           scope: str, scope_limit: Decimal | None, ceiling: Decimal,
                           reservation_id: str, ttl_s: float, *,
-                          flat: bool = False) -> tuple[str | None, bool, Decimal]:
+                          flat: bool = False, strict: bool = False
+                          ) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge both limits, using PostgreSQL UTC time when period is omitted.
 
     With `flat`, `scope_limit` is ignored and the scope is bounded only by its
     durable allowance, which must be set: the reservation is
     min(ceiling, allowance - committed), read under the scope lock, and is
-    refused when nothing remains."""
+    refused when nothing remains.
+
+    With `strict`, a scope with no account row, no allowance, or an expired
+    allowance (PostgreSQL clock) is refused instead of admitted uncapped.
+
+    Returns the refusal (or None), the store status, the scope's committed
+    spend, and the amount held for the call."""
     budgets = [(f"s:{scope}", None if flat else scope_limit, f"{reservation_id}:scope")]
     if key_limit is not None:
         budgets.insert(0, (subject, key_limit, reservation_id))
-    rejected, ok, spent, _ = _reserve_budgets(
-        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat)
-    return rejected, ok, spent
+    rejected, ok, spent, _, held = _reserve_budgets(
+        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict)
+    return rejected, ok, spent, held
 
 
 SHARED_ALLOWANCE_EXHAUSTED = "shared_allowance"
@@ -2293,12 +2326,12 @@ def _lock_shared_budget(conn, tenant_id, subject):
 
 _SHARED_BUDGET_FIELDS = (
     "revision", "allowance_usd", "correction_usd", "precharged_usd",
-    "replaced_usd", "settled_usd", "committed_usd",
+    "replaced_usd", "settled_usd", "committed_usd", "expires_at",
 )
 _SHARED_COMMITTED = "precharged_usd - replaced_usd + settled_usd + correction_usd"
 _SHARED_BUDGET_SELECT = f"""
     SELECT revision, allowance_usd, correction_usd, precharged_usd,
-           replaced_usd, settled_usd, {_SHARED_COMMITTED}
+           replaced_usd, settled_usd, {_SHARED_COMMITTED}, allowance_expires_at
     FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s
 """
 
@@ -2309,7 +2342,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
     with _get_pool().connection(timeout=2.0) as conn:
         conn.execute("SET LOCAL statement_timeout = 2000")
         if change is not None:
-            revision, allowance, correction = change
+            revision, allowance, correction, expires_at = change
             _lock_shared_budget(conn, *key)
             if revision == 0:
                 conn.execute(
@@ -2317,19 +2350,20 @@ def shared_budget_account(tenant_id, scope, *, change=None):
                     " VALUES (%s,%s) ON CONFLICT DO NOTHING", key)
             updated = conn.execute(
                 "UPDATE shared_budget_accounts SET revision=revision+1,"
-                " allowance_usd=%s, correction_usd=%s"
+                " allowance_usd=%s, correction_usd=%s, allowance_expires_at=%s"
                 " WHERE tenant_id=%s AND subject=%s AND revision=%s",
-                (allowance, correction) + key + (revision,)).rowcount
+                (allowance, correction, expires_at) + key + (revision,)).rowcount
             if not updated:
                 return None
         row = conn.execute(_SHARED_BUDGET_SELECT, key).fetchone()
     if row is None:
-        row = (0, None, Decimal(0), Decimal(0), Decimal(0), Decimal(0), Decimal(0))
+        row = (0, None, Decimal(0), Decimal(0), Decimal(0), Decimal(0), Decimal(0), None)
     return {field: format(value, "f") if isinstance(value, Decimal) else value
             for field, value in zip(_SHARED_BUDGET_FIELDS, row)}
 
 
-def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None, flat=False):
+def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
+                     flat=False, strict=False):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2341,7 +2375,9 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 _lock_shared_budget(conn, tenant_id, scope_subject)
                 account = conn.execute(
                     f"SELECT allowance_usd, {_SHARED_COMMITTED},"
-                    f" allowance_usd = 0 OR ({_SHARED_COMMITTED}) + %s > allowance_usd"
+                    f" allowance_usd = 0 OR ({_SHARED_COMMITTED}) + %s > allowance_usd,"
+                    " allowance_expires_at IS NOT NULL"
+                    " AND allowance_expires_at <= EXTRACT(EPOCH FROM statement_timestamp())"
                     " FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s",
                     (amount, tenant_id, scope_subject)).fetchone()
                 if flat:
@@ -2351,10 +2387,17 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                                  or account[0] <= account[1])
                     if not exhausted:
                         amount = min(amount, account[0] - account[1])
+                elif strict:
+                    # Fail closed: a missing row, a NULL allowance and an expired
+                    # one are all refused. The clock is the database's, so no
+                    # replica can keep admitting on a stale allowance.
+                    exhausted = (account is None or account[0] is None or bool(account[3])
+                                 or bool(account[2]))
                 else:
                     exhausted = bool(account and account[2])
                 if exhausted:
-                    return SHARED_ALLOWANCE_EXHAUSTED, True, account[1] if account else Decimal(0), Decimal(0)
+                    return (SHARED_ALLOWANCE_EXHAUSTED, True,
+                            account[1] if account else Decimal(0), Decimal(0), Decimal(0))
                 if period is None:
                     period, stamp = conn.execute(
                         "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM'),"
@@ -2368,7 +2411,7 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                         " AND precharged AND expires_at > %s LIMIT 1",
                         (tenant_id, scope_subject, period, stamp)).fetchone()
                     if pending:
-                        return scope_subject, True, Decimal(0), Decimal(0)
+                        return scope_subject, True, Decimal(0), Decimal(0), Decimal(0)
             # All callers lock the key/group before the shared scope.
             for subject, limit, reservation_id in budgets:
                 key = (tenant_id, subject, period)
@@ -2391,7 +2434,7 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 if limit is not None:
                     limit = Decimal(str(limit))
                     if not limit or spent + reserved + amount > limit:
-                        return subject, True, spent, reserved
+                        return subject, True, spent, reserved, Decimal(0)
                 accepted.append((key, reservation_id, reserved))
 
             if precharge:
@@ -2412,10 +2455,10 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     "UPDATE subject_budget_usage SET reserved_usd=%s, updated_at=%s,"
                     " spent_usd=spent_usd+%s WHERE tenant_id=%s AND subject=%s AND period=%s",
                     (updated_reserved, int(stamp), amount if precharge else 0) + key)
-        return None, True, spent, updated_reserved
+        return None, True, spent, updated_reserved, amount
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store budget admission failed: %s", exc)
-        return None, False, Decimal(0), Decimal(0)
+        return None, False, Decimal(0), Decimal(0), Decimal(0)
 
 
 def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None) -> tuple[bool, bool]:

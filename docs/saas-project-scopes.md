@@ -195,6 +195,66 @@ UTC month, while its reservation is retained. A correction can account for
 information that arrives after the reservation is gone. These totals survive
 reservation pruning and are separate from the ordinary usage export.
 
+### Strict mode and allowance expiry
+
+By default a `limits.shared_budget` scope with no account row or a null
+allowance is admitted without a cross-month cap. A publisher that cannot reach
+the router, or a restored or emptied store, therefore leaves admission open.
+Set the optional boolean `require_allowance` (default `false`; any other type
+invalidates the published limits, like the other fields) to fail closed:
+
+```json
+{"scope": "team", "require_allowance": true,
+ "monthly_budget_usd": "100", "max_call_cost_usd": "0.05"}
+```
+
+With `require_allowance`, admission is refused with
+`402 shared_allowance_exhausted` when the scope has no account row, a null
+allowance, or an expired allowance. Without the field nothing changes.
+
+`PUT /internal/budgets/shared/{tenant_id}/{scope}` also accepts an optional
+`expires_at`, a positive integer in unix seconds, or `null`/absent for no
+expiry. GET returns it as `expires_at` (integer or `null`). The PUT replaces or
+clears the expiry atomically with the allowance, at the same revision rule, so
+an operator that renews an allowance on every scan publishes a short expiry
+and a scope whose publisher stops is refused once it passes. Under
+`require_allowance` admission is refused once `expires_at` is at or before
+PostgreSQL's `statement_timestamp()`; no replica's own clock is consulted. The
+expiry is ignored without `require_allowance`.
+
+Request path: the check reads the same `shared_budget_accounts` row, under the
+same scope lock and in the same transaction, as the existing allowance check. It adds no
+query, call, lock or allocation per request, and nothing that grows with
+tenants, keys, providers or routes. The account table is bounded by the number
+of scopes, as before. With two or more replicas the decision is made in
+PostgreSQL, so every replica refuses at the same instant, and a replica
+holds no copy of the allowance or its expiry.
+
+When the store is slow or down the admission transaction times out (2 s) and
+the request is refused with `503 key_budget_unavailable`, with or without
+`require_allowance`; nothing is admitted on a guess. The exposure to a store
+that is reachable but not updated is bounded by the expiry: after `expires_at`
+a strict scope admits nothing, and before it, calls count against the last
+allowance written.
+
+### Admission provenance on the ledger
+
+Every call admitted against a shared scope (`limits.shared_budget` or
+`limits.shared_allowance`) records, in the ledger row written by the existing
+background writer, `admission_scope` (the scope ID, at most 128 characters)
+and `admission_hold_usd` (the amount held for the call, a decimal string with
+up to 12 fractional digits; for an allowance-only scope this is the clamped
+reservation, not the configured flat amount). Both fields are present in
+`GET /internal/usage/export` and `GET /internal/usage/recent` rows and absent
+for calls without a scope. They are stored with the row, so every re-export of a row ID
+returns the same values regardless of later configuration changes or late
+arrival, and a correction keyed by the row ID inherits them. Rows written before
+this field existed have neither. The fields add no query or synchronous call to
+the request path: two values ride on the insert that already happens.
+
+A provider-reported cost above the hold is recorded in full in `cost_usd`, so
+the overrun of a call is `cost_usd - admission_hold_usd` when positive.
+
 ### Allowance-only scope
 
 A route can instead publish `limits.shared_allowance`, which enforces only the

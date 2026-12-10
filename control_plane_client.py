@@ -442,8 +442,12 @@ def _parse_shared_budget(value: Any) -> dict | None:
     ceiling = _budget_amount(value.get("max_call_cost_usd"))
     if not ceiling:
         raise ValueError("invalid call cost ceiling")
+    strict = value.get("require_allowance", False)
+    if type(strict) is not bool:
+        raise ValueError("invalid require_allowance")
     return {
         "scope": scope,
+        "require_allowance": strict,
         "monthly_budget_usd": _budget_amount(value.get("monthly_budget_usd")),
         "max_call_cost_usd": ceiling,
         "guidance": _optional_public_text(value.get("guidance"), 512),
