@@ -255,14 +255,20 @@ arrival, and a correction keyed by the row ID inherits them. Rows written before
 this field existed have neither. The fields add no query or synchronous call to
 the request path: two values ride on the insert that already happens.
 
-A bounded call also records `admission_charge_usd`, the exact charge the
-bridge reported and the router settled, as a decimal string with up to 12
-fractional digits. It is present only when the bridge reported one (never for
-an allowance-only scope, whose settlement uses `cost_usd`). `cost_usd` comes
-from the response body and is rounded to six decimals, so a charge of
-`0.050000000001` against a `0.05` hold exports `cost_usd` 0.05; compare
-`admission_charge_usd` with `admission_hold_usd` to detect an overrun
-(`admission_charge_usd - admission_hold_usd` when positive).
+A bounded call also records `admission_charge_usd`, the charge the bridge
+reported for it and that the router submitted for asynchronous settlement, as a
+decimal string with up to 12 fractional digits. Because settlement is
+asynchronous, the field can be recorded before settlement succeeds (a dropped
+or failed settlement leaves the reservation in the allowance totals). It is
+present only when the bridge reported a charge (never for an allowance-only
+scope). `cost_usd` comes from the response body, is rounded to six decimals and
+is not the overrun source: a charge of `0.050000000001` against a `0.05` hold
+exports `cost_usd` 0.05. Compare `admission_charge_usd` with
+`admission_hold_usd`; the overrun is their difference when positive.
+
+Amounts are handled with the column's full range (below 10**18, 12 fractional
+digits). The charge is optional metadata: a value the column cannot hold or
+that is not a number is left out, never dropping the usage row.
 
 The ledger path adds constant-size work per scoped call: the hold (and charge)
 are formatted to strings and one extra mapping of at most three entries is

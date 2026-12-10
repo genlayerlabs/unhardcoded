@@ -1372,6 +1372,7 @@ def test_strict_shared_budget_fails_closed_on_missing_null_and_expired_allowance
     assert state["expires_at"] is None
     assert _post(client).status_code == 200
     assert len(upstream.requests) == 3
+    auth_proxy.drain_settles()
 
 
 @pytest.mark.parametrize("expires_at", [True, "5", 1.5, 0, -1, 2**63])
@@ -1390,6 +1391,7 @@ def test_shared_budget_without_the_field_still_admits_a_missing_allowance(monkey
     client = TestClient(auth_proxy.app)
     assert _post(client).status_code == 200
     assert len(upstream.requests) == 1
+    auth_proxy.drain_settles()
 
 
 def _export_all(client, limit):
@@ -1477,3 +1479,21 @@ def test_export_exposes_the_exact_reconciled_charge_when_the_body_rounds_it_away
     recent = client.get("/internal/usage/recent", headers={"x-internal-secret": "test-secret"},
                         params={"caller": "app-a"}).json()["calls"]
     assert [c.get("admission_charge_usd") for c in reversed(recent)] == ["0.050000000001", None]
+
+
+def test_a_wide_bridge_charge_keeps_its_usage_row_and_settles_exactly(monkeypatch, host_store_clean):
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    client = TestClient(auth_proxy.app)
+    wide = "10000000000000000.000000000001"  # 29 digits: accepted by the bridge and the column
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.05, shared_charge=wide)))
+    assert _put_shared(client, 0, allowance="99999999999999999.999999999999",
+                       expires_at=int(time.time()) + 3600).status_code == 200
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+    row, = [page["rows"][0] for page in _export_all(client, 1)]
+    assert row["admission_charge_usd"] == wide
+    state = _allowance_state(client)
+    assert state["settled_usd"] == "10000000000000000.000000000001"
+    assert state["committed_usd"] == "10000000000000000.000000000001"

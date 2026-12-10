@@ -41,7 +41,8 @@ import time
 import uuid
 from bisect import bisect_left
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_CEILING
+import functools
+from decimal import Decimal, ROUND_CEILING, localcontext
 from typing import Any
 
 from psycopg.rows import dict_row
@@ -598,14 +599,38 @@ def routing_summary(trace) -> dict | None:
             (decision.get('legal_choice_ids') or [])[:32]]
     return summary
 
+def _wide(fn):
+    """Run with a decimal context wide enough for NUMERIC(30,12) arithmetic: the
+    default 28 digits rejects, or rounds, amounts the column accepts."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with localcontext() as context:
+            context.prec = 40
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+# NUMERIC(30,12) holds amounts below 10**18.
+_LEDGER_AMOUNT_LIMIT = Decimal(10) ** 18
+
+
+@_wide
 def _admission_values(row: dict[str, Any]) -> tuple[str | None, Decimal | None, Decimal | None]:
     """Provenance written with the ledger row: scope and hold together or
     neither; the exact charge only alongside them."""
-    scope, hold = row.get("admission_scope"), _budget_cost(row.get("admission_hold_usd"))
-    if not isinstance(scope, str) or not scope or len(scope) > 128 or hold is None:
+    scope = row.get("admission_scope")
+    try:
+        hold = _budget_cost(row.get("admission_hold_usd"))
+    except Exception:  # noqa: BLE001 — provenance must not drop the usage row
+        hold = None
+    if (not isinstance(scope, str) or not scope or len(scope) > 128 or hold is None
+            or hold >= _LEDGER_AMOUNT_LIMIT):
         return None, None, None
-    charge = row.get("admission_charge_usd")
-    return scope, hold, None if charge is None else _budget_cost(charge)
+    try:
+        charge = _budget_cost(row.get("admission_charge_usd"))
+    except Exception:  # noqa: BLE001 — optional metadata must not drop the row
+        charge = None
+    return scope, hold, charge if charge is None or charge < _LEDGER_AMOUNT_LIMIT else None
 
 
 def insert_call(row: dict[str, Any]) -> None:
@@ -2277,6 +2302,7 @@ def settle_request_allowance_async(reservation_id: str, success: bool) -> None:
 _BUDGET_UNIT = Decimal("0.000000000001")
 
 
+@_wide
 def _budget_cost(value: float | Decimal | None) -> Decimal | None:
     if value is None:
         return None
@@ -2368,6 +2394,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
             for field, value in zip(_SHARED_BUDGET_FIELDS, row)}
 
 
+@_wide
 def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
                      flat=False, strict=False):
     try:
@@ -2467,6 +2494,7 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
         return None, False, Decimal(0), Decimal(0), Decimal(0)
 
 
+@_wide
 def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None) -> tuple[bool, bool]:
     """Reconcile actual spend once, atomically across all reserved subjects.
 

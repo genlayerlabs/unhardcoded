@@ -1011,3 +1011,44 @@ def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
     with store._get_pool().connection() as conn:
         assert conn.execute("SELECT admission_charge_usd::text FROM calls WHERE caller='p'"
                             " ORDER BY id").fetchall() == [("0.050000000001",), (None,), (None,)]
+
+
+def test_ledger_row_survives_unusable_charge_metadata_and_keeps_wide_values(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    now = int(time.time())
+    base = {"ts": now, "admission_scope": "team", "admission_hold_usd": "0.05"}
+    wide = "10000000000000000.000000000001"
+    for name, charge in [("wide", wide), ("junk", "not-a-number"), ("nan", "NaN"),
+                         ("negative", "-1"), ("huge", "1" + "0" * 40), ("column", "1" + "0" * 18),
+                         ("max", "999999999999999999.999999999999")]:
+        store.insert_call({**base, "caller": name, "admission_charge_usd": charge})
+    with store._get_pool().connection() as conn:
+        rows = dict(conn.execute(
+            "SELECT caller, admission_charge_usd::text FROM calls ORDER BY id").fetchall())
+    # No row is dropped; only a charge the column cannot hold is left out.
+    assert set(rows) == {"wide", "junk", "nan", "negative", "huge", "column", "max"}
+    assert rows["wide"] == wide + "" and rows["max"] == "999999999999999999.999999999999"
+    assert [rows[k] for k in ("junk", "nan", "negative", "huge", "column")] == [None] * 5
+    # An unusable hold drops the provenance but keeps the row.
+    store.insert_call({"caller": "badhold", "ts": now, "admission_scope": "team",
+                       "admission_hold_usd": "1" + "0" * 40, "admission_charge_usd": "1"})
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT admission_scope, admission_hold_usd, admission_charge_usd"
+                            " FROM calls WHERE caller='badhold'").fetchone() == (None, None, None)
+
+
+def test_settlement_arithmetic_covers_the_full_column_range(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    wide = Decimal("10000000000000000.000000000001")
+    store.shared_budget_account(84, "common", change=(0, Decimal("99999999999999999.999999999999"),
+                                                      Decimal("0"), None))
+    assert store.reserve_scoped_budget(
+        84, "k:1", None, None, "common", Decimal("10"), Decimal("0.05"), "wide", 900,
+        strict=True)[0] is None
+    assert store.settle_subject_budget("wide", wide) == (True, True)
+    state = store.shared_budget_account(84, "common")
+    assert Decimal(state["settled_usd"]) == Decimal(state["committed_usd"]) == wide
