@@ -154,7 +154,7 @@ Each row from `GET /internal/usage/export` includes `cost_source` alongside the 
 
 ### Ledger export admission provenance
 
-Rows for calls admitted against a shared scope also carry `admission_scope` and `admission_hold_usd` (a decimal string); both are absent otherwise. See [saas-project-scopes.md](./saas-project-scopes.md#admission-provenance-on-the-ledger).
+Rows for calls admitted against a shared scope also carry `admission_scope` and `admission_hold_usd` (a decimal string), and `admission_charge_usd` (the exact reconciled charge, when one was reported; `cost_usd` is rounded to six decimals); all are absent otherwise. See [saas-project-scopes.md](./saas-project-scopes.md#admission-provenance-on-the-ledger).
 
 ## Dashboard lookup
 

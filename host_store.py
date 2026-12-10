@@ -179,6 +179,9 @@ _SCHEMA_STATEMENTS = [
     # amount held for it. NULL for calls without a scope and for older rows.
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS admission_scope VARCHAR(128)",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS admission_hold_usd NUMERIC(30,12)",
+    # The exact reconciled charge of a bounded call, before the response body's
+    # six-decimal cost rounding. NULL when the bridge reported none.
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS admission_charge_usd NUMERIC(30,12)",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS input_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS output_usd_per_million DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS routing_summary JSONB",
@@ -595,12 +598,14 @@ def routing_summary(trace) -> dict | None:
             (decision.get('legal_choice_ids') or [])[:32]]
     return summary
 
-def _admission_values(row: dict[str, Any]) -> tuple[str | None, Decimal | None]:
-    """Provenance written with the ledger row; both or neither."""
+def _admission_values(row: dict[str, Any]) -> tuple[str | None, Decimal | None, Decimal | None]:
+    """Provenance written with the ledger row: scope and hold together or
+    neither; the exact charge only alongside them."""
     scope, hold = row.get("admission_scope"), _budget_cost(row.get("admission_hold_usd"))
     if not isinstance(scope, str) or not scope or len(scope) > 128 or hold is None:
-        return None, None
-    return scope, hold
+        return None, None, None
+    charge = row.get("admission_charge_usd")
+    return scope, hold, None if charge is None else _budget_cost(charge)
 
 
 def insert_call(row: dict[str, Any]) -> None:
@@ -645,8 +650,8 @@ def insert_call(row: dict[str, Any]) -> None:
                 " tokens_out, tokens_total, tokens_cached, cost_usd, served_by,"
                 " cost_basis, routing_summary, input_usd_per_million, output_usd_per_million,"
                 " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details,"
-                " admission_scope, admission_hold_usd)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s)", values)
+                " admission_scope, admission_hold_usd, admission_charge_usd)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)", values)
             caller = row.get("caller")
             cost = row.get("cost_usd")
             if caller and isinstance(cost, (int, float)) and float(cost) > 0:
@@ -2139,7 +2144,7 @@ _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "p
                 "cost_usd", "cost_basis", "cost_source",
                 "winning_inference_cost_usd", "winning_inference_cost_basis",
                 "served_model_id", "latency_ms")
-_EXPORT_ADMISSION_SQL = "admission_scope, admission_hold_usd::text"
+_EXPORT_ADMISSION_SQL = "admission_scope, admission_hold_usd::text, admission_charge_usd::text"
 
 
 def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_id=None,
@@ -2175,8 +2180,9 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
         watermark = min(watermark, int(oldest))
     return {"rows": [
                 {**dict(zip(_EXPORT_COLS, row)),
-                 **({"admission_scope": row[-3], "admission_hold_usd": row[-2]}
-                    if row[-3] is not None else {}),
+                 **({"admission_scope": row[-4], "admission_hold_usd": row[-3],
+                     **({"admission_charge_usd": row[-2]} if row[-2] is not None else {})}
+                    if row[-4] is not None else {}),
                  **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS}}
                 for row in rows
             ],

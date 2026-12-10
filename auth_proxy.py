@@ -4582,7 +4582,9 @@ async def proxy(path: str, request: Request) -> Response:
                 error_type=error_type, error_code=error_code, error_message=error_message,
                 key_sha256=auth.get("digest"), no_candidates=no_candidates,
                 **({"admission_scope": admission_scope,
-                    "admission_hold_usd": format(admission_hold, "f")}
+                    "admission_hold_usd": format(admission_hold, "f"),
+                    **({"admission_charge_usd": format(shared_charge, "f")}
+                       if shared_charge is not None else {})}
                    if admission_scope is not None else {}))
             _metric_request(status, latency_ms)
             _log({"event": "request", "caller": caller, "method": request.method, "path": "/" + path, "status": status, "latency_ms": latency_ms, "provider": provider, "model_family": model_family})

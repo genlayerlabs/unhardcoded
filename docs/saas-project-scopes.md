@@ -223,19 +223,22 @@ PostgreSQL's `statement_timestamp()`; no replica's own clock is consulted. The
 expiry is ignored without `require_allowance`.
 
 Request path: the check reads the same `shared_budget_accounts` row, under the
-same scope lock and in the same transaction, as the existing allowance check. It adds no
-query, call, lock or allocation per request, and nothing that grows with
-tenants, keys, providers or routes. The account table is bounded by the number
-of scopes, as before. With two or more replicas the decision is made in
-PostgreSQL, so every replica refuses at the same instant, and a replica
-holds no copy of the allowance or its expiry.
+same scope lock and in the same transaction, as the existing allowance check;
+the expiry is one more column expression in that SELECT. It adds no query,
+call, lock or allocation per request, and nothing that grows with tenants,
+keys, providers or routes. The account table is bounded by the number of
+scopes, as before. With two or more replicas the decision is made in
+PostgreSQL, so every replica refuses at the same instant, and a replica holds
+no copy of the allowance or its expiry.
 
-When the store is slow or down the admission transaction times out (2 s) and
-the request is refused with `503 key_budget_unavailable`, with or without
-`require_allowance`; nothing is admitted on a guess. The exposure to a store
-that is reachable but not updated is bounded by the expiry: after `expires_at`
-a strict scope admits nothing, and before it, calls count against the last
-allowance written.
+When the store is slow or down, admission is bounded by two separate limits,
+not one: waiting for a pooled connection is limited to 2 s, and the
+transaction's statements each carry a 2 s `statement_timeout`. A request can
+therefore wait longer than 2 s in total before it is refused with
+`503 key_budget_unavailable` (with or without `require_allowance`); nothing is
+admitted on a guess. The exposure to a store that is reachable but not updated
+is bounded by the expiry: after `expires_at` a strict scope admits nothing,
+and before it, calls count against the last allowance written.
 
 ### Admission provenance on the ledger
 
@@ -252,8 +255,20 @@ arrival, and a correction keyed by the row ID inherits them. Rows written before
 this field existed have neither. The fields add no query or synchronous call to
 the request path: two values ride on the insert that already happens.
 
-A provider-reported cost above the hold is recorded in full in `cost_usd`, so
-the overrun of a call is `cost_usd - admission_hold_usd` when positive.
+A bounded call also records `admission_charge_usd`, the exact charge the
+bridge reported and the router settled, as a decimal string with up to 12
+fractional digits. It is present only when the bridge reported one (never for
+an allowance-only scope, whose settlement uses `cost_usd`). `cost_usd` comes
+from the response body and is rounded to six decimals, so a charge of
+`0.050000000001` against a `0.05` hold exports `cost_usd` 0.05; compare
+`admission_charge_usd` with `admission_hold_usd` to detect an overrun
+(`admission_charge_usd - admission_hold_usd` when positive).
+
+The ledger path adds constant-size work per scoped call: the hold (and charge)
+are formatted to strings and one extra mapping of at most three entries is
+merged into the event passed to the existing background writer, and the insert
+carries three more values. Nothing is read, awaited or queued beyond what the
+ledger already does, and nothing grows with traffic.
 
 ### Allowance-only scope
 

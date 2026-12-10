@@ -997,7 +997,8 @@ def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
                             " WHERE caller='legacy'").fetchone() == (None, None)
     now = int(time.time())
     store.insert_call({"caller": "p", "ts": now, "admission_scope": "team",
-                       "admission_hold_usd": Decimal("0.05")})
+                       "admission_hold_usd": Decimal("0.05"),
+                       "admission_charge_usd": "0.050000000001"})
     # An oversize scope or an invalid hold is dropped, never written half-way.
     store.insert_call({"caller": "p", "ts": now, "admission_scope": "x" * 129,
                        "admission_hold_usd": "0.05"})
@@ -1007,3 +1008,6 @@ def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
         rows = conn.execute("SELECT admission_scope, admission_hold_usd::text FROM calls"
                             " WHERE caller='p' ORDER BY id").fetchall()
     assert rows == [("team", "0.050000000000"), (None, None), (None, None)]
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT admission_charge_usd::text FROM calls WHERE caller='p'"
+                            " ORDER BY id").fetchall() == [("0.050000000001",), (None,), (None,)]

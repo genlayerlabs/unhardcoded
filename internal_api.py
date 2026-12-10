@@ -345,7 +345,9 @@ async def internal_usage_recent(request: Request, caller: str = "",
             "routing_summary": row.get("routing_summary"),
             "key_sha256_prefix": (row.get("consumer_sha") or "")[:12] or None,
             **({"admission_scope": row["admission_scope"],
-                "admission_hold_usd": format(row["admission_hold_usd"], "f")}
+                "admission_hold_usd": format(row["admission_hold_usd"], "f"),
+                **({"admission_charge_usd": format(row["admission_charge_usd"], "f")}
+                   if row.get("admission_charge_usd") is not None else {})}
                if row.get("admission_scope") is not None else {}),
         })
     return JSONResponse({"caller": caller, "calls": calls, **({"scope_version": 2, **scope} if scope else {})})

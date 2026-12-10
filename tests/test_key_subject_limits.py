@@ -1448,3 +1448,32 @@ def test_export_carries_admission_provenance_across_pages_and_replays(monkeypatc
     by_scope = [(c.get("admission_scope"), c.get("admission_hold_usd")) for c in reversed(recent["calls"])]
     assert by_scope == [("team", "0.050000000000"), ("team", "0.040000000000"), (None, None),
                         ("flat", "0.030000000000")]
+
+
+def test_export_exposes_the_exact_reconciled_charge_when_the_body_rounds_it_away(
+        monkeypatch, host_store_clean):
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    client = TestClient(auth_proxy.app)
+    # The bridge reports 0.050000000001 against a 0.05 hold; the response body
+    # carries the six-decimal cost 0.05, which alone would hide the overrun.
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.05, shared_charge="0.050000000001")))
+    assert _put_shared(client, 0, expires_at=int(time.time()) + 3600).status_code == 200
+    assert _post(client).status_code == 200
+    # A call whose bridge reported no charge keeps the hold but has no charge.
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.02, shared_charge=None)))
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+
+    first, second = [page["rows"][0] for page in _export_all(client, 1)]
+    assert first["cost_usd"] == 0.05 and first["admission_hold_usd"] == "0.050000000000"
+    assert first["admission_charge_usd"] == "0.050000000001"
+    assert Decimal(first["admission_charge_usd"]) - Decimal(first["admission_hold_usd"]) \
+        == Decimal("0.000000000001")
+    assert second["admission_hold_usd"] == "0.050000000000"
+    assert "admission_charge_usd" not in second
+    recent = client.get("/internal/usage/recent", headers={"x-internal-secret": "test-secret"},
+                        params={"caller": "app-a"}).json()["calls"]
+    assert [c.get("admission_charge_usd") for c in reversed(recent)] == ["0.050000000001", None]
