@@ -44,6 +44,13 @@ def _has_reasoning_content(message: dict) -> bool:
         for part in details)
 
 
+def _ends_turn_after_tool(request: dict, finish: Any) -> bool:
+    """An empty `stop` right after a tool result is the model ending its turn,
+    not a provider silently returning nothing."""
+    last = (request.get("messages") or [None])[-1]
+    return finish == "stop" and isinstance(last, dict) and last.get("role") == "tool"
+
+
 def _resolve_auth_headers(
     request: dict,
     env_get: Callable[[str], str | None],
@@ -237,7 +244,7 @@ def make_http_call_provider(
 
         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
         return _parse_openai_response(
-            resp, _elapsed_ms(t0), error_map=rules.get("error_map"))
+            resp, _elapsed_ms(t0), error_map=rules.get("error_map"), request=request)
 
     return call
 
@@ -504,7 +511,7 @@ def make_async_call_provider(
                                     url, json=body, headers=headers, timeout=timeout, **timing.http_options(c))
                         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
                         result = _parse_openai_response(
-                            resp, _elapsed_ms(t0), error_map=rules.get("error_map"))
+                            resp, _elapsed_ms(t0), error_map=rules.get("error_map"), request=request)
             except (TimeoutError, httpx.TimeoutException) as exc:
                 timing.data["timeout_source"] = "attempt_deadline" if deadline.expired() else type(exc).__name__
                 result = _err("timeout", 0, _elapsed_ms(t0),
@@ -753,7 +760,8 @@ async def _stream_openai_compatible_impl(
         text = "".join(text_parts)
         provider_message = {**{k: "".join(v) for k, v in reasoning_parts.items()},
                             **({"reasoning_details": reasoning_details} if reasoning_details else {})}
-        if not text.strip() and not tool_calls and not _has_reasoning_content(provider_message):
+        if (not text.strip() and not tool_calls and not _has_reasoning_content(provider_message)
+                and not _ends_turn_after_tool(request, finish_reason)):
             return _err("bad_response", 200, _latency(), "empty assistant content")
         return {
             "ok": True,
@@ -787,6 +795,7 @@ def _parse_openai_response(
     resp: Any,
     latency: int,
     error_map: dict | None = None,
+    request: dict | None = None,
 ) -> dict:
     """Translate an OpenAI-compatible response into the router response shape."""
     status = resp.status_code
@@ -810,7 +819,8 @@ def _parse_openai_response(
         usage = data.get("usage") or {}
         text = msg.get("content") or ""
         tool_calls = msg.get("tool_calls")
-        if not str(text).strip() and not tool_calls and not _has_reasoning_content(msg):
+        if (not str(text).strip() and not tool_calls and not _has_reasoning_content(msg)
+                and not _ends_turn_after_tool(request or {}, finish)):
             return _err("bad_response", status, latency, "empty assistant content")
         return {
             "ok": True,
@@ -867,7 +877,7 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
             response = await _post_bounded(client, url, content=body,
                                            headers={**headers, "Content-Type": "application/json"},
                                            follow_redirects=False)
-        result = _parse_openai_response(response, _elapsed_ms(started))
+        result = _parse_openai_response(response, _elapsed_ms(started), request=request)
     except (TimeoutError, httpx.TimeoutException):
         return _err("timeout", 0, _elapsed_ms(started), "provider request timed out")
     except httpx.RequestError:
