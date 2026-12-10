@@ -344,6 +344,11 @@ async def internal_usage_recent(request: Request, caller: str = "",
             "error_type": row.get("error_type"),
             "routing_summary": row.get("routing_summary"),
             "key_sha256_prefix": (row.get("consumer_sha") or "")[:12] or None,
+            **({"admission_scope": row["admission_scope"],
+                "admission_hold_usd": format(row["admission_hold_usd"], "f"),
+                **({"admission_charge_usd": format(row["admission_charge_usd"], "f")}
+                   if row.get("admission_charge_usd") is not None else {})}
+               if row.get("admission_scope") is not None else {}),
         })
     return JSONResponse({"caller": caller, "calls": calls, **({"scope_version": 2, **scope} if scope else {})})
 
@@ -417,13 +422,16 @@ async def internal_shared_budget(request: Request, tenant_id: str, scope: str) -
             revision = body["revision"]
             allowance = body["allowance_usd"]
             correction = body["correction_usd"]
+            expires_at = body.get("expires_at")
             if (type(revision) is not int or not 0 <= revision < 2**63 - 1
                     or (allowance is not None and
                         (not isinstance(allowance, str) or not _ALLOWANCE_AMOUNT.fullmatch(allowance)))
-                    or not isinstance(correction, str) or not _CORRECTION_AMOUNT.fullmatch(correction)):
+                    or not isinstance(correction, str) or not _CORRECTION_AMOUNT.fullmatch(correction)
+                    or (expires_at is not None
+                        and (type(expires_at) is not int or not 0 < expires_at < 2**62))):
                 raise ValueError("invalid settings")
             change = (revision, Decimal(allowance) if allowance is not None else None,
-                      Decimal(correction))
+                      Decimal(correction), expires_at)
         except (ValueError, TypeError, KeyError):
             return JSONResponse({"error": "invalid_allowance"}, status_code=400)
     try:

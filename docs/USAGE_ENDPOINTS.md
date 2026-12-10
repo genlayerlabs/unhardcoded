@@ -152,6 +152,10 @@ Each row from `GET /internal/usage/export` includes `cost_source` alongside the 
 - `credential_origin` describes the winning inference connection and `decision_credential_origin` describes the decision connection. `tenant` indicates a tenant-supplied connection and `managed` indicates an operator-configured connection. These values describe ownership even for connections that require no key.
 - Legacy rows and rows without attributable components return `null` for unavailable fields. The request total still becomes `null` with `cost_basis: unknown_total` when an automatic decision or a failed inference attempt has unknown cost. A known winning attempt or decision may still have its own recorded amount.
 
+### Ledger export admission provenance
+
+Rows for calls admitted against a shared scope also carry `admission_scope` and `admission_hold_usd` (a decimal string), and `admission_charge_usd` (the exact reconciled charge, when one was reported; `cost_usd` is rounded to six decimals); all are absent otherwise. See [saas-project-scopes.md](./saas-project-scopes.md#admission-provenance-on-the-ledger).
+
 ## Dashboard lookup
 
 ```http

@@ -680,7 +680,7 @@ def _run_budget_replica(tenant, replica, barrier, results):
 
     def call(index):
         reservation = f"{replica}-{index}"
-        rejected, ok, _ = host_store.reserve_scoped_budget(
+        rejected, ok, _, _ = host_store.reserve_scoped_budget(
             tenant, f"k:{replica + 1}", "2030-01", Decimal("20"),
             "common", Decimal("1.00"), Decimal("0.05"), reservation, 900)
         if not ok or rejected:
@@ -746,7 +746,7 @@ def test_shared_allowance_reconciles_across_months(host_store_clean, monkeypatch
 
     store = host_store_clean
     ceiling = Decimal("0.040000000001")
-    change = (0, ceiling * 3, Decimal("0"))
+    change = (0, ceiling * 3, Decimal("0"), None)
     store.shared_budget_account(81, "common", change=change)
 
     def reserve(period, reservation):
@@ -772,7 +772,7 @@ def test_shared_allowance_reconciles_across_months(host_store_clean, monkeypatch
     assert Decimal(state["replaced_usd"]) == ceiling
     assert Decimal(state["settled_usd"]) == Decimal("0.000000000001")
     assert Decimal(state["committed_usd"]) == Decimal("0.080000000003")
-    change = (state["revision"], ceiling * 3, Decimal("-0.000000000001"))
+    change = (state["revision"], ceiling * 3, Decimal("-0.000000000001"), None)
     assert Decimal(store.shared_budget_account(81, "common", change=change)["committed_usd"]) == ceiling * 2
     assert store.shared_budget_account(81, "common", change=change) is None
     assert reserve("2031-01", "after-correction") == (None, True)
@@ -785,13 +785,13 @@ def test_shared_allowance_changes_and_admission_serialize(host_store_clean):
     from threading import Barrier
 
     store = host_store_clean
-    store.shared_budget_account(81, "common", change=(0, Decimal("1"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(0, Decimal("1"), Decimal("0"), None))
     ready = Barrier(3)
 
     def pause(correction):
         ready.wait(timeout=5)
         return store.shared_budget_account(81, "common",
-                                           change=(1, Decimal("0"), correction))
+                                           change=(1, Decimal("0"), correction, None))
 
     def reserve():
         ready.wait(timeout=5)
@@ -804,7 +804,7 @@ def test_shared_allowance_changes_and_admission_serialize(host_store_clean):
         second = replicas.submit(pause, Decimal("0.02"))
         admission = replicas.submit(reserve)
         updates = [result for result in (first.result(), second.result()) if result]
-        rejected, ok, _ = admission.result()
+        rejected, ok, _, _ = admission.result()
     assert len(updates) == 1
     assert ok and rejected in (None, store.SHARED_ALLOWANCE_EXHAUSTED)
     admitted = Decimal("0.10") if rejected is None else Decimal("0")
@@ -864,14 +864,14 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     # Unset or zero allowance refuses every call.
     assert store.reserve_scoped_budget(*args, "unset", 900, flat=True)[:2] == (
         store.SHARED_ALLOWANCE_EXHAUSTED, True)
-    store.shared_budget_account(81, "common", change=(0, Decimal("0"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(0, Decimal("0"), Decimal("0"), None))
     assert store.reserve_scoped_budget(*args, "zero", 900, flat=True)[:2] == (
         store.SHARED_ALLOWANCE_EXHAUSTED, True)
     # A negative correction cannot make a zero allowance admit.
-    store.shared_budget_account(81, "common", change=(1, Decimal("0"), Decimal("-1")))
+    store.shared_budget_account(81, "common", change=(1, Decimal("0"), Decimal("-1"), None))
     assert store.reserve_scoped_budget(*args, "negative", 900, flat=True)[:2] == (
         store.SHARED_ALLOWANCE_EXHAUSTED, True)
-    store.shared_budget_account(81, "common", change=(2, Decimal("0.12"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(2, Decimal("0.12"), Decimal("0"), None))
     outcomes = [store.reserve_scoped_budget(*args, f"r{i}", 900, flat=True)[0] for i in range(4)]
     assert outcomes == [None, None, None, store.SHARED_ALLOWANCE_EXHAUSTED]
     state = store.shared_budget_account(81, "common")
@@ -879,9 +879,9 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     # Settling below a reservation frees room; a lowered allowance stays exact.
     assert store.settle_subject_budget("r2", Decimal("0")) == (True, True)
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.10")
-    store.shared_budget_account(81, "common", change=(3, Decimal("0.10"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(3, Decimal("0.10"), Decimal("0"), None))
     assert store.reserve_scoped_budget(*args, "full", 900, flat=True)[0] == store.SHARED_ALLOWANCE_EXHAUSTED
-    store.shared_budget_account(81, "common", change=(4, Decimal("0.13"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(4, Decimal("0.13"), Decimal("0"), None))
     assert store.reserve_scoped_budget(*args, "last", 900, flat=True)[0] is None
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.13")
 
@@ -892,7 +892,7 @@ def test_flat_allowance_admission_is_atomic_across_replicas(host_store_clean):
     from threading import Barrier
 
     store = host_store_clean
-    store.shared_budget_account(81, "common", change=(0, Decimal("0.52"), Decimal("0")))
+    store.shared_budget_account(81, "common", change=(0, Decimal("0.52"), Decimal("0"), None))
     ready = Barrier(12)
 
     def reserve(i):
@@ -906,3 +906,149 @@ def test_flat_allowance_admission_is_atomic_across_replicas(host_store_clean):
     assert outcomes.count(None) == 11
     assert outcomes.count(store.SHARED_ALLOWANCE_EXHAUSTED) == 1
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.52")
+
+
+def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(host_store_clean, monkeypatch):
+    from decimal import Decimal
+
+    store = host_store_clean
+    ceiling = Decimal("0.05")
+
+    def reserve(name, strict=True):
+        return store.reserve_scoped_budget(
+            82, "k:1", None, None, "common", Decimal("10"), ceiling, name, 900, strict=strict)
+
+    # No account row: strict refuses, the default keeps admitting (unchanged).
+    assert reserve("missing")[:2] == (store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    assert reserve("legacy", strict=False)[0] is None
+    assert store.settle_subject_budget("legacy", Decimal("0")) == (True, True)
+    # A NULL allowance, with or without an expiry.
+    store.shared_budget_account(82, "common", change=(0, None, Decimal("0"), None))
+    assert reserve("null")[:2] == (store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    assert reserve("null-legacy", strict=False)[0] is None
+    assert store.settle_subject_budget("null-legacy", Decimal("0")) == (True, True)
+    # A live allowance admits and reports the hold.
+    soon = int(time.time()) + 3600
+    store.shared_budget_account(82, "common", change=(1, Decimal("1"), Decimal("0"), soon))
+    rejected, ok, _, held = reserve("live")
+    assert (rejected, ok, held) == (None, True, ceiling)
+    # The deadline is read from PostgreSQL: a replica whose clock is far in the
+    # past still refuses once the allowance has expired.
+    store.shared_budget_account(82, "common", change=(2, Decimal("1"), Decimal("0"), int(time.time()) - 1))
+    monkeypatch.setattr(store.time, "time", lambda: 0.0)
+    assert reserve("expired")[:2] == (store.SHARED_ALLOWANCE_EXHAUSTED, True)
+    monkeypatch.undo()
+    # An expiry does not apply without strict mode, and renewal admits again.
+    assert reserve("ignored", strict=False)[0] is None
+    store.shared_budget_account(82, "common", change=(3, Decimal("1"), Decimal("0"), soon))
+    assert reserve("renewed")[0] is None
+    # A stale revision changes neither the allowance nor the expiry.
+    assert store.shared_budget_account(82, "common", change=(2, Decimal("5"), Decimal("0"), None)) is None
+    state = store.shared_budget_account(82, "common")
+    assert (state["allowance_usd"], state["expires_at"]) == ("1.000000000000", soon)
+    # Clearing the expiry is atomic with the allowance.
+    store.shared_budget_account(82, "common", change=(4, Decimal("2"), Decimal("0"), None))
+    assert store.shared_budget_account(82, "common")["expires_at"] is None
+    assert reserve("cleared")[0] is None
+
+
+def test_strict_shared_scope_admission_is_atomic_across_replicas_and_expiry(host_store_clean):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from threading import Barrier
+
+    store = host_store_clean
+    store.shared_budget_account(
+        83, "common", change=(0, Decimal("0.52"), Decimal("0"), int(time.time()) + 3600))
+    ready = Barrier(12)
+
+    def reserve(i):
+        ready.wait(timeout=5)
+        return store.reserve_scoped_budget(
+            83, f"k:{i}", None, None, "common", Decimal("10"), Decimal("0.05"), f"s{i}", 900,
+            strict=True)[0]
+
+    with ThreadPoolExecutor(12) as replicas:
+        outcomes = list(replicas.map(reserve, range(12)))
+    # Ten fit under 0.52 (0.50) and the rest are refused; no replica oversells.
+    assert outcomes.count(None) == 10
+    assert outcomes.count(store.SHARED_ALLOWANCE_EXHAUSTED) == 2
+    assert Decimal(store.shared_budget_account(83, "common")["committed_usd"]) == Decimal("0.50")
+    # Once the allowance expires every replica refuses at the same instant.
+    store.shared_budget_account(83, "common", change=(1, Decimal("5"), Decimal("0"), int(time.time()) - 1))
+    ready = Barrier(8)
+    with ThreadPoolExecutor(8) as replicas:
+        later = list(replicas.map(reserve, range(20, 28)))
+    assert later == [store.SHARED_ALLOWANCE_EXHAUSTED] * 8
+
+
+def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    with store._get_pool().connection() as conn:
+        columns = dict(conn.execute(
+            "SELECT column_name, character_maximum_length FROM information_schema.columns"
+            " WHERE table_name='calls' AND column_name IN ('admission_scope','admission_hold_usd')"
+        ).fetchall())
+        assert columns["admission_scope"] == 128 and "admission_hold_usd" in columns
+        conn.execute("INSERT INTO calls (ts, caller) VALUES (1, 'legacy')")
+        assert conn.execute("SELECT admission_scope, admission_hold_usd FROM calls"
+                            " WHERE caller='legacy'").fetchone() == (None, None)
+    now = int(time.time())
+    store.insert_call({"caller": "p", "ts": now, "admission_scope": "team",
+                       "admission_hold_usd": Decimal("0.05"),
+                       "admission_charge_usd": "0.050000000001"})
+    # An oversize scope or an invalid hold is dropped, never written half-way.
+    store.insert_call({"caller": "p", "ts": now, "admission_scope": "x" * 129,
+                       "admission_hold_usd": "0.05"})
+    store.insert_call({"caller": "p", "ts": now, "admission_scope": "team",
+                       "admission_hold_usd": "-1"})
+    with store._get_pool().connection() as conn:
+        rows = conn.execute("SELECT admission_scope, admission_hold_usd::text FROM calls"
+                            " WHERE caller='p' ORDER BY id").fetchall()
+    assert rows == [("team", "0.050000000000"), (None, None), (None, None)]
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT admission_charge_usd::text FROM calls WHERE caller='p'"
+                            " ORDER BY id").fetchall() == [("0.050000000001",), (None,), (None,)]
+
+
+def test_ledger_row_survives_unusable_charge_metadata_and_keeps_wide_values(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    now = int(time.time())
+    base = {"ts": now, "admission_scope": "team", "admission_hold_usd": "0.05"}
+    wide = "10000000000000000.000000000001"
+    for name, charge in [("wide", wide), ("junk", "not-a-number"), ("nan", "NaN"),
+                         ("negative", "-1"), ("huge", "1" + "0" * 40), ("column", "1" + "0" * 18),
+                         ("max", "999999999999999999.999999999999")]:
+        store.insert_call({**base, "caller": name, "admission_charge_usd": charge})
+    with store._get_pool().connection() as conn:
+        rows = dict(conn.execute(
+            "SELECT caller, admission_charge_usd::text FROM calls ORDER BY id").fetchall())
+    # No row is dropped; only a charge the column cannot hold is left out.
+    assert set(rows) == {"wide", "junk", "nan", "negative", "huge", "column", "max"}
+    assert rows["wide"] == wide + "" and rows["max"] == "999999999999999999.999999999999"
+    assert [rows[k] for k in ("junk", "nan", "negative", "huge", "column")] == [None] * 5
+    # An unusable hold drops the provenance but keeps the row.
+    store.insert_call({"caller": "badhold", "ts": now, "admission_scope": "team",
+                       "admission_hold_usd": "1" + "0" * 40, "admission_charge_usd": "1"})
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT admission_scope, admission_hold_usd, admission_charge_usd"
+                            " FROM calls WHERE caller='badhold'").fetchone() == (None, None, None)
+
+
+def test_settlement_arithmetic_covers_the_full_column_range(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    wide = Decimal("10000000000000000.000000000001")
+    store.shared_budget_account(84, "common", change=(0, Decimal("99999999999999999.999999999999"),
+                                                      Decimal("0"), None))
+    assert store.reserve_scoped_budget(
+        84, "k:1", None, None, "common", Decimal("10"), Decimal("0.05"), "wide", 900,
+        strict=True)[0] is None
+    assert store.settle_subject_budget("wide", wide) == (True, True)
+    state = store.shared_budget_account(84, "common")
+    assert Decimal(state["settled_usd"]) == Decimal(state["committed_usd"]) == wide

@@ -172,7 +172,7 @@ def test_shared_budget_contract_keeps_zero_and_exact_amounts(monkeypatch):
     limits = data["limits"]
     assert limits["monthly_budget_usd"] == Decimal(0)
     assert limits["shared_budget"] == {
-        "scope": "team-1", "monthly_budget_usd": Decimal(0),
+        "scope": "team-1", "require_allowance": False, "monthly_budget_usd": Decimal(0),
         "max_call_cost_usd": Decimal("0.000000000001"),
         "guidance": None, "help_url": None,
     }
@@ -181,7 +181,7 @@ def test_shared_budget_contract_keeps_zero_and_exact_amounts(monkeypatch):
 @pytest.mark.parametrize("overrides", [
     {"scope": "g:7"}, {"monthly_budget_usd": -1}, {"monthly_budget_usd": True},
     {"monthly_budget_usd": "0.0000000000001"}, {"max_call_cost_usd": None},
-    {"max_call_cost_usd": 0},
+    {"max_call_cost_usd": 0}, {"require_allowance": "yes"}, {"require_allowance": 1},
 ])
 def test_shared_budget_invalid_contract_fails_closed(monkeypatch, overrides):
     with pytest.raises(cpc.RouteUnavailable):
@@ -1323,3 +1323,177 @@ def test_shared_allowance_composes_with_key_limit(monkeypatch):
     assert denied.json()["error"]["code"] == "key_budget_exhausted"
     assert len(upstream.requests) == 1
     assert _allowance_state(client)["precharged_usd"] == "0.020000000000"
+
+
+# ---- strict allowance scopes and admission provenance ----------------------------
+
+_STRICT_SHARED = {"scope": "team", "require_allowance": True, "monthly_budget_usd": Decimal("1"),
+                  "max_call_cost_usd": Decimal("0.05"), "guidance": None, "help_url": None}
+_UNSET = object()
+
+
+def _put_shared(client, revision, allowance="1", expires_at=_UNSET, correction="0"):
+    body = {"revision": revision, "allowance_usd": allowance, "correction_usd": correction}
+    if expires_at is not _UNSET:
+        body["expires_at"] = expires_at
+    return client.put(_ALLOWANCE_URL, headers={"x-internal-secret": "test-secret"}, json=body)
+
+
+def test_strict_shared_budget_fails_closed_on_missing_null_and_expired_allowance(monkeypatch):
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    upstream = _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED}, tenant=5)
+    client = TestClient(auth_proxy.app)
+    now = int(time.time())
+
+    # No account row at all.
+    denied = _post(client)
+    assert denied.status_code == 402
+    assert denied.json()["error"]["code"] == "shared_allowance_exhausted"
+    # A NULL allowance on an existing row.
+    state = _put_shared(client, 0, allowance=None, expires_at=now + 3600).json()
+    assert state["allowance_usd"] is None and state["expires_at"] == now + 3600
+    assert _post(client).status_code == 402
+    # A live allowance admits; GET returns the expiry.
+    state = _put_shared(client, state["revision"], expires_at=now + 3600).json()
+    assert _allowance_state(client)["expires_at"] == now + 3600
+    assert _post(client).status_code == 200
+    # An expired one refuses, and a renewal at the same revision rule admits again.
+    state = _put_shared(client, state["revision"], expires_at=now - 1).json()
+    assert state["expires_at"] == now - 1
+    assert _post(client).status_code == 402
+    stale = _put_shared(client, state["revision"] - 1, expires_at=now + 3600)
+    assert stale.status_code == 409
+    assert _allowance_state(client)["expires_at"] == now - 1
+    state = _put_shared(client, state["revision"], expires_at=now + 3600).json()
+    assert _post(client).status_code == 200
+    # A PUT without expires_at clears it atomically with the allowance.
+    state = _put_shared(client, state["revision"]).json()
+    assert state["expires_at"] is None
+    assert _post(client).status_code == 200
+    assert len(upstream.requests) == 3
+    auth_proxy.drain_settles()
+
+
+@pytest.mark.parametrize("expires_at", [True, "5", 1.5, 0, -1, 2**63])
+def test_allowance_expiry_must_be_unix_seconds(monkeypatch, expires_at):
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    client = TestClient(auth_proxy.app)
+    assert _put_shared(client, 0, expires_at=expires_at).status_code == 400
+    assert client.get(_ALLOWANCE_URL, headers={"x-internal-secret": "test-secret"}).json()["revision"] == 0
+
+
+def test_shared_budget_without_the_field_still_admits_a_missing_allowance(monkeypatch):
+    require_host_store()
+    shared = {**_STRICT_SHARED, "require_allowance": False}
+    upstream = _saas(monkeypatch, limits={"shared_budget": shared}, tenant=5)
+    client = TestClient(auth_proxy.app)
+    assert _post(client).status_code == 200
+    assert len(upstream.requests) == 1
+    auth_proxy.drain_settles()
+
+
+def _export_all(client, limit):
+    pages, after = [], 0
+    while True:
+        page = client.get("/internal/usage/export", headers={"x-internal-secret": "test-secret"},
+                          params={"caller": "app-a", "after_id": after, "limit": limit}).json()
+        if not page["rows"]:
+            return pages
+        pages.append(page)
+        after = page["next_after_id"]
+
+
+def test_export_carries_admission_provenance_across_pages_and_replays(monkeypatch, host_store_clean):
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    client = TestClient(auth_proxy.app)
+    # An overrun: the provider reports 0.09 against a 0.05 hold.
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.09, shared_charge=0.09)))
+    assert _put_shared(client, 0, expires_at=int(time.time()) + 3600).status_code == 200
+    assert _post(client).status_code == 200
+    _saas(monkeypatch, limits={"shared_budget": {**_STRICT_SHARED, "max_call_cost_usd": Decimal("0.04")}})
+    assert _post(client).status_code == 200
+    # A call without a scope has no provenance.
+    _saas(monkeypatch, limits={})
+    assert _post(client).status_code == 200
+    # A flat allowance records the clamped amount it actually held.
+    monkeypatch.setattr(auth_proxy, "CLOUD_BUDGET_RESERVATION_USD", 0.05)
+    _saas(monkeypatch, limits={"shared_allowance": {**ALLOWANCE, "scope": "flat"}})
+    flat = client.put("/internal/budgets/shared/5/flat", headers={"x-internal-secret": "test-secret"},
+                      json={"revision": 0, "allowance_usd": "0.03", "correction_usd": "0"})
+    assert flat.status_code == 200
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+
+    whole = _export_all(client, 100)
+    (rows,) = [page["rows"] for page in whole]
+    assert [(r.get("admission_scope"), r.get("admission_hold_usd")) for r in rows] == [
+        ("team", "0.050000000000"), ("team", "0.040000000000"), (None, None),
+        ("flat", "0.030000000000")]
+    assert "admission_scope" not in rows[2] and "admission_hold_usd" not in rows[2]
+    # The overrun is visible: the full reported cost sits next to its hold.
+    assert rows[0]["cost_usd"] == 0.09 > float(rows[0]["admission_hold_usd"])
+
+    # Paging by one row, across every boundary, yields the same rows ...
+    singles = [page["rows"][0] for page in _export_all(client, 1)]
+    assert singles == rows
+    # ... and a replay of any cursor is identical.
+    again = _export_all(client, 1)
+    assert [p["rows"] for p in again] == [[r] for r in rows]
+    assert client.get("/internal/usage/export", headers={"x-internal-secret": "test-secret"}, params={
+        "caller": "app-a", "after_id": rows[0]["id"], "limit": 2}).json()["rows"] == rows[1:3]
+
+    recent = client.get("/internal/usage/recent", headers={"x-internal-secret": "test-secret"}, params={"caller": "app-a"}).json()
+    by_scope = [(c.get("admission_scope"), c.get("admission_hold_usd")) for c in reversed(recent["calls"])]
+    assert by_scope == [("team", "0.050000000000"), ("team", "0.040000000000"), (None, None),
+                        ("flat", "0.030000000000")]
+
+
+def test_export_exposes_the_exact_reconciled_charge_when_the_body_rounds_it_away(
+        monkeypatch, host_store_clean):
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    client = TestClient(auth_proxy.app)
+    # The bridge reports 0.050000000001 against a 0.05 hold; the response body
+    # carries the six-decimal cost 0.05, which alone would hide the overrun.
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.05, shared_charge="0.050000000001")))
+    assert _put_shared(client, 0, expires_at=int(time.time()) + 3600).status_code == 200
+    assert _post(client).status_code == 200
+    # A call whose bridge reported no charge keeps the hold but has no charge.
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.02, shared_charge=None)))
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+
+    first, second = [page["rows"][0] for page in _export_all(client, 1)]
+    assert first["cost_usd"] == 0.05 and first["admission_hold_usd"] == "0.050000000000"
+    assert first["admission_charge_usd"] == "0.050000000001"
+    assert Decimal(first["admission_charge_usd"]) - Decimal(first["admission_hold_usd"]) \
+        == Decimal("0.000000000001")
+    assert second["admission_hold_usd"] == "0.050000000000"
+    assert "admission_charge_usd" not in second
+    recent = client.get("/internal/usage/recent", headers={"x-internal-secret": "test-secret"},
+                        params={"caller": "app-a"}).json()["calls"]
+    assert [c.get("admission_charge_usd") for c in reversed(recent)] == ["0.050000000001", None]
+
+
+def test_a_wide_bridge_charge_keeps_its_usage_row_and_settles_exactly(monkeypatch, host_store_clean):
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    client = TestClient(auth_proxy.app)
+    wide = "10000000000000000.000000000001"  # 29 digits: accepted by the bridge and the column
+    _saas(monkeypatch, limits={"shared_budget": _STRICT_SHARED},
+          upstream=_Upstream(lambda: _JsonResp(cost=0.05, shared_charge=wide)))
+    assert _put_shared(client, 0, allowance="99999999999999999.999999999999",
+                       expires_at=int(time.time()) + 3600).status_code == 200
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+    row, = [page["rows"][0] for page in _export_all(client, 1)]
+    assert row["admission_charge_usd"] == wide
+    state = _allowance_state(client)
+    assert state["settled_usd"] == "10000000000000000.000000000001"
+    assert state["committed_usd"] == "10000000000000000.000000000001"

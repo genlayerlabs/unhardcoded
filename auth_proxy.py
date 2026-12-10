@@ -4364,6 +4364,7 @@ async def proxy(path: str, request: Request) -> Response:
     # Budget reservation is the LAST admission step before the capacity permit;
     # from here on every exit path must settle it (see _settle_reservation).
     reservation: dict[str, Any] | None = None
+    admission_scope = admission_hold = None
     budget_limit = key_limits.get("monthly_budget_usd")
     shared_budget = key_limits.get("shared_budget")
     if shared_budget and (path != "v1/chat/completions" or len(body) > shared_cost.MAX_BODY_BYTES
@@ -4399,18 +4400,21 @@ async def proxy(path: str, request: Request) -> Response:
         if shared_budget:
             shared_expiry = time.time() + KEY_BUDGET_RESERVATION_TTL_S
             scope = shared_budget["scope"]
-            rejected, store_ok, spent_usd = await _admit(
+            rejected, store_ok, spent_usd, admission_hold = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
-                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
+                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
+                strict=shared_budget.get("require_allowance", False))
+            admission_scope = scope
             allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
         elif shared_allowance:
-            rejected, store_ok, spent_usd = await _admit(
+            rejected, store_ok, spent_usd, admission_hold = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, shared_allowance["scope"], None, amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+            admission_scope = shared_allowance["scope"]
             allowed = rejected is None
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
@@ -4576,7 +4580,12 @@ async def proxy(path: str, request: Request) -> Response:
                 input_usd_per_million=input_usd_per_million,
                 output_usd_per_million=output_usd_per_million, decision_trace=decision_trace,
                 error_type=error_type, error_code=error_code, error_message=error_message,
-                key_sha256=auth.get("digest"), no_candidates=no_candidates)
+                key_sha256=auth.get("digest"), no_candidates=no_candidates,
+                **({"admission_scope": admission_scope,
+                    "admission_hold_usd": format(admission_hold, "f"),
+                    **({"admission_charge_usd": format(shared_charge, "f")}
+                       if shared_charge is not None else {})}
+                   if admission_scope is not None else {}))
             _metric_request(status, latency_ms)
             _log({"event": "request", "caller": caller, "method": request.method, "path": "/" + path, "status": status, "latency_ms": latency_ms, "provider": provider, "model_family": model_family})
         finally:
