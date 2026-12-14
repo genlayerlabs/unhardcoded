@@ -19,8 +19,9 @@ const MAX_AMOUNT_USDC = 50;
 
 function validAmount(s) {
   if (typeof s !== "string" || !AMOUNT_RE.test(s)) return false;
-  const v = parseFloat(s);
-  return v > 0 && v <= MAX_AMOUNT_USDC;
+  const [whole, fraction = ""] = s.split(".");
+  const micro = BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, "0"));
+  return micro > 0n && micro <= BigInt(MAX_AMOUNT_USDC) * 1000000n;
 }
 
 module.exports = { validAmount, MAX_AMOUNT_USDC, AMOUNT_RE };

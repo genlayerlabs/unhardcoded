@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from amounts import decimal_amount, token_cost, token_rates
 
 from decision_protocol import validate_payload, validate_response
 
@@ -31,17 +32,12 @@ def result_cost(result):
     response, chosen = result.get('response') or {}, result.get('chosen') or {}
     reported = response.get('cost_reported')
     if type(reported) in (int, float) and math.isfinite(reported) and reported >= 0:
-        return reported
+        return decimal_amount(reported)
     pin = chosen.get('raw_price_in', chosen.get('price_in'))
     pout = chosen.get('raw_price_out', chosen.get('price_out'))
     if pin is None or pout is None or response.get('tokens_in') is None:
         return None
-    if 'raw_price_in' not in chosen and 'raw_price_out' not in chosen:
-        mult = chosen.get('price_multiplier') or 1
-        pin, pout = pin / mult, pout / mult
-    cached = response.get('tokens_cached') or 0
-    return (max(0, response['tokens_in'] - cached) * pin + cached * pin * .1
-            + (response.get('tokens_out') or 0) * pout) / 1e6
+    return token_cost(response, token_rates(chosen, chosen.get("price_multiplier")))
 
 
 async def select_node_policy(host, routing, messages, prompt, session=None, call_override=None):

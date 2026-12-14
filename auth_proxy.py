@@ -16,6 +16,7 @@ import settings
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, RLock
 from typing import Any, Dict
@@ -32,7 +33,7 @@ import internal_api
 import shared_cost
 from env_secrets import load_env_secrets
 from policy_templates import template_catalog
-from shim import _CACHE_READ_FACTOR   # the billing cache-read discount — one source
+from amounts import CACHE_READ_FACTOR, decimal_amount
 
 # Operator-managed keys/consumer-hashes live on the PVC (.env.secrets) and are
 # the source of truth — load them over the container env BEFORE reading any of
@@ -933,7 +934,7 @@ _pending_settles: set[concurrent.futures.Future] = set()
 SETTLE_RETRY_DELAYS_S = (0.5, 2.0, 5.0, 15.0, 60.0)
 
 
-def _submit_settle(reservation_id: str, cost: float | None, caller: str) -> None:
+def _submit_settle(reservation_id: str, cost: Decimal | float | None, caller: str) -> None:
     def settle() -> None:
         # Retried so a brief store outage does not lose the call's cost; a
         # reservation swept after its TTL still books its cost once.
@@ -3754,7 +3755,7 @@ def _cost_accuracy_rows(routes, ema, _mult_of, *, min_calls=20, threshold=0.15):
             continue
         uncached = max(0, r["tokens_in"] - r["tokens_cached"])
         expected = (uncached * list_in
-                    + r["tokens_cached"] * list_in * _CACHE_READ_FACTOR
+                    + r["tokens_cached"] * list_in * float(CACHE_READ_FACTOR)
                     + r["tokens_out"] * list_out) / 1e6
         agg = roll.setdefault(r["provider"], {
             "provider": r["provider"], "calls": 0, "tokens_total": 0,
@@ -4450,7 +4451,7 @@ async def proxy(path: str, request: Request) -> Response:
                            tenant_id=tenant_id, subject=subject, refusal_code=code)
             return JSONResponse(status_code=402, content={"error": error})
 
-    def _settle_reservation(cost: float | None) -> None:
+    def _settle_reservation(cost: Decimal | float | None) -> None:
         if reservation is None or reservation["done"]:
             return
         reservation["done"] = True
@@ -4520,6 +4521,7 @@ async def proxy(path: str, request: Request) -> Response:
     cost_basis = None
     winning_inference_cost_usd = winning_inference_cost_basis = None
     usage_cost_details = None
+    exact_costs = {}
     input_usd_per_million = output_usd_per_million = None
     decision_trace = None
     error_type = error_code = error_message = None
@@ -4576,7 +4578,7 @@ async def proxy(path: str, request: Request) -> Response:
                 tokens_total=tokens_total, tokens_cached=tokens_cached, cost_usd=cost_usd,
                 cost_basis=cost_basis, winning_inference_cost_usd=winning_inference_cost_usd,
                 winning_inference_cost_basis=winning_inference_cost_basis,
-                usage_cost_details=usage_cost_details,
+                usage_cost_details=usage_cost_details, **exact_costs,
                 input_usd_per_million=input_usd_per_million,
                 output_usd_per_million=output_usd_per_million, decision_trace=decision_trace,
                 error_type=error_type, error_code=error_code, error_message=error_message,
@@ -4590,16 +4592,18 @@ async def proxy(path: str, request: Request) -> Response:
             _log({"event": "request", "caller": caller, "method": request.method, "path": "/" + path, "status": status, "latency_ms": latency_ms, "provider": provider, "model_family": model_family})
         finally:
             try:
+                settled_cost = (decimal_amount(exact_costs["cost_usd_exact"])
+                                if "cost_usd_exact" in exact_costs else cost_usd)
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
-                    _settle_reservation(cost_usd if cost_usd is not None
+                    _settle_reservation(settled_cost if settled_cost is not None
                                         else None if upstream_started else 0.0)
                 else:
-                    _settle_reservation(cost_usd if cost_usd is not None or status >= 400
+                    _settle_reservation(settled_cost if settled_cost is not None or status >= 400
                                         else reservation["amount"] if reservation else None)
             finally:
                 if allowance_id is not None:
@@ -4714,6 +4718,7 @@ async def proxy(path: str, request: Request) -> Response:
                         winning_inference_cost_usd = xr.get("winning_inference_cost_usd")
                         winning_inference_cost_basis = xr.get("winning_inference_cost_basis")
                         usage_cost_details = _usage_cost_details(xr)
+                        exact_costs.update(_exact_costs(xr))
                         input_usd_per_million = xr.get("input_usd_per_million")
                         output_usd_per_million = xr.get("output_usd_per_million")
                         if isinstance(xr.get("tokens_cached"), int):
@@ -4827,6 +4832,7 @@ async def proxy(path: str, request: Request) -> Response:
                     winning_inference_cost_usd = xr.get("winning_inference_cost_usd")
                     winning_inference_cost_basis = xr.get("winning_inference_cost_basis")
                     usage_cost_details = _usage_cost_details(xr)
+                    exact_costs.update(_exact_costs(xr))
                     input_usd_per_million = xr.get("input_usd_per_million")
                     output_usd_per_million = xr.get("output_usd_per_million")
                     if isinstance(xr.get("tokens_cached"), int):
@@ -4973,6 +4979,14 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
         if "usage" in out and "x_router" in out:
             break
     return out
+
+
+def _exact_costs(metadata):
+    # Only accept the shim's fixed-scale strings. Bad optional metadata must
+    # never cause a ledger insert to fail or be rounded by PostgreSQL.
+    return {field: value for field in host_store.EXACT_COST_FIELDS
+            if isinstance(value := metadata.get(field), str)
+            and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)}
 
 
 def _usage_cost_details(metadata):
@@ -6336,8 +6350,8 @@ async function walletReclaimScan(){const v=$('walletReclaimView');if(v)v.innerHT
 function renderReclaim(d){const v=$('walletReclaimView');if(!v)return;const ch=(d&&d.channels)||[];const isSelf=!!d.operatorIsSelf;let banner='';if(!isSelf){banner='<div style="padding:8px 10px;border:1px solid rgba(230,160,30,.5);border-radius:8px;margin-bottom:8px"><div class="small"><b>One-time setup needed.</b> To reclaim channels the buyer wallet must be assigned as its own on-chain operator — requestClose is operator-gated. Single tx, moves no funds.</div><div style="margin-top:6px"><button class="btn" onclick="walletReclaimAct(\\'set-operator\\')">Enable reclaim</button></div></div>';}const pend=ch.filter(c=>Number(c.reclaimable||0)>0&&!c.closeRequested);const ready=ch.filter(c=>c.closeRequested);const rows=ch.map(c=>{const id=String(c.id||'').slice(0,10)+'…';const st=c.error?'<span class="pill bad" title="'+esc(c.error)+'">error</span>':c.closeRequested?'<span class="pill warn">closing · withdraw in ~15 min</span>':'<span class="pill">idle</span>';return '<div style="display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px solid rgba(128,128,128,.12)"><code style="font-size:11px">'+esc(id)+'</code><span class="muted" style="font-size:11px">→ '+esc(String(c.seller||'').slice(0,10))+'…</span><span style="margin-left:auto;font-variant-numeric:tabular-nums">'+Number(c.reclaimable||0).toFixed(4)+' USDC</span>'+st+'</div>';}).join('');const sk=d.skipped||{};const skN=(sk.settled||0)+(sk.timeout||0)+(sk.other||0);const skTxt=skN?' · '+skN+' already settled (not reclaimable)':'';const summary='<div class="muted" style="margin-bottom:4px">'+(ch.length?ch.length+' active channel(s) · up to '+esc(d.reclaimableTotal||'0')+' USDC reclaimable':'No active channels holding reclaimable USDC')+skTxt+'</div>';let actions='';if(isSelf){const a=[];if(pend.length)a.push('<button class="btn" onclick="walletReclaimAct(\\'request-close\\')">Request close ('+pend.length+')</button>');if(ready.length)a.push('<button class="btn" onclick="walletReclaimAct(\\'withdraw\\')">Withdraw closed ('+ready.length+')</button>');actions='<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">'+(a.join('')||'<span class="muted">Nothing to close right now.</span>')+'</div>';}v.innerHTML=banner+summary+rows+actions;}
 async function walletReclaimAct(phase){const label=phase==='set-operator'?'Enable reclaim — assign your wallet as its own channel operator':phase==='request-close'?'Request close on idle channels':'Withdraw closed channels';const note=phase==='set-operator'?'\\nOne-time on-chain tx on Base. Moves no funds.':'\\nOn-chain tx(s) on Base — one per channel, irreversible.'+(phase==='request-close'?'\\nWithdraw becomes possible ~15 min after.':'');if(!confirm(label+'?'+note))return;const v=$('walletReclaimView');if(v)v.innerHTML='<span class="muted">Sending on-chain tx…</span>';try{const r=await fetch('/dashboard/api/wallet/reclaim/'+phase,{method:'POST',credentials:'same-origin'});if(r.status===401){showLogin();return}const t=await r.text();let d={};try{d=JSON.parse(t)}catch(_){}if(!r.ok){const raw=d.error?.message||(t&&t.trim()[0]!=='<'?t:(phase+' '+r.status));throw new Error(String(raw).split('\\n')[0].slice(0,240))}if(phase==='set-operator'){toast('Reclaim enabled · operator set')}else{const done=((d.channels)||[]).filter(c=>c.tx).length;toast(phase==='request-close'?('Close requested · '+done+' channel(s) · withdraw in ~15 min'):('Withdrew '+done+' channel(s)'))}walletReclaimScan();loadConfig()}catch(e){showErr(e.message)}}
 function walletPanel(w){if(!w)return '<div class="muted small" style="padding:6px 2px">Loading wallet balance…</div>';const num=(v,d=2)=>v==null?'—':Number(v).toFixed(d);const rw=w.runway||'';const pill=rw==='empty'?'<span class="pill bad">empty · top up</span>':rw==='low'?'<span class="pill warn">low · top up</span>':rw==='ok'?'<span class="pill ok">funded</span>':'';const noGas=w.wallet_eth!=null&&Number(w.wallet_eth)===0;const box=(l,v,u,s)=>`<div style="min-width:150px;padding:10px 14px;border:1px solid rgba(128,128,128,.22);border-radius:10px"><div class="muted small">${l}</div><div style="font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.15">${v}<span class="muted" style="font-size:13px;font-weight:400"> ${u}</span></div><div class="muted small" style="margin-top:3px">${s||'&nbsp;'}</div></div>`;return `<div style="display:flex;gap:12px;flex-wrap:wrap;padding:6px 2px 2px">`+box('In wallet',num(w.wallet_usdc),'USDC','not in escrow yet')+box('Gas',num(w.wallet_eth,5),'ETH',noGas?'<span class="pill bad">no gas</span>':'for Base txs')+box('In escrow · spendable',num(w.deposits_available),'USDC',pill)+box('Reserved in channels',num(w.deposits_reserved),'USDC','frees on settle → reclaimable')+`</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 2px 12px;margin-bottom:12px;border-bottom:1px solid rgba(128,128,128,.25)"><input id="walletAmt" type="number" step="0.000001" min="0" placeholder="USDC" style="width:120px;padding:7px 9px;border:1px solid rgba(128,128,128,.35);border-radius:8px;font-variant-numeric:tabular-nums"><button class="btn" onclick="walletDo('deposit')">Top up</button><button class="btn ghost" onclick="walletDo('withdraw')">Withdraw</button><span class="muted small" style="margin-left:4px">quick:</span><button class="btn ghost small" onclick="walletQuick(5)">5</button><button class="btn ghost small" onclick="walletQuick(20)">20</button><button class="btn ghost small" onclick="walletQuick(80)">80</button><button class="btn ghost small" onclick="walletQuick('max')" title="All wallet USDC">Max</button><button class="btn iconBtn ghost" title="Refresh balance" onclick="walletRefresh()">↻</button>${w.address?`<code class="muted small" style="margin-left:auto;font-size:11px;word-break:break-all">${esc(w.address)}</code><button class="btn iconBtn ghost" title="Copy address" onclick="copyAddr(${jsarg(w.address)})">⧉</button>`:''}</div><div style="padding:0 2px 4px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted small" style="flex:1">Reclaim USDC locked in idle payment channels (${num(w.deposits_reserved)} USDC reserved). Request close → wait ~15 min → withdraw.</span><button class="btn ghost small" onclick="walletReclaimScan()">Scan idle channels</button></div><div id="walletReclaimView" class="small" style="margin-top:8px"></div></div>`;}
-function renderConfig(knobs){const groups={};knobs.forEach(k=>{(groups[k.provider]=groups[k.provider]||[]).push(k)});const order=['antseed','codex','openrouter','compaction'];const provs=order.filter(p=>groups[p]).concat(Object.keys(groups).filter(p=>!order.includes(p)));const inp=k=>k.type==='list'?`<input id="cfg_${esc(k.key)}" data-kind="list" type="text" value="${esc((k.value||[]).join(', '))}" placeholder="peer-id, peer-id…">`:`<input id="cfg_${esc(k.key)}" data-kind="num" type="number" step="any" value="${k.value}">`;const hint=k=>k.type==='list'?`up to ${k.max} items`:`default ${k.default} · [${k.min}, ${k.max}]`;$('config').innerHTML=provs.map(p=>`<div class="card span6"><div class="toolbar"><div class="label">${esc(p)}</div><span class="muted small" style="margin-left:auto">${groups[p].length} knob${groups[p].length===1?'':'s'}</span></div>${p==='antseed'?walletPanel(lastWallet):''}${groups[p].map(k=>`<div class="cfgRow"><div class="cfgDesc"><b>${esc(k.label)}</b>${k.overridden?' <span class="pill warn">override</span>':''}<div class="muted small">${esc(k.help)}</div></div><div class="cfgCtl">${inp(k)}<div class="muted small" style="margin-top:5px">${hint(k)}</div></div><div class="cfgAct"><button class="btn ghost small" onclick="saveConfigKnob(${jsarg(k.key)})">Save</button>${k.overridden?`<button class="btn ghost small" title="Reset to default" onclick="postConfig({[${jsarg(k.key)}]:null})">Reset</button>`:''}</div></div>`).join('')}</div>`).join('')||'<div class="empty">No tunable knobs.</div>'}
-async function saveConfigKnob(key){const el=$('cfg_'+key);if(!el)return;const v=el.value.trim();if(el.dataset.kind==='list'){await postConfig({[key]:v?v.split(',').map(s=>s.trim()).filter(Boolean):[]});return}await postConfig({[key]:v===''?null:Number(v)})}
+function renderConfig(knobs){const groups={};knobs.forEach(k=>{(groups[k.provider]=groups[k.provider]||[]).push(k)});const order=['antseed','codex','openrouter','compaction'];const provs=order.filter(p=>groups[p]).concat(Object.keys(groups).filter(p=>!order.includes(p)));const inp=k=>k.type==='list'?`<input id="cfg_${esc(k.key)}" data-kind="list" type="text" value="${esc((k.value||[]).join(', '))}" placeholder="peer-id, peer-id…">`:`<input id="cfg_${esc(k.key)}" data-kind="${k.type==='usdc'?'usdc':'num'}" type="number" step="any" value="${k.value}">`;const hint=k=>k.type==='list'?`up to ${k.max} items`:`default ${k.default} · [${k.min}, ${k.max}]`;$('config').innerHTML=provs.map(p=>`<div class="card span6"><div class="toolbar"><div class="label">${esc(p)}</div><span class="muted small" style="margin-left:auto">${groups[p].length} knob${groups[p].length===1?'':'s'}</span></div>${p==='antseed'?walletPanel(lastWallet):''}${groups[p].map(k=>`<div class="cfgRow"><div class="cfgDesc"><b>${esc(k.label)}</b>${k.overridden?' <span class="pill warn">override</span>':''}<div class="muted small">${esc(k.help)}</div></div><div class="cfgCtl">${inp(k)}<div class="muted small" style="margin-top:5px">${hint(k)}</div></div><div class="cfgAct"><button class="btn ghost small" onclick="saveConfigKnob(${jsarg(k.key)})">Save</button>${k.overridden?`<button class="btn ghost small" title="Reset to default" onclick="postConfig({[${jsarg(k.key)}]:null})">Reset</button>`:''}</div></div>`).join('')}</div>`).join('')||'<div class="empty">No tunable knobs.</div>'}
+async function saveConfigKnob(key){const el=$('cfg_'+key);if(!el)return;const v=el.value.trim();if(el.dataset.kind==='list'){await postConfig({[key]:v?v.split(',').map(s=>s.trim()).filter(Boolean):[]});return}await postConfig({[key]:v===''?null:el.dataset.kind==='usdc'?v:Number(v)})}
 async function postConfig(updates){try{const r=await fetch('/dashboard/api/config',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({updates})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||('config '+r.status));toast(d.applied_live?'Saved · live':(d.note?'Saved · '+d.note:'Saved'));renderConfig(d.knobs||[])}catch(e){showErr(e.message)}}
 async function selectCodexAccount(value){try{let mode=value,account=null;if(value.indexOf('account:')===0){mode='account';account=value.slice('account:'.length)}const r=await fetch('/dashboard/api/codex/select',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({mode,account})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`select ${r.status}`);toast(mode==='balanced'?'Codex: balanced across accounts':(mode==='account'?('Codex: serving '+account):'Codex: auto'));loadCodexAccounts()}catch(e){showErr(e.message)}}
 async function deleteCodexAccount(name){if(!confirm('Delete codex account '+name+'?'))return;try{const r=await fetch('/dashboard/api/codex/accounts/'+encodeURIComponent(name),{method:'DELETE',credentials:'same-origin'});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`delete ${r.status}`);toast('Codex account deleted');loadCodexAccounts()}catch(e){showErr(e.message)}}

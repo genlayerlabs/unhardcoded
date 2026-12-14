@@ -1052,3 +1052,21 @@ def test_settlement_arithmetic_covers_the_full_column_range(host_store_clean):
     assert store.settle_subject_budget("wide", wide) == (True, True)
     state = store.shared_budget_account(84, "common")
     assert Decimal(state["settled_usd"]) == Decimal(state["committed_usd"]) == wide
+
+
+def test_exact_costs_survive_background_export_in_any_order(host_store_clean, monkeypatch):
+    from decimal import Decimal
+    from shim import _build_x_router
+
+    store = host_store_clean
+    monkeypatch.setattr(store, "_SYNC_WRITES", False)
+    for tokens in (1, 2, 1_000_000_000_000_000_000):
+        meta = _build_x_router({"chosen": {"price_in": 0.1}, "response": {"tokens_in": tokens}})
+        store.insert_call_async({"caller": "exact", **meta})
+    store.insert_call_async({"caller": "exact", "cost_usd": 1.0})
+    store._write_q.join()
+    rows = store.usage_export("exact", now=time.time() + 3600)["rows"]
+    assert rows[-1]["cost_usd_exact"] is None
+    costs = [Decimal(r["cost_usd_exact"]) for r in rows[:-1]]
+    assert costs[0] == (Decimal("0.1") / 1_000_000).quantize(Decimal("1e-12"))
+    assert sum(costs) == sum(reversed(costs)) == Decimal("100000000000.000000300000")

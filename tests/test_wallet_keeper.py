@@ -83,6 +83,9 @@ def _knobs(**over):
                 topup_daily_cap_usdc=10.0, topup_cooldown_s=900,
                 reclaim_min_usdc=3.0)
     base.update(over)
+    for key in list(base):
+        if key.startswith("topup_") and key.endswith("_usdc"):
+            base[key.removesuffix("_usdc") + "_micro_usdc"] = wk.micro_usdc(base.pop(key))
     return wk.Knobs(**base)
 
 
@@ -794,7 +797,7 @@ def test_the_daily_cap_can_no_longer_starve_the_error_breaker(caplog):
     today", it is wedged, so the shorter run is enough. The halt forfeits nothing
     the cap was still going to allow."""
     knobs = _knobs(topup_cooldown_s=0)          # the defaults: cap 10, amount 5
-    assert knobs.topup_daily_cap_usdc / knobs.topup_amount_usdc \
+    assert knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc \
         < wk.TOPUP_ERROR_STRIKES_TO_HALT, "the premise: 3 strikes are unreachable"
     k = _failing_keeper()
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
@@ -818,7 +821,7 @@ def test_a_one_attempt_daily_cap_halts_after_the_first_unknown(caplog):
     breaker unreachable. Its first unknown consumes every permitted attempt, so
     the following cap check has to turn that one strike into a durable halt."""
     knobs = _knobs(topup_cooldown_s=0, topup_daily_cap_usdc=5.0)
-    assert knobs.topup_daily_cap_usdc / knobs.topup_amount_usdc == 1
+    assert knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc == 1
     k = _failing_keeper()
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
 
@@ -1159,7 +1162,7 @@ def test_reclaim_still_fires_once_a_topup_has_lifted_the_escrow():
     knobs = _knobs()                                   # trigger 2.0
     k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     # Topped up to 5.0 — comfortably "funded" — with 15.63 stuck in channels.
-    assert 15.63 >= wk.RATCHET_RESERVED_RATIO * max(5.0, knobs.topup_trigger_usdc)
+    assert 15.63 >= wk.RATCHET_RESERVED_RATIO * max(5.0, wk.usdc(knobs.topup_trigger_micro_usdc))
     assert _run(k._maybe_reclaim(PID, knobs, 5.0, 15.63)) == "reclaim_request_close"
 
 
@@ -1470,3 +1473,28 @@ def test_a_reclaim_intent_row_never_dangles_when_the_call_raises():
     (row,) = host_store.wallet_ops_recent(PID)
     assert row["outcome"] == "unknown" and "socket exploded" in row["detail"]
     assert host_store.wallet_ops_open(PID) == []
+
+
+def test_micro_usdc_cap_and_wallet_floor_include_exact_equality():
+    overrides, errors = settings.validate_and_write({
+        "antseed.topup_daily_cap_usdc": "0.3", "antseed.topup_amount_usdc": "0.1",
+        "antseed.topup_trigger_usdc": "2.000001", "antseed.topup_wallet_floor_usdc": "0.2",
+        "antseed.topup_cooldown_s": 0,
+    })
+    assert not errors and overrides["antseed.topup_amount_usdc"] == "0.100000"
+    knobs = wk.load_knobs()
+    assert knobs.topup_amount_micro_usdc == 100_000
+    keeper = _FakeControl()
+    _chain(usdc="0.299999")
+    assert _run(keeper._maybe_topup(PID, knobs, "2.000001")) == "funded"
+    assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "wallet_floor"
+    _chain(usdc="0.300000")
+    # Include a pre-migration amount in the same rolling window.
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO wallet_ops (ts, pid, op, amount_usdc, outcome, updated_at)"
+                     " VALUES (%s, %s, 'topup', 0.1, 'fired', %s)", (int(time.time()), PID, int(time.time())))
+    assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "topup_fired"
+    assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "topup_fired"
+    assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "daily_cap"
+    assert host_store.wallet_op_spend_since(PID, "topup", 0)["spent_micro_usdc"] == 300_000
+    assert keeper.calls == [("deposit", {"amount": "0.100000"})] * 2

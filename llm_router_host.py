@@ -15,6 +15,8 @@ Dependencies:
 """
 from __future__ import annotations
 
+from amounts import decimal_amount, token_cost, token_rates
+
 import asyncio
 import json
 import logging
@@ -621,30 +623,21 @@ end
         def _node_cost(n):
             rep = n.get("cost_reported")
             if isinstance(rep, (int, float)) and not isinstance(rep, bool) and rep >= 0:
-                return float(rep)
-            pin = n.get("raw_price_in", n.get("price_in"))
-            pout = n.get("raw_price_out", n.get("price_out"))
-            if pin is None and pout is None:
+                return decimal_amount(rep)
+            rates = token_rates(n, n.get("price_multiplier"))
+            if rates == (None, None) or n.get("tokens_in") is None or n.get("tokens_out") is None:
                 return None
-            if n.get('tokens_in') is None or n.get('tokens_out') is None:
-                return None
-            if n.get("raw_price_in") is None and n.get("raw_price_out") is None:
-                mult = n.get("price_multiplier")
-                if isinstance(mult, (int, float)) and not isinstance(mult, bool) and mult > 0:
-                    pin = pin / mult if pin is not None else pin
-                    pout = pout / mult if pout is not None else pout
-            tin = n.get("tokens_in") or 0
-            cached = n.get("tokens_cached") or 0
-            uncached = max(0, tin - cached)
-            return (uncached / 1e6 * (pin or 0)
-                    + cached / 1e6 * (pin or 0) * 0.1
-                    + (n.get("tokens_out") or 0) / 1e6 * (pout or 0))
+            return token_cost(n, rates)
         _costs = [c for c in (_node_cost(n) for n in nodes) if c is not None]
         routing_traces = [n["routing"] for n in nodes if n.get("routing") is not None]
         routing_costs = [r["cost_usd"] for r in routing_traces if r.get("cost_usd") is not None]
+        # Keep the trace JSON-compatible after collecting the exact amounts.
+        for trace in routing_traces:
+            if trace.get("cost_usd") is not None:
+                trace["cost_usd"] = float(trace["cost_usd"])
         # A timed-out decision may still be billable; never report its cost as zero.
         cost_known = len(routing_costs) == len(routing_traces) and len(_costs) == len(nodes)
-        flow_cost = round(sum(_costs) + sum(routing_costs), 12) if _costs and cost_known else None
+        flow_cost = sum(_costs) + sum(routing_costs) if _costs and cost_known else None
         tok_in = (tok_in or 0) + sum(r.get("tokens_in") or 0 for r in routing_traces) or None
         tok_out = (tok_out or 0) + sum(r.get("tokens_out") or 0 for r in routing_traces) or None
         base_trace = {"policy_fingerprint": None, "flow_fingerprint": fp,

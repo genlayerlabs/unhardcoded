@@ -699,6 +699,7 @@ def test_export_cursor_pages_in_id_order_with_watermark(monkeypatch):
     assert set(row) == {"id", "ts", "key_sha256", "subject", "route", "model_family", "provider",
                         "status", "tokens_in", "tokens_out", "tokens_cached", "tokens_total",
                         "cost_usd", "cost_basis", "cost_source",
+                        "cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact",
                         "winning_inference_cost_usd", "winning_inference_cost_basis",
                         "served_model_id", "latency_ms", "credential_origin",
                         "decision_provider", "decision_cost_usd", "decision_cost_basis",
@@ -1097,6 +1098,10 @@ def test_scoped_export_preserves_automatic_cost_components(
     row, = export.json()["rows"]
     assert row["subject"] == KEY["subject"]
     assert row["provider"] == "openrouter"
+    for field, value in (("cost_usd_exact", expected_total),
+                         ("winning_inference_cost_usd_exact", inference_cost),
+                         ("decision_cost_usd_exact", decision_cost)):
+        assert row[field] == (format(Decimal(str(value)), ".12f") if value is not None else None)
     assert row["cost_usd"] == expected_total
     assert row["cost_basis"] == ("unknown_total" if expected_total is None else "reported")
     assert row["cost_source"] == ("none" if expected_total is None else "estimated")

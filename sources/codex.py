@@ -17,6 +17,8 @@ neither header is present). Billing stays $0 (executed cost) — ranking-only.
 """
 from __future__ import annotations
 
+from amounts import decimal_amount
+
 import time
 from collections import deque
 
@@ -136,10 +138,9 @@ class CodexSource:
             for k, v in (e.get("headers") or {}).items():
                 observed[k] = str(v)
                 if "used-percent" in k:
-                    try:
-                        used_fraction = float(v) / 100.0
-                    except (TypeError, ValueError):
-                        pass
+                    percent = decimal_amount(v)
+                    if percent is not None:
+                        used_fraction = percent / 100
             if e.get("status") == 429:
                 last_429 = e.get("ts")
                 ts = e.get("ts")

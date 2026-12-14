@@ -43,6 +43,7 @@ from bisect import bisect_left
 from datetime import date, timedelta
 import functools
 from decimal import Decimal, ROUND_CEILING, localcontext
+from amounts import micro_usdc, usdc
 from typing import Any
 
 from psycopg.rows import dict_row
@@ -173,6 +174,9 @@ _SCHEMA_STATEMENTS = [
     # tautological; 'subscription' = $0). Lets the cost-accuracy panel flag only
     # rows with real signal instead of training the operator to ignore drift.
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS cost_basis TEXT",
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS cost_usd_exact NUMERIC(30,12)",
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_usd_exact NUMERIC(30,12)",
+    "ALTER TABLE calls ADD COLUMN IF NOT EXISTS decision_cost_usd_exact NUMERIC(30,12)",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_usd DOUBLE PRECISION",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS winning_inference_cost_basis TEXT",
     "ALTER TABLE calls ADD COLUMN IF NOT EXISTS usage_cost_details JSONB",
@@ -380,6 +384,9 @@ _SCHEMA_STATEMENTS = [
     # that landed and was immediately reserved by an opening channel. Both sides
     # are recorded so the money-pump breaker can score the SUM (see
     # wallet_keeper._settle_topups). Added after the table shipped, hence ALTER.
+    "ALTER TABLE wallet_ops ADD COLUMN IF NOT EXISTS amount_micro_usdc BIGINT",
+    "ALTER TABLE wallet_ops ADD COLUMN IF NOT EXISTS pre_available_micro_usdc BIGINT",
+    "ALTER TABLE wallet_ops ADD COLUMN IF NOT EXISTS pre_reserved_micro_usdc BIGINT",
     "ALTER TABLE wallet_ops ADD COLUMN IF NOT EXISTS pre_reserved DOUBLE PRECISION",
     "ALTER TABLE wallet_ops ADD COLUMN IF NOT EXISTS post_reserved DOUBLE PRECISION",
     # Dashboard login audit (#5) — replaces dashboard-logins.jsonl. A small record
@@ -666,6 +673,7 @@ def insert_call(row: dict[str, Any]) -> None:
             row.get("winning_inference_cost_usd"), row.get("winning_inference_cost_basis"),
             json.dumps(row["usage_cost_details"]) if row.get("usage_cost_details") else None,
             *_admission_values(row),
+            *(row.get(field) for field in EXACT_COST_FIELDS),
         )
         with _get_pool().connection() as conn:   # one transaction, auto commit/rollback
             conn.execute(
@@ -675,8 +683,9 @@ def insert_call(row: dict[str, Any]) -> None:
                 " tokens_out, tokens_total, tokens_cached, cost_usd, served_by,"
                 " cost_basis, routing_summary, input_usd_per_million, output_usd_per_million,"
                 " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details,"
-                " admission_scope, admission_hold_usd, admission_charge_usd)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)", values)
+                " admission_scope, admission_hold_usd, admission_charge_usd,"
+                " cost_usd_exact, winning_inference_cost_usd_exact, decision_cost_usd_exact)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s)", values)
             caller = row.get("caller")
             cost = row.get("cost_usd")
             if caller and isinstance(cost, (int, float)) and float(cost) > 0:
@@ -2160,6 +2169,7 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
             for k, n, e, ti, to, tc, tt, c, ts in rows]
 
 
+EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
 USAGE_COST_DETAIL_FIELDS = ("credential_origin", "decision_provider", "decision_cost_usd",
                             "decision_cost_basis", "decision_credential_origin")
 
@@ -2168,7 +2178,7 @@ _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "p
                 "status", "tokens_in", "tokens_out", "tokens_cached", "tokens_total",
                 "cost_usd", "cost_basis", "cost_source",
                 "winning_inference_cost_usd", "winning_inference_cost_basis",
-                "served_model_id", "latency_ms")
+                "served_model_id", "latency_ms", *EXACT_COST_FIELDS)
 _EXPORT_ADMISSION_SQL = "admission_scope, admission_hold_usd::text, admission_charge_usd::text"
 
 
@@ -2192,7 +2202,9 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
            " model_family, provider_id, status, tokens_in, tokens_out, tokens_cached,"
            f" {_TOKENS_TOTAL_SQL}, cost_usd, cost_basis, {_COST_SOURCE_SQL},"
            " winning_inference_cost_usd, winning_inference_cost_basis,"
-           f" served_model_id, latency_ms, {_EXPORT_ADMISSION_SQL}, usage_cost_details FROM calls{where}"
+           " served_model_id, latency_ms, cost_usd_exact::text,"
+           " winning_inference_cost_usd_exact::text, decision_cost_usd_exact::text,"
+           f" {_EXPORT_ADMISSION_SQL}, usage_cost_details FROM calls{where}"
            " AND id > %s AND COALESCE(recorded_at,0) <= %s ORDER BY id LIMIT %s")
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
@@ -3168,10 +3180,11 @@ WALLET_OP_ERROR_OUTCOMES = ("failed", "unknown")
 
 _WALLET_OP_FIELDS = ("id", "ts", "pid", "op", "amount_usdc", "reason",
                      "pre_available", "post_available", "pre_reserved",
-                     "post_reserved", "outcome", "detail", "updated_at")
+                     "post_reserved", "outcome", "detail", "updated_at",
+                     "amount_micro_usdc", "pre_available_micro_usdc", "pre_reserved_micro_usdc")
 
 
-def wallet_op_begin(pid: str, op: str, amount_usdc: "float | None" = None,
+def wallet_op_begin(pid: str, op: str, amount_usdc: "Decimal | None" = None,
                     reason: "str | None" = None,
                     pre_available: "float | None" = None,
                     pre_reserved: "float | None" = None) -> "int | None":
@@ -3188,14 +3201,16 @@ def wallet_op_begin(pid: str, op: str, amount_usdc: "float | None" = None,
         with _get_pool().connection() as conn:
             row = conn.execute(
                 "INSERT INTO wallet_ops (ts, pid, op, amount_usdc, reason,"
-                " pre_available, pre_reserved, outcome, updated_at)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s) RETURNING id",
+                " pre_available, pre_reserved, outcome, updated_at,"
+                " amount_micro_usdc, pre_available_micro_usdc, pre_reserved_micro_usdc)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s,%s) RETURNING id",
                 (now, pid, op,
                  float(amount_usdc) if amount_usdc is not None else None,
                  reason,
                  float(pre_available) if pre_available is not None else None,
                  float(pre_reserved) if pre_reserved is not None else None,
-                 now)).fetchone()
+                 now, *(micro_usdc(v) if v is not None else None
+                        for v in (amount_usdc, pre_available, pre_reserved)))).fetchone()
             return int(row[0]) if row else None
     except Exception as exc:  # noqa: BLE001 — surfaced to the caller as "do not fire"
         _log.warning("host_store wallet_op_begin failed: %s", exc)
@@ -3266,7 +3281,7 @@ def wallet_ops_open(pid: str, op: "str | None" = None) -> list[dict[str, Any]]:
 
 
 def wallet_op_spend_since(pid: str, op: str, since_ts: int) -> dict[str, Any]:
-    """{spent_usdc, last_ts, count} over the ops of this kind since `since_ts`
+    """{spent_micro_usdc, spent_usdc, last_ts, count} over the ops of this kind since `since_ts`
     that COUNT as spent — the daily-cap and cooldown ledger. Fail-soft in the SAFE
     direction: a store error reports the cap as fully consumed and the cooldown as
     just started, so a broken read can never authorize a spend."""
@@ -3275,16 +3290,19 @@ def wallet_op_spend_since(pid: str, op: str, since_ts: int) -> dict[str, Any]:
         placeholders = ",".join(["%s"] * len(WALLET_OP_SPENT_OUTCOMES))
         with _get_pool().connection() as conn:
             row = conn.execute(
-                "SELECT coalesce(sum(amount_usdc),0), max(ts), count(*)"
+                # Legacy rows predate the integer column. Convert each to the
+                # nearest micro (ties away from zero) before summing.
+                "SELECT coalesce(sum(coalesce(amount_micro_usdc,"
+                " round(amount_usdc::numeric * 1000000))),0), max(ts), count(*)"
                 " FROM wallet_ops WHERE pid=%s AND op=%s AND ts >= %s"
                 f" AND outcome IN ({placeholders})",
                 (pid, op, int(since_ts), *WALLET_OP_SPENT_OUTCOMES)).fetchone()
-        return {"spent_usdc": float(row[0] or 0.0),
+        return {"spent_micro_usdc": int(row[0]), "spent_usdc": usdc(int(row[0])),
                 "last_ts": int(row[1]) if row[1] is not None else None,
                 "count": int(row[2] or 0)}
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_op_spend_since failed: %s", exc)
-        return {"spent_usdc": float("inf"), "last_ts": now, "count": -1,
+        return {"spent_micro_usdc": None, "spent_usdc": Decimal("Infinity"), "last_ts": now, "count": -1,
                 "unreadable": True}
 
 

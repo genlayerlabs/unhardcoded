@@ -4,6 +4,8 @@ strings) and account credits (GET /credits — needs OPENROUTER_API_KEY).
 """
 from __future__ import annotations
 
+from decimal import Decimal
+
 import asyncio
 import logging
 import os
@@ -92,7 +94,7 @@ class OpenRouterSource:
         resp = await self._client.get(self._url_for(path), headers=headers)
         if resp.status_code != 200:
             raise RuntimeError(f"openrouter GET {path} -> {resp.status_code}")
-        return resp.json()
+        return resp.json(parse_float=Decimal) if path == "/credits" else resp.json()
 
     @staticmethod
     def _endpoint_usable(endpoint: dict) -> bool:
@@ -403,11 +405,12 @@ class OpenRouterSource:
             return {}
         body = await self._get("/credits", headers={"Authorization": f"Bearer {key}"})
         data = body.get("data") or {}
-        remaining = float(data.get("total_credits") or 0) - float(data.get("total_usage") or 0)
+        credits = Decimal(str(data.get("total_credits") or 0))
+        usage = Decimal(str(data.get("total_usage") or 0))
         return {"openrouter": {
             "kind": "credits_usd",
-            "value": remaining,
-            "detail": {"total_credits": data.get("total_credits"),
-                       "total_usage": data.get("total_usage")},
+            "value": credits - usage,
+            "detail": {"total_credits": str(credits),
+                       "total_usage": str(usage)},
             "fetched_at": int(time.time()),
         }}

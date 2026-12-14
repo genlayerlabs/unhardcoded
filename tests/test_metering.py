@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from shim import _executed_cost_usd, _CACHE_READ_FACTOR  # noqa: E402
+from decimal import Decimal
+from shim import _executed_cost_usd  # noqa: E402
 from llm_router_host import _cached_tokens                # noqa: E402
 
 
@@ -28,7 +29,7 @@ def test_prefers_provider_reported_cost():
     out = _executed_cost_usd(_result(
         {"tokens_in": 1000, "tokens_out": 10, "cost_reported": 0.00012},
         {"provider_id": "openrouter", "price_in": 5.0, "price_out": 15.0}))
-    assert out == 0.00012
+    assert out == Decimal("0.00012")
 
 
 def test_subscription_is_zero_even_if_priced():
@@ -45,9 +46,7 @@ def test_computed_fallback_discounts_cached_tokens():
     out = _executed_cost_usd(_result(
         {"tokens_in": 1000, "tokens_out": 10, "tokens_cached": 800},
         {"provider_id": "x", "price_in": 5.0, "price_out": 15.0}))
-    expected = round(200 / 1e6 * 5.0
-                     + 800 / 1e6 * 5.0 * _CACHE_READ_FACTOR
-                     + 10 / 1e6 * 15.0, 6)
+    expected = Decimal("0.00155")
     assert out == expected
     # and it is strictly cheaper than charging the cached tokens at full price
     full = round(1000 / 1e6 * 5.0 + 10 / 1e6 * 15.0, 6)
@@ -132,3 +131,16 @@ def test_ingress_record_carries_session_to_the_ledger(host_store_clean):
     assert totals["calls"] == 1
     assert totals["tokens_in"] == 5
     assert totals["tokens_out"] == 2
+
+
+def test_total_rounds_once_after_multiplier_and_decision():
+    from shim import _build_x_router
+
+    result = {"chosen": {"price_in": 0.0000015, "price_multiplier": 3},
+              "response": {"tokens_in": 1}, "trace": {"automatic": {"cost_usd": 1.5e-12}}}
+    meta = _build_x_router(result)
+    assert meta["winning_inference_cost_usd_exact"] == "0.000000000000"
+    assert meta["decision_cost_usd_exact"] == "0.000000000002"
+    assert meta["cost_usd_exact"] == "0.000000000002"
+    result["trace"]["automatic"]["cost_usd"] = 5e-13
+    assert _build_x_router(result)["cost_usd_exact"] == "0.000000000001"
