@@ -255,6 +255,11 @@ local function agent_policy_ir()
     }
 end
 
+-- OpenRouter also uses 402 for temporary concurrency pressure.
+local openrouter_errors = {
+    ["402.reason.in_flight_budget_exhausted"] = "rate_limit",
+}
+
 return {
 
     providers = {
@@ -274,6 +279,7 @@ return {
             tier      = "partner",
         },
         openrouter = {
+            error_map = openrouter_errors,
             discovery = "static",
             base_url  = "https://openrouter.ai/api/v1",
             api_kind  = "openai_compatible",
@@ -282,6 +288,13 @@ return {
             notes     = "Last-resort gateway",
         },
         openai = {
+            error_map = {
+                ["429.code.credit_balance_exhausted"] = "payment_required",
+                ["429.code.insufficient_quota"] = "payment_required",
+                ["429.code.organization_spend_limit_exceeded"] = "payment_required",
+                ["429.code.project_spend_limit_exceeded"] = "payment_required",
+                ["429.code.api_key_spend_limit_exceeded"] = "payment_required",
+            },
             discovery = "static",
             base_url  = "https://api.openai.com/v1",
             api_kind  = "openai_compatible",
@@ -290,6 +303,10 @@ return {
             notes     = "Native OpenAI API.",
         },
         anthropic = {
+            error_map = {
+                ["400.message.credit balance is too low"] = "payment_required",
+                ["200.type.billing_error"] = "payment_required", -- SSE error
+            },
             discovery = "static",
             base_url  = "https://api.anthropic.com/v1",
             api_kind  = "anthropic",
@@ -298,6 +315,10 @@ return {
             notes     = "Native Anthropic Messages API.",
         },
         gemini = {
+            error_map = {
+                -- Depleted prepay returns 402. RESOURCE_EXHAUSTED can be transient.
+                ["429.status.RESOURCE_EXHAUSTED"] = "rate_limit",
+            },
             discovery = "static",
             base_url  = "https://generativelanguage.googleapis.com/v1beta",
             api_kind  = "google",
@@ -339,6 +360,7 @@ return {
         -- first-party gateway → no peer pinning. market_price_cap is just a wide
         -- outer ceiling (the per-call Σ_pol policy sets the real price gate).
         openrouter_market = {
+            error_map = openrouter_errors,
             discovery        = "marketplace",
             discovery_id     = "openrouter_market",
             base_url         = "https://openrouter.ai/api/v1",

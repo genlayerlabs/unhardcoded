@@ -129,6 +129,7 @@ class CodexSource:
         if not events:
             return {}
         used_fraction = None
+        fetched_at = 0
         observed: dict[str, str] = {}
         last_429 = None
         recent_429 = 0
@@ -141,6 +142,7 @@ class CodexSource:
                     percent = decimal_amount(v)
                     if percent is not None:
                         used_fraction = percent / 100
+                        fetched_at = e.get("ts") or 0
             if e.get("status") == 429:
                 last_429 = e.get("ts")
                 ts = e.get("ts")
@@ -158,7 +160,7 @@ class CodexSource:
             "detail": {"recent_429_count": recent_429, "last_429_at": last_429,
                        "reset_at": reset_at,
                        "observed_headers": observed, "events": len(events)},
-            "fetched_at": int(time.time()),
+            "fetched_at": fetched_at,
         }}
 
     # ---- ProviderSource ------------------------------------------------

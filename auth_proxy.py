@@ -397,6 +397,28 @@ def _prometheus_metrics() -> str:
         f"llm_router_process_uptime_seconds {max(0.0, time.time() - _started_wall):.3f}",
         "",
     ])
+    try:
+        readings = host_store.provider_funding(managed_only=True)
+    except Exception:
+        # Keep pod-local autoscaling metrics available during a store outage.
+        _metric_store_error("provider_funding")
+        readings = []
+    for metric, field, help_text in (
+        ("balance", "balance", "Latest operator balance in the units of kind."),
+        ("balance_fetched_timestamp_seconds", "fetched_at", "Last successful balance observation."),
+        ("payment_required_timestamp_seconds", "exhausted_at", "Last unresolved payment_required or zero."),
+    ):
+        name = f"llm_router_provider_{metric}"
+        lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
+        for row in readings:
+            if row[field] is None:
+                continue
+            provider = re.sub(r"[^A-Za-z0-9_.:-]", "_", row["provider_id"])
+            labels = f'provider="{provider}"'
+            if field != "exhausted_at":
+                labels += f',kind="{row["balance_kind"]}"'
+            lines.append(f'{name}{{{labels}}} {row[field]}')
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1500,7 +1522,7 @@ async def healthz() -> Response:
 
 
 @app.get("/metrics")
-async def metrics() -> Response:
+def metrics() -> Response:
     return Response(
         content=_prometheus_metrics(),
         media_type="text/plain; version=0.0.4; charset=utf-8")

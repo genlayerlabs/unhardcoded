@@ -426,7 +426,8 @@ def make_codex_async_call_provider(
                     return _err("rate_limit", 429, latency, "codex rate limited")
                 if resp.status_code >= 400:
                     detail = (await resp.aread()).decode("utf-8", "replace")[:500]
-                    return _err("server_error", resp.status_code, latency, detail)
+                    kind = "payment_required" if resp.status_code == 402 else "server_error"
+                    return _err(kind, resp.status_code, latency, detail)
                 lines = []
                 stream_lines = resp.aiter_lines().__aiter__()
                 while True:

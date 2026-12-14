@@ -15,6 +15,8 @@ import random
 import time
 from typing import Any, Literal, Protocol, TypedDict
 
+import host_store
+
 _log = logging.getLogger("unhardcoded.sources")
 
 
@@ -169,6 +171,8 @@ async def refresh_once(host: Any, catalog: dict, source: ProviderSource) -> None
             state["stats"] = source.snapshot_stats()
         state["last_ok"] = int(time.time())
         state["error"] = None
+        for pid, reading in state["balances"].items():
+            host_store.observe_balance_async(pid, reading)
     except Exception as exc:  # noqa: BLE001 — isolation is the contract
         state["error"] = f"{type(exc).__name__}: {exc}"
 

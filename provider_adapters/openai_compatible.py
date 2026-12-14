@@ -19,7 +19,7 @@ from provider_adapters.common import (
     first_token_timeout_err,
     first_token_timeout_s,
     _cached_tokens,
-    _classify_status,
+    classify_provider_error,
     _elapsed_ms,
     _err,
     _provider_error_message,
@@ -237,7 +237,7 @@ def make_http_call_provider(
 
         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
         return _parse_openai_response(
-            resp, _elapsed_ms(t0), error_map=rules.get("error_map"))
+            resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
 
     return call
 
@@ -504,7 +504,7 @@ def make_async_call_provider(
                                     url, json=body, headers=headers, timeout=timeout, **timing.http_options(c))
                         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
                         result = _parse_openai_response(
-                            resp, _elapsed_ms(t0), error_map=rules.get("error_map"))
+                            resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
             except (TimeoutError, httpx.TimeoutException) as exc:
                 timing.data["timeout_source"] = "attempt_deadline" if deadline.expired() else type(exc).__name__
                 result = _err("timeout", 0, _elapsed_ms(t0),
@@ -569,17 +569,6 @@ async def _bounded_lines(resp):
             yield line.rstrip(b"\r").decode("utf-8", "replace")
     if buf:
         yield buf.rstrip(b"\r").decode("utf-8", "replace")
-
-
-def _classify_from_map(err_msg: str, error_map: dict | None) -> str | None:
-    """Provider-declared body-substring -> canonical kind."""
-    if not error_map:
-        return None
-    msg = (err_msg or "").lower()
-    for needle, kind in error_map.items():
-        if needle.lower() in msg:
-            return str(kind)
-    return None
 
 
 async def stream_openai_compatible(
@@ -680,10 +669,10 @@ async def _stream_openai_compatible_impl(
                     return _timeout_err()
                 if not (200 <= resp.status_code < 300):
                     raw = (await _read_head(resp) if _byo else await resp.aread()
-                           ).decode("utf-8", "replace")[:500]
-                    kind = _classify_from_map(raw, rules.get("error_map")) \
-                        or _classify_status(resp.status_code, raw)
-                    return _err(kind, resp.status_code, _latency(), raw)
+                           ).decode("utf-8", "replace")
+                    kind = classify_provider_error(
+                        resp.status_code, raw, request.get("error_map") or rules.get("error_map"))
+                    return _err(kind, resp.status_code, _latency(), raw[:500])
 
                 lines = (_bounded_lines(resp) if _byo else resp.aiter_lines()).__aiter__()
                 while True:
@@ -832,12 +821,13 @@ def _parse_openai_response(
             },
         }
 
+    err_body = None
     try:
         err_body = resp.json()
         err_msg = _provider_error_message(err_body)
     except Exception:
         err_msg = (resp.text or "")[:500]
-    kind = _classify_from_map(err_msg, error_map) or _classify_status(status, err_msg)
+    kind = classify_provider_error(status, err_msg, error_map, err_body)
     return _err(kind, status, latency, err_msg[:500])
 
 
@@ -867,7 +857,7 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
             response = await _post_bounded(client, url, content=body,
                                            headers={**headers, "Content-Type": "application/json"},
                                            follow_redirects=False)
-        result = _parse_openai_response(response, _elapsed_ms(started))
+        result = _parse_openai_response(response, _elapsed_ms(started), request.get("error_map"))
     except (TimeoutError, httpx.TimeoutException):
         return _err("timeout", 0, _elapsed_ms(started), "provider request timed out")
     except httpx.RequestError:

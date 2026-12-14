@@ -15,7 +15,7 @@ from provider_adapters.common import (
     ignore_delta,
     json_args,
     text_from_content,
-    _classify_status,
+    classify_provider_error,
     _elapsed_ms,
     _err,
 )
@@ -249,7 +249,7 @@ async def stream_anthropic(
         elif etype == "error":
             e = ev.get("error") or {}
             msg = e.get("message") or str(e or ev)
-            return _err(_classify_status(acc.status, msg), acc.status,
+            return _err(classify_provider_error(acc.status, msg, request.get("error_map"), ev), acc.status,
                         acc.latency(), msg[:500])
         return None
 
@@ -321,8 +321,9 @@ def make_anthropic_async_call_provider(
             return _err("network_error", 0, _elapsed_ms(t0), str(e))
         latency = _elapsed_ms(t0)
         if not (200 <= resp.status_code < 300):
-            return _err(_classify_status(resp.status_code, getattr(resp, "text", "")),
-                        resp.status_code, latency, getattr(resp, "text", "")[:500])
+            raw = getattr(resp, "text", "")
+            kind = classify_provider_error(resp.status_code, raw, request.get("error_map"))
+            return _err(kind, resp.status_code, latency, raw[:500])
         try:
             return _parse_anthropic_response(resp.json(), resp.status_code, latency)
         except Exception as e:

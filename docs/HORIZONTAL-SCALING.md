@@ -73,6 +73,26 @@ queue fills. Keep at least two replicas and add CPU as a secondary trigger.
 Autoscaling does not create upstream quota. Consumer rate limits and provider
 fallbacks remain the hard admission controls even when KEDA allows more pods.
 
+## Provider alerts
+
+Each replica reads the same operator observations from PostgreSQL. Deduplicate
+across pods with `max by (provider, kind)` for balances and freshness, and
+`max by (provider)` for exhaustion.
+
+- `llm_router_provider_balance{provider,kind}` reports available funds for
+  `credits_usd` and `deposits_usdc`, and the **used fraction** for `quota_window`.
+- `llm_router_provider_balance_fetched_timestamp_seconds` has the same labels.
+  Compare it with `time()` to detect stale readings. Unknown balances have no
+  sample until the first usable observation. Failed reads leave the previous
+  value and timestamp in place.
+- `llm_router_provider_payment_required_timestamp_seconds{provider}` is the
+  Unix time of the latest unresolved failure. Alert on values above zero.
+  The next successful attempt on that provider clears it to zero.
+
+The internal `/x/runtime` field `payment_required_at` groups active timestamps
+by provider ID and credential origin (`managed` or `tenant`). Tenant attempts
+share one signal per provider and never contribute to the operator gauges.
+
 ## Daily upstream spend ceilings
 
 Set the same `ROUTER_PROVIDER_DAILY_SPEND` JSON on every router replica. Each key
