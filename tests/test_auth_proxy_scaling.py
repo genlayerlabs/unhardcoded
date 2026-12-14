@@ -1089,7 +1089,7 @@ async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, sp
     await outcome("bedrock", "payment_required")
     await outcome("bedrock", "rate_limit")
     await outcome("custom_cloud", "payment_required")
-    store._write_q.join()
+    store._provider_outcome_q.join()
     runtime = TestClient(create_app(spend_host))
     signals = runtime.get("/x/runtime").json()["payment_required_at"]
     assert signals["bedrock"]["managed"] > 0
@@ -1101,7 +1101,7 @@ async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, sp
     assert "custom_cloud" not in text
 
     await outcome("bedrock")
-    store._write_q.join()
+    store._provider_outcome_q.join()
     assert f"{gauge} 0" in metrics.get("/metrics").text
     assert runtime.get("/x/runtime").json()["payment_required_at"] == {
         "custom_cloud": signals["custom_cloud"]}
@@ -1133,13 +1133,15 @@ async def test_balance_metrics_reject_stale_replica_and_synthetic_readings(host_
 
 
 def test_delayed_outcome_cannot_restore_exhaustion(host_store_clean, monkeypatch):
-    jobs = []
-    monkeypatch.setattr(host_store_clean, "_enqueue", jobs.append)
+    batches = []
+    write = host_store_clean._write_provider_outcomes
+    monkeypatch.setattr(host_store_clean, "_write_provider_outcomes", batches.append)
     host_store_clean.observe_provider_outcome_async("openai", "managed", True)
     host_store_clean.observe_provider_outcome_async("openai", "managed", False)
     host_store_clean.observe_provider_outcome_async("openai", "tenant", True)
-    for job in reversed(jobs):
-        job()
+    assert len(batches) == 3
+    for batch in reversed(batches):
+        write(batch)
     managed, tenant = host_store_clean.provider_funding()
     assert managed["exhausted_at"] == 0 < tenant["exhausted_at"]
 
@@ -1153,3 +1155,32 @@ def test_metrics_keep_capacity_on_provider_store_failure(monkeypatch):
     assert response.status_code == 200
     assert "llm_router_capacity_requests " in response.text
     assert "llm_router_provider_balance{" not in response.text
+
+
+def test_provider_success_burst_queues_one_isolated_flush(host_store_clean, monkeypatch):
+    store = host_store_clean
+    queued = []
+    monkeypatch.setattr(store, "_enqueue", lambda job, *, jobs: queued.append((job, jobs)))
+    monkeypatch.setattr(store, "_provider_outcomes", {})
+    for _ in range(10_000):
+        store.observe_provider_outcome_async("openai", "managed", False)
+    assert queued == [(store._flush_provider_outcomes, store._provider_outcome_q)]
+    assert store._provider_outcome_q is not store._write_q
+    store.observe_provider_outcome_async("openai", "managed", True)
+    store.observe_provider_outcome_async("openai", "tenant", True)
+    store.observe_provider_outcome_async("openai", "managed", False)
+    assert len(queued) == 1
+    queued[0][0]()
+    managed, tenant = store.provider_funding()
+    assert managed["exhausted_at"] == 0 < tenant["exhausted_at"]
+
+
+def test_provider_batch_cap_preserves_updates_to_existing_keys(monkeypatch):
+    monkeypatch.setattr(host_store, "_provider_outcomes", {})
+    monkeypatch.setattr(host_store, "_PROVIDER_OUTCOME_LIMIT", 1)
+    monkeypatch.setattr(host_store, "_enqueue", lambda *args, **kwargs: None)
+    host_store.observe_provider_outcome_async("openai", "managed", True)
+    host_store.observe_provider_outcome_async("other", "managed", True)
+    host_store.observe_provider_outcome_async("openai", "managed", False)
+    assert list(host_store._provider_outcomes) == [("openai", "managed")]
+    assert not host_store._provider_outcomes["openai", "managed"][1]

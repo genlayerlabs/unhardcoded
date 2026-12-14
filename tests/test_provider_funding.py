@@ -5,9 +5,9 @@ import httpx
 import pytest
 
 from llm_router_host import LLMRouterHost
-from provider_adapters.anthropic import make_anthropic_async_call_provider
-from provider_adapters.google import make_google_async_call_provider
-from provider_adapters.openai_compatible import make_async_call_provider
+from provider_adapters.anthropic import make_anthropic_async_call_provider, stream_anthropic
+from provider_adapters.google import make_google_async_call_provider, stream_google
+from provider_adapters.openai_compatible import make_async_call_provider, stream_openai_compatible
 
 
 @pytest.fixture(scope="module")
@@ -23,6 +23,9 @@ def router():
 @pytest.mark.parametrize("pid,status,error,expected", [
     ("openai", 429, {"code": "credit_balance_exhausted", "message": "limit"}, "payment_required"),
     ("openai", 429, {"code": "insufficient_quota", "message": "limit"}, "payment_required"),
+    ("openai", 429, {"code": "organization_spend_limit_exceeded"}, "payment_required"),
+    ("openai", 429, {"code": "project_spend_limit_exceeded"}, "payment_required"),
+    ("openai", 429, {"code": "api_key_spend_limit_exceeded"}, "payment_required"),
     ("openai", 429, {"code": "slow_down", "message": "insufficient_quota"}, "rate_limit"),
     ("anthropic", 400, {"type": "invalid_request_error",
                         "message": "Your credit balance is too low to access the API."}, "payment_required"),
@@ -41,12 +44,15 @@ async def test_provider_errors(router, stream, pid, status, error, expected):
 
     req = router._pin_route({"provider_id": pid, "served_model_id": "model",
                              "messages": [{"role": "user", "content": "test"}]})
-    if stream:
-        req["first_token_timeout_ms"] = 5000
-    factory = {"anthropic": make_anthropic_async_call_provider,
-               "gemini": make_google_async_call_provider}.get(pid, make_async_call_provider)
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        result = await factory(client=client, env_get=lambda _: "test")(req)
+        if stream:
+            adapter = {"anthropic": stream_anthropic, "gemini": stream_google}.get(
+                pid, stream_openai_compatible)
+            result = await adapter(req, fail_on_delta, client=client, env_get=lambda _: "test")
+        else:
+            factory = {"anthropic": make_anthropic_async_call_provider,
+                       "gemini": make_google_async_call_provider}.get(pid, make_async_call_provider)
+            result = await factory(client=client, env_get=lambda _: "test")(req)
     assert result["error_kind"] == expected, result
 
 
@@ -63,3 +69,22 @@ async def test_decisions_concurrency_pressure_is_not_exhaustion(router):
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         result = await make_async_call_provider(client=client, env_get=lambda _: "test")(req)
     assert result["error_kind"] == "rate_limit"
+
+
+async def fail_on_delta(delta):
+    pytest.fail(f"unexpected content before error: {delta!r}")
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stream_error_after_http_success(router):
+    def respond(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text='event: error\ndata: {"type":"error","error":{"type":"billing_error",'
+                                   '"message":"Account unavailable"}}\n\n')
+
+    req = router._pin_route({"provider_id": "anthropic", "served_model_id": "model",
+                             "messages": [{"role": "user", "content": "test"}]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await stream_anthropic(req, fail_on_delta, client=client, env_get=lambda _: "test")
+    assert result["http_status"] == 200
+    assert result["error_kind"] == "payment_required"

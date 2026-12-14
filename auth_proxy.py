@@ -406,7 +406,8 @@ def _prometheus_metrics() -> str:
     for metric, field, help_text in (
         ("balance", "balance", "Latest operator balance in the units of kind."),
         ("balance_fetched_timestamp_seconds", "fetched_at", "Last successful balance observation."),
-        ("payment_required_timestamp_seconds", "exhausted_at", "Last unresolved payment_required or zero."),
+        ("payment_required_timestamp_seconds", "exhausted_at",
+         "Unix time of the last unresolved payment_required call. Zero means no active failure."),
     ):
         name = f"llm_router_provider_{metric}"
         lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
