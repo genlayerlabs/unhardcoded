@@ -136,3 +136,42 @@ async def test_empty_reasoning_does_not_disable_first_output_deadline(fields):
         {**OPENAI_REQ, "first_token_timeout_ms": 10})
     assert not result["ok"] and result["error_kind"] == "timeout"
     assert result["diagnostics"]["timeout_source"] == "first_output_deadline"
+
+
+AFTER_TOOL = [{"role": "user", "content": "hi"},
+              {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+               "function": {"name": "reply", "arguments": "{}"}}]},
+              {"role": "tool", "tool_call_id": "c1", "content": "sent"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_backed", [False, True])
+@pytest.mark.parametrize("messages,finish,expected_ok", [
+    (AFTER_TOOL, "stop", True),                         # turn ends after a tool result
+    (OPENAI_REQ["messages"], "stop", False),            # nothing to say to a user turn
+    (AFTER_TOOL, "length", False),                      # cut off, not a turn end
+])
+async def test_empty_reply_after_tool_result_is_a_turn_end(messages, finish, expected_ok, stream_backed):
+    import json
+    from tests.test_streaming import FakeStreamClient, FakeStreamResponse
+    usage = {"prompt_tokens": 40, "completion_tokens": 1, "total_tokens": 41, "cost": 0.0002}
+    req = {**OPENAI_REQ, "messages": messages}
+    if stream_backed:
+        chunks = [{"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": finish}]},
+                  {"choices": [], "usage": usage}]
+        client = FakeStreamClient(FakeStreamResponse(200,
+            ['data: '+json.dumps(c) for c in chunks] + ['data: [DONE]']))
+        result = await make_async_call_provider(client=client)({**req, "first_token_timeout_ms": 1000})
+    else:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={
+                "choices": [{"message": {"role": "assistant", "content": None}, "finish_reason": finish}],
+                "usage": usage}))) as client:
+            result = await make_async_call_provider(client=client)(req)
+    assert result["ok"] is expected_ok
+    if expected_ok:
+        public = _router_response_to_openai(result, "fixture")
+        assert public["choices"][0]["message"]["content"] == ""
+        assert public["choices"][0]["finish_reason"] == "stop"
+        assert public["usage"]["cost"] == 0.0002
+    else:
+        assert result["error_kind"] == "bad_response"
