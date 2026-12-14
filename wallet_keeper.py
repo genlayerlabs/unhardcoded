@@ -73,6 +73,9 @@ Ships DARK: `antseed.keeper_enabled` defaults to 0 and must be armed deliberatel
 """
 from __future__ import annotations
 
+from decimal import Decimal
+from amounts import decimal_amount, micro_usdc, usdc
+
 import asyncio
 import logging
 import os
@@ -118,13 +121,13 @@ CHAIN_READ_MAX_AGE_S = 900
 # --- hard limits. Deliberately NOT operator knobs: these bound the blast radius
 # of a misconfigured or hostile knob, so they must not be reachable from the same
 # surface that sets the knobs (the dashboard Config tab).
-MAX_TOPUP_USDC = 50.0          # mirrored server-side in antseed/control.js
-MIN_TOPUP_USDC = 0.01          # below this a deposit is dust that only burns gas
+MAX_TOPUP_USDC = 50          # mirrored server-side in antseed/control.js
+MIN_TOPUP_USDC = Decimal("0.01")          # below this a deposit is dust that only burns gas
 GAS_FLOOR_ETH = 0.0005         # reclaim needs gas; below this, do not try
 MAX_TX_PER_CYCLE = 8           # on-chain transactions one cycle may cause
 MIN_CHANNEL_RECLAIMABLE = 0.05  # a channel holding less is not worth a close tx
 NO_SUCCESS_WINDOW_S = 3600     # "fully wedged" = zero successes over this window
-PUMP_EFFECTIVE_FRACTION = 0.8  # a deposit must lift the escrow by >= this × amount
+PUMP_EFFECTIVE_FRACTION = Decimal("0.8")  # a deposit must lift the escrow by >= this × amount
 PUMP_STRIKES_TO_HALT = 2       # consecutive ineffective deposits before a hard halt
 
 # `route_observations` is written through a lossy queue that DROPS rows when full
@@ -165,7 +168,7 @@ RECLAIM_ERROR_STRIKES_TO_HALT = 3
 # module was written for ($0.23 spendable, $15.63 stranded in channels). A
 # reserve this many times the spendable escrow is a ratchet worth unwinding
 # whatever the balance says.
-RATCHET_RESERVED_RATIO = 2.0
+RATCHET_RESERVED_RATIO = 2
 
 # --- client budgets, DERIVED from antseed/control.js's own worst case ---------
 # Every one of these must strictly EXCEED the server's budget for the same
@@ -225,6 +228,11 @@ ALLOWED_CONTROL_OPS = frozenset({
 FORBIDDEN_CONTROL_OPS = frozenset({"withdraw", "buyer/withdraw", "/withdraw"})
 
 
+def _wallet_value(row, field):
+    key = field.removesuffix("_usdc") + "_micro_usdc"
+    return usdc(row[key]) if row.get(key) is not None else decimal_amount(row[field])
+
+
 class KnobError(ValueError):
     """The operator's knob set is internally inconsistent — the keeper stands
     down rather than act on a configuration that cannot mean what it says."""
@@ -233,13 +241,13 @@ class KnobError(ValueError):
 @dataclass(frozen=True)
 class Knobs:
     enabled: bool
-    min_available_usdc: float
-    topup_trigger_usdc: float
-    topup_amount_usdc: float
-    topup_wallet_floor_usdc: float
-    topup_daily_cap_usdc: float
+    min_available_usdc: Decimal
+    topup_trigger_micro_usdc: int
+    topup_amount_micro_usdc: int
+    topup_wallet_floor_micro_usdc: int
+    topup_daily_cap_micro_usdc: int
     topup_cooldown_s: int
-    reclaim_min_usdc: float
+    reclaim_min_usdc: Decimal
 
 
 def load_knobs() -> Knobs:
@@ -255,27 +263,27 @@ def load_knobs() -> Knobs:
     Either is a silent no-op dressed as automation, so both raise instead."""
     k = Knobs(
         enabled=bool(int(settings.get("antseed.keeper_enabled"))),
-        min_available_usdc=float(settings.get("antseed.min_available_usdc")),
-        topup_trigger_usdc=float(settings.get("antseed.topup_trigger_usdc")),
-        topup_amount_usdc=float(settings.get("antseed.topup_amount_usdc")),
-        topup_wallet_floor_usdc=float(settings.get("antseed.topup_wallet_floor_usdc")),
-        topup_daily_cap_usdc=float(settings.get("antseed.topup_daily_cap_usdc")),
+        min_available_usdc=usdc(micro_usdc(settings.get("antseed.min_available_usdc"))),
+        topup_trigger_micro_usdc=micro_usdc(settings.get("antseed.topup_trigger_usdc")),
+        topup_amount_micro_usdc=micro_usdc(settings.get("antseed.topup_amount_usdc")),
+        topup_wallet_floor_micro_usdc=micro_usdc(settings.get("antseed.topup_wallet_floor_usdc")),
+        topup_daily_cap_micro_usdc=micro_usdc(settings.get("antseed.topup_daily_cap_usdc")),
         topup_cooldown_s=int(settings.get("antseed.topup_cooldown_s")),
-        reclaim_min_usdc=float(settings.get("antseed.reclaim_min_usdc")),
+        reclaim_min_usdc=usdc(micro_usdc(settings.get("antseed.reclaim_min_usdc"))),
     )
-    if k.topup_trigger_usdc <= k.min_available_usdc:
+    if k.topup_trigger_micro_usdc <= micro_usdc(k.min_available_usdc):
         raise KnobError(
-            f"antseed.topup_trigger_usdc ({k.topup_trigger_usdc}) must be ABOVE "
+            f"antseed.topup_trigger_usdc ({usdc(k.topup_trigger_micro_usdc)}) must be ABOVE "
             f"antseed.min_available_usdc ({k.min_available_usdc}): funding has to "
             "react before the offer tourniquet suppresses the provider")
-    if k.topup_amount_usdc > k.topup_daily_cap_usdc:
+    if k.topup_amount_micro_usdc > k.topup_daily_cap_micro_usdc:
         raise KnobError(
-            f"antseed.topup_amount_usdc ({k.topup_amount_usdc}) exceeds "
-            f"antseed.topup_daily_cap_usdc ({k.topup_daily_cap_usdc}): every "
+            f"antseed.topup_amount_usdc ({usdc(k.topup_amount_micro_usdc)}) exceeds "
+            f"antseed.topup_daily_cap_usdc ({usdc(k.topup_daily_cap_micro_usdc)}): every "
             "top-up would be rejected by its own cap")
-    if k.topup_amount_usdc > MAX_TOPUP_USDC:
+    if k.topup_amount_micro_usdc > micro_usdc(MAX_TOPUP_USDC):
         raise KnobError(
-            f"antseed.topup_amount_usdc ({k.topup_amount_usdc}) exceeds the hard "
+            f"antseed.topup_amount_usdc ({usdc(k.topup_amount_micro_usdc)}) exceeds the hard "
             f"per-deposit limit ({MAX_TOPUP_USDC} USDC)")
     return k
 
@@ -474,8 +482,8 @@ class WalletKeeper:
             _log.warning("wallet keeper: reconciled orphaned %s intent %s for %s "
                          "as UNKNOWN", row["op"], row["id"], pid)
 
-    def _settle_topups(self, pid: str, available: float,
-                       reserved: "float | None") -> "str | None":
+    def _settle_topups(self, pid: str, available: Decimal,
+                       reserved: "Decimal | None") -> "str | None":
         """Close out previously fired deposits and trip either breaker if deposits
         stop working.
 
@@ -522,8 +530,9 @@ class WalletKeeper:
                 continue
             if now - int(row["updated_at"] or row["ts"]) < SETTLE_AFTER_S:
                 continue                                  # no fresh reading yet
-            pre, amount = row["pre_available"], row["amount_usdc"]
-            pre_reserved = row["pre_reserved"]
+            pre = _wallet_value(row, "pre_available")
+            amount = _wallet_value(row, "amount_usdc")
+            pre_reserved = _wallet_value(row, "pre_reserved")
             if pre is None or not amount:
                 host_store.wallet_op_finish(row["id"], "unknown",
                                             post_available=available,
@@ -533,14 +542,16 @@ class WalletKeeper:
             # Fall back to the spendable half only when a reserved reading is
             # missing on either end (a row written before the columns existed, or
             # a status the buyer reported without them).
+            available = Decimal(str(available))
             if pre_reserved is not None and reserved is not None:
-                gained = (available + reserved) - (float(pre) + float(pre_reserved))
-                basis = (f"escrow {float(pre) + float(pre_reserved):.6f} -> "
+                reserved = Decimal(str(reserved))
+                gained = (available + reserved) - (pre + pre_reserved)
+                basis = (f"escrow {pre + pre_reserved:.6f} -> "
                          f"{available + reserved:.6f}")
             else:
-                gained = available - float(pre)
+                gained = available - pre
                 basis = f"available {pre} -> {available} (no reserved reading)"
-            effective = gained >= PUMP_EFFECTIVE_FRACTION * float(amount)
+            effective = gained >= PUMP_EFFECTIVE_FRACTION * amount
             host_store.wallet_op_finish(
                 row["id"], "effective" if effective else "ineffective",
                 post_available=available, post_reserved=reserved,
@@ -595,7 +606,7 @@ class WalletKeeper:
 
     # ---- reclaim (always before top-up) ----------------------------------
 
-    def _wedged(self, pid: str, knobs: Knobs, available: float) -> bool:
+    def _wedged(self, pid: str, knobs: Knobs, available: Decimal) -> bool:
         """Is this provider provably not using its payment channels?
 
         Two independent proofs, either of which is enough:
@@ -625,8 +636,8 @@ class WalletKeeper:
             pid, window_ms=NO_SUCCESS_WINDOW_S * 1000)
         return counts["total"] >= WEDGE_MIN_ATTEMPTS and counts["ok"] == 0
 
-    async def _maybe_reclaim(self, pid: str, knobs: Knobs, available: float,
-                             reserved: "float | None") -> str:
+    async def _maybe_reclaim(self, pid: str, knobs: Knobs, available: Decimal,
+                             reserved: "Decimal | None") -> str:
         """Unwind the escrow ratchet — recover USDC stuck in idle payment
         channels — but only when the provider is provably not using them."""
         if host_store.wallet_halted(pid, "reclaim"):
@@ -641,9 +652,9 @@ class WalletKeeper:
         # only comes back down by spending — so the keeper would pump money in
         # and never pull any back. A reserve that dwarfs the spendable escrow is
         # worth unwinding whatever the balance says.
-        short = available < knobs.topup_trigger_usdc
+        short = micro_usdc(available) < knobs.topup_trigger_micro_usdc
         ratcheted = (reserved is not None and reserved >= RATCHET_RESERVED_RATIO
-                     * max(available, knobs.topup_trigger_usdc))
+                     * max(available, usdc(knobs.topup_trigger_micro_usdc)))
         if not short and not ratcheted:
             return "not_short"
         if reserved is None or reserved <= knobs.reclaim_min_usdc:
@@ -761,8 +772,8 @@ class WalletKeeper:
         return host_store.wallet_ops_last_ts(pid, cls.RECLAIM_OPS)
 
     async def _fire_reclaim_phase(self, pid: str, phase: str, op: str,
-                                  reason: str, pre_available: float,
-                                  pre_reserved: "float | None" = None,
+                                  reason: str, pre_available: Decimal,
+                                  pre_reserved: "Decimal | None" = None,
                                   ids: "list[str] | None" = None) -> str:
         """Write the intent, then fire one on-chain reclaim phase on the NAMED
         channels. The intent row comes FIRST and a failure to persist it aborts
@@ -881,11 +892,11 @@ class WalletKeeper:
         last_error = int(rows[0]["updated_at"] or rows[0]["ts"])
         return "backoff" if now - last_error < backoff else None
 
-    async def _maybe_topup(self, pid: str, knobs: Knobs, available: float,
-                           reserved: "float | None" = None) -> str:
+    async def _maybe_topup(self, pid: str, knobs: Knobs, available: Decimal,
+                           reserved: "Decimal | None" = None) -> str:
         """Deposit wallet -> escrow, subject to every guardrail. Ordered cheapest
         check first; every one of them is a REFUSAL to spend, never a licence."""
-        if available >= knobs.topup_trigger_usdc:
+        if micro_usdc(available) >= knobs.topup_trigger_micro_usdc:
             return "funded"
         if host_store.wallet_halted(pid, "topup"):
             # Sticky, persisted, and NOT self-clearing — a breaker that re-arms
@@ -901,7 +912,8 @@ class WalletKeeper:
         # Full-amount-or-nothing: a partial deposit that squeezes under the
         # remaining cap is usually below one channel reserve, i.e. dust that only
         # burns gas. Wait for the 24h window to roll instead.
-        if spend["spent_usdc"] + knobs.topup_amount_usdc > knobs.topup_daily_cap_usdc:
+        if (spend["spent_micro_usdc"] is None or
+                spend["spent_micro_usdc"] + knobs.topup_amount_micro_usdc > knobs.topup_daily_cap_micro_usdc):
             # A cap reached by deposits that DEMONSTRABLY worked is the cap doing
             # its job. A cap reached by deposits nobody could measure is a wedged
             # keeper about to go quiet for 24h — and, because no further row can
@@ -912,21 +924,22 @@ class WalletKeeper:
             strikes = self._error_strikes(pid, "topup",
                                           TOPUP_ERROR_STRIKES_TO_HALT)
             attempts_per_cap = max(
-                1, int(knobs.topup_daily_cap_usdc / knobs.topup_amount_usdc))
+                1, knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc)
             capped_strikes_to_halt = min(
                 TOPUP_ERROR_STRIKES_TO_HALT, attempts_per_cap)
             if strikes >= capped_strikes_to_halt:
                 return self._halt_topups(pid, "error_halt",
                     f"{strikes} consecutive deposits could not be completed and "
-                    f"the {knobs.topup_daily_cap_usdc} USDC daily cap can no "
+                    f"the {usdc(knobs.topup_daily_cap_micro_usdc)} USDC daily cap can no "
                     f"longer admit another attempt ({spend['spent_usdc']:.4f} "
                     "already consumed by deposits whose effect was never measured)")
             _log.warning("wallet keeper: %s daily cap reached (%.4f of %.4f USDC "
                          "in 24h) — no top-up", pid, spend["spent_usdc"],
-                         knobs.topup_daily_cap_usdc)
+                         usdc(knobs.topup_daily_cap_micro_usdc))
             return "daily_cap"
 
-        amount = min(knobs.topup_amount_usdc, MAX_TOPUP_USDC)
+        amount_micro = min(knobs.topup_amount_micro_usdc, micro_usdc(MAX_TOPUP_USDC))
+        amount = usdc(amount_micro)
         if amount < MIN_TOPUP_USDC:
             return "amount_too_small"
 
@@ -938,23 +951,23 @@ class WalletKeeper:
         # endpoint) removed the guardrail by simply not answering. Failing closed
         # here is cheap: the reading refreshes every poll tick, and the cost of
         # waiting for one is a delayed deposit, not a lost one.
-        wallet_usdc = as_float(self._chain_view(pid).get("wallet_usdc"))
+        wallet_usdc = decimal_amount(self._chain_view(pid).get("wallet_usdc"))
         if wallet_usdc is None:
             _log.warning("wallet keeper: %s top-up skipped — no usable hot-wallet "
                          "reading (absent, stale, or the RPC is down), so the "
                          "%.4f USDC floor cannot be checked",
-                         pid, knobs.topup_wallet_floor_usdc)
+                         pid, usdc(knobs.topup_wallet_floor_micro_usdc))
             return "wallet_unreadable"
-        if wallet_usdc - amount < knobs.topup_wallet_floor_usdc:
+        if micro_usdc(wallet_usdc) - amount_micro < knobs.topup_wallet_floor_micro_usdc:
             _log.warning("wallet keeper: %s top-up skipped — hot wallet %.6f USDC "
                          "would fall below the %.4f floor after a %.4f deposit",
-                         pid, wallet_usdc, knobs.topup_wallet_floor_usdc, amount)
+                         pid, wallet_usdc, usdc(knobs.topup_wallet_floor_micro_usdc), amount)
             return "wallet_floor"
 
         op_id = host_store.wallet_op_begin(
             pid, "topup", amount_usdc=amount,
             reason=f"deposits_available {available} < trigger "
-                   f"{knobs.topup_trigger_usdc}",
+                   f"{usdc(knobs.topup_trigger_micro_usdc)}",
             pre_available=available, pre_reserved=reserved)
         if op_id is None:
             _log.error("wallet keeper: cannot persist the topup intent for %s — "
@@ -1008,8 +1021,8 @@ class WalletKeeper:
 
     async def cycle_provider(self, pid: str, knobs: Knobs) -> dict:
         status = host_store.buyer_status(pid)
-        available = as_float((status or {}).get("deposits_available"))
-        reserved = as_float((status or {}).get("deposits_reserved"))
+        available = decimal_amount((status or {}).get("deposits_available"))
+        reserved = decimal_amount((status or {}).get("deposits_reserved"))
         if available is None:
             # FAIL CLOSED. Unlike the offer tourniquet — which fails OPEN so a
             # transient read error cannot black out routing — every action here
@@ -1028,7 +1041,7 @@ class WalletKeeper:
                          "undated" if age_s is None else f"{age_s:.0f}s old",
                          STATUS_MAX_AGE_S)
             return {"decision": "status_stale", "age_s": age_s}
-        out: dict[str, Any] = {"available": available, "reserved": reserved}
+        out: dict[str, Any] = {"available": str(available), "reserved": str(reserved) if reserved is not None else None}
         self._reconcile_orphans(pid)
         halted = self._settle_topups(pid, available, reserved)
         out["reclaim"] = await self._maybe_reclaim(pid, knobs, available, reserved)

@@ -31,7 +31,13 @@ import functools
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from amounts import decimal_amount
 from env_coerce import env_float, env_int
+
+
+def _usdc_default(name, default):
+    amount = decimal_amount(os.getenv(name))
+    return str(amount) if amount is not None else str(default)
 
 
 def _has(catalog: dict, pred: Callable[[str, dict], bool]) -> bool:
@@ -226,18 +232,18 @@ PROVIDERS: "list[Provider]" = [
                         "so a lower value here would suppress nothing and "
                         "explain nothing."},
             "topup_trigger_usdc": {
-                "type": "float", "default": env_float("ANTSEED_TOPUP_TRIGGER_USDC", 2.0),
+                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_TRIGGER_USDC", 2.0),
                 "min": 0, "max": 100000, "label": "Top-up trigger (USDC)",
                 "help": "Deposit when escrow deposits_available falls below "
                         "this. Must be ABOVE the offer tourniquet so funding "
                         "reacts before routing is suppressed."},
             "topup_amount_usdc": {
-                "type": "float", "default": env_float("ANTSEED_TOPUP_AMOUNT_USDC", 5),
+                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_AMOUNT_USDC", 5),
                 "min": 0.01, "max": 50, "label": "Top-up amount (USDC)",
                 "help": "USDC moved wallet->escrow per top-up. Hard-capped at 50 "
                         "here AND server-side in antseed/control.js."},
             "topup_wallet_floor_usdc": {
-                "type": "float", "default": env_float("ANTSEED_TOPUP_WALLET_FLOOR_USDC", 1),
+                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_WALLET_FLOOR_USDC", 1),
                 "min": 0, "max": 100000, "label": "Top-up: hot-wallet floor (USDC)",
                 "help": "Never deposit if it would leave the hot wallet below "
                         "this. VETO-ONLY: the wallet balance comes from an "
@@ -251,7 +257,7 @@ PROVIDERS: "list[Provider]" = [
                         "the one action that recovers money would let an RPC "
                         "outage strand the escrow."},
             "topup_daily_cap_usdc": {
-                "type": "float", "default": env_float("ANTSEED_TOPUP_DAILY_CAP_USDC", 10),
+                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_DAILY_CAP_USDC", 10),
                 "min": 0, "max": 100000, "label": "Top-up: daily cap (USDC)",
                 "help": "Maximum USDC the keeper may deposit in any rolling 24h, "
                         "derived from the durable wallet_ops ledger (a pod "

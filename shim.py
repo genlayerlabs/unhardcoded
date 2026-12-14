@@ -31,6 +31,7 @@ import asyncio
 import hmac
 import logging
 import math
+from decimal import Decimal, localcontext
 import os
 import re
 import time
@@ -48,6 +49,7 @@ from env_coerce import env_int
 import host_store
 import provider_spend
 import shared_cost
+from amounts import decimal_amount, token_cost, token_rates, usd_text
 from policy_templates import (
     PolicyTemplateError,
     build_policy_template,
@@ -533,14 +535,14 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 "message": "antseed wallet control not configured",
                 "type": "wallet_error", "code": "wallet_control_unavailable"}})
         amount = str((body or {}).get("amount", "")).strip()
-        if not _AMOUNT_RE.match(amount) or float(amount) <= 0:
+        if not _AMOUNT_RE.match(amount) or Decimal(amount) <= 0:
             return JSONResponse(status_code=400, content={"error": {
                 "message": "amount must be a positive USDC value (<=6 decimals)",
                 "type": "invalid_request", "code": "wallet_amount"}})
         import wallet_keeper as _wk
         pid = _antseed_pid()
         op_id = host_store.wallet_op_begin(
-            pid, f"{op}_manual", amount_usdc=float(amount),
+            pid, f"{op}_manual", amount_usdc=Decimal(amount),
             reason=f"dashboard-initiated {op}")
         import httpx
         try:
@@ -2067,12 +2069,6 @@ def _trim_trace(trace):
     return out
 
 
-# Fraction of the input price billed for prompt-cache-READ tokens, used ONLY in
-# the computed fallback (providers that report no cost). Most caching providers
-# discount cache reads ~10x; this is the conservative typical factor.
-_CACHE_READ_FACTOR = 0.1
-
-
 def _cost_basis(result: dict, subscription_providers=frozenset()) -> "str | None":
     """How cost_usd was determined for THIS call — a raw fact for cost analysis:
     'subscription' (codex, $0), 'reported' (the provider's OWN usage.cost,
@@ -2084,34 +2080,24 @@ def _cost_basis(result: dict, subscription_providers=frozenset()) -> "str | None
     if chosen.get("provider_id") in subscription_providers:
         return "subscription"
     reported = resp.get("cost_reported")
-    if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported >= 0:
+    if type(reported) in (int, float, Decimal) and math.isfinite(reported) and reported >= 0:
         return "reported"
     if chosen.get("price_in") is not None or chosen.get("price_out") is not None:
         return "computed"
     return None
 
 
-def _computed_token_rates(chosen: dict) -> tuple[float | None, float | None]:
-    """Base USD per million tokens used by the computed cost fallback."""
-    pin = chosen.get("raw_price_in", chosen.get("price_in"))
-    pout = chosen.get("raw_price_out", chosen.get("price_out"))
-    # Back-compat with engine versions that only returned the ranking price:
-    # divide out the fictitious ranking multiplier so billing stays on raw
-    # list/quote price.
-    if chosen.get("raw_price_in") is None and chosen.get("raw_price_out") is None:
+def _computed_token_rates(chosen: dict):
+    mult = chosen.get("price_multiplier")
+    if type(mult) not in (int, float) and chosen.get("raw_price_in") is None and chosen.get("raw_price_out") is None:
         import settings
-        mult = chosen.get("price_multiplier")
-        if not isinstance(mult, (int, float)) or isinstance(mult, bool):
-            mkey = f"{chosen.get('provider_id')}.price_multiplier"
-            mult = settings.get(mkey) if mkey in settings.SCHEMA else 1.0
-        if mult and mult > 0:
-            pin = pin / mult if pin is not None else pin
-            pout = pout / mult if pout is not None else pout
-    return pin, pout
+        key = f"{chosen.get('provider_id')}.price_multiplier"
+        mult = settings.get(key) if key in settings.SCHEMA else 1
+    return token_rates(chosen, mult)
 
 
 def _executed_cost_usd(result: dict, subscription_providers=frozenset(), *,
-                       computed_rates: tuple[float | None, float | None] | None = None) -> float | None:
+                       computed_rates=None) -> Decimal | None:
     """Dollars actually spent on THIS request, accurate across providers, tiered by
     _cost_basis: (1) subscription backends (codex) cost $0; (2) the provider's OWN
     reported cost (e.g. OpenRouter `usage.cost`) — authoritative, net of prompt-cache
@@ -2119,24 +2105,18 @@ def _executed_cost_usd(result: dict, subscription_providers=frozenset(), *,
     fraction. None when uncomputable (read-time estimator is the fallback)."""
     basis = _cost_basis(result, subscription_providers)
     resp = result.get("response") or {}
-    precision = 12 if resp.get('decision') is not None else 6
     if basis == "subscription":
-        return 0.0
+        return Decimal(0)
     if basis == "reported":
-        return round(float(resp["cost_reported"]), precision)
+        return decimal_amount(resp["cost_reported"])
     if basis != "computed":
         return None
-    pin, pout = computed_rates if computed_rates is not None else _computed_token_rates(result.get("chosen") or {})
-    tin = resp.get("tokens_in") or 0
-    cached = resp.get("tokens_cached") or 0
-    uncached = max(0, tin - cached)
-    cost = (uncached / 1e6 * (pin or 0)
-            + cached / 1e6 * (pin or 0) * _CACHE_READ_FACTOR
-            + (resp.get("tokens_out") or 0) / 1e6 * (pout or 0))
-    # A negative price (unpriced sentinel / shadow scarcity price) must never bill
-    # negative — clamp at the source (we once saw a large negative-spend row that
-    # was exactly tokens × a negative chosen price).
-    return max(0.0, round(cost, precision))
+    return token_cost(resp, computed_rates or _computed_token_rates(result.get("chosen") or {}))
+
+
+def _cost_fields(name, value):
+    exact = usd_text(value)
+    return {name + "_exact": exact, name: float(exact) if exact is not None else None}
 
 
 def _openai_usage(response: dict) -> dict:
@@ -2165,7 +2145,7 @@ def _decision_cost_fields(automatic):
     if not isinstance(automatic, dict):
         return {}
     return {
-        "decision_cost_usd": automatic.get("cost_usd"),
+        **_cost_fields("decision_cost_usd", decimal_amount(automatic.get("cost_usd"))),
         "decision_provider": automatic.get("provider"),
         "decision_cost_basis": automatic.get("cost_basis"),
         "decision_credential_origin": automatic.get("credential_origin"),
@@ -2191,6 +2171,7 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     chosen = result.get("chosen") or {}
     basis = _cost_basis(result, subscription_providers)
     computed_rates = _computed_token_rates(chosen) if basis == "computed" else None
+    inference_cost = _executed_cost_usd(result, subscription_providers, computed_rates=computed_rates)
     x_router = {
         "provider": chosen.get("provider_id"),
         "model_family": chosen.get("model_family"),
@@ -2200,7 +2181,7 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         "served_by": chosen.get("served_by"),
         "price_in": chosen.get("price_in"),
         "price_out": chosen.get("price_out"),
-        "cost_usd": _executed_cost_usd(result, subscription_providers, computed_rates=computed_rates),
+        **_cost_fields("cost_usd", inference_cost),
         "cost_basis": basis,
         "tokens_cached": resp.get("tokens_cached"),
         "policy_fingerprint": (result.get("trace") or {}).get("policy_fingerprint"),
@@ -2210,26 +2191,29 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     if x_router["provider"] != "flow":
         x_router.update(
             winning_inference_cost_usd=x_router["cost_usd"],
+            winning_inference_cost_usd_exact=x_router["cost_usd_exact"],
             winning_inference_cost_basis=basis if x_router["cost_usd"] is not None else None,
             credential_origin=result.get("credential_origin"),
         )
     if computed_rates is not None:
         for field, rate in zip(("input_usd_per_million", "output_usd_per_million"), computed_rates):
             if rate is not None and rate >= 0 and math.isfinite(rate):
-                x_router[field] = rate
+                x_router[field] = float(rate)
     automatic = (result.get("trace") or {}).get("automatic")
     if isinstance(automatic, dict):
-        inference_cost = x_router["cost_usd"]
         x_router.update(_decision_cost_fields(automatic))
-        decision_cost = x_router["decision_cost_usd"]
+        decision_cost = decimal_amount(automatic.get("cost_usd"))
         # Failed attempts may still be charged; their usage is not reported by
         # the engine. Do not present only the winning attempt as a full total.
         if any(step.get("event") == "attempted" and step.get("error_kind")
                for step in (result.get("trace") or {}).get("decision_path", []) if isinstance(step, dict)):
             inference_cost = None
-        x_router.update(inference_cost_usd=inference_cost,
-                        cost_usd=(inference_cost + decision_cost
-                                  if inference_cost is not None and decision_cost is not None else None))
+        x_router["inference_cost_usd"] = x_router["cost_usd"] if inference_cost is not None else None
+        with localcontext() as ctx:
+            ctx.prec = 40
+            total = (inference_cost + decision_cost
+                     if inference_cost is not None and decision_cost is not None else None)
+        x_router.update(_cost_fields("cost_usd", total))
         if x_router["cost_usd"] is None:
             x_router["cost_basis"] = "unknown_total"
     if session:

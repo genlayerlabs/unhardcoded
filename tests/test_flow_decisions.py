@@ -91,6 +91,7 @@ def test_only_selected_generation_runs_with_history_and_total_cost(routing, choi
     assert node['routing']['cost_usd'] == .0000042
     assert data['usage']['prompt_tokens'] == 120
     assert data['x_router']['cost_usd'] == pytest.approx(.0010042, abs=.0000005)
+    assert data['x_router']['cost_usd_exact'] == '0.001004200000'
 
 
 @pytest.mark.parametrize('override,reason', [

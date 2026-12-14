@@ -7,6 +7,8 @@ first refresh). See docs/superpowers/specs/2026-06-10-provider-sources-design.md
 """
 from __future__ import annotations
 
+from decimal import Decimal
+
 import asyncio
 import logging
 import random
@@ -26,7 +28,7 @@ class Price(TypedDict):
 
 class Balance(TypedDict):
     kind: Literal["credits_usd", "deposits_usdc", "quota_window"]
-    value: float | None
+    value: Decimal | None
     detail: dict
     fetched_at: int
 
@@ -106,7 +108,7 @@ def push_credits(host: Any, balances: "dict[str, Balance]") -> int:
         if bal.get("kind") not in _CREDIT_BALANCE_KINDS:
             continue
         value = bal.get("value")
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
             continue
         host.update_metrics("__credits", pid,
                             {"free_credits_remaining_usd": float(value)})
@@ -147,10 +149,17 @@ async def refresh_once(host: Any, catalog: dict, source: ProviderSource) -> None
     try:
         prices = await source.pricing()
         state["prices_pushed"] = push_prices(host, catalog, prices)
-        state["balances"] = await source.balances()
+        balances = await source.balances()
+        # SOURCE_STATE is served directly as JSON. FastAPI's default Decimal
+        # encoder would silently turn fractional amounts back into floats.
+        state["balances"] = {
+            pid: {**bal, "value": format(bal["value"], "f")}
+            if isinstance(bal.get("value"), Decimal) and bal["kind"] in _CREDIT_BALANCE_KINDS
+            else bal for pid, bal in balances.items()
+        }
         # Balances are also the credit signal the algebra gates on — push them
         # every tick, not just into the dashboard view.
-        state["credits_pushed"] = push_credits(host, state["balances"])
+        state["credits_pushed"] = push_credits(host, balances)
         if hasattr(source, "market_book"):
             state["book"] = source.market_book()
         # Per-source counters (offers kept/dropped/suppressed, wallet health).

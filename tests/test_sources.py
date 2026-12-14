@@ -167,7 +167,7 @@ class FakeResponse:
     def __init__(self, status_code, body):
         self.status_code, self._body = status_code, body
 
-    def json(self):
+    def json(self, **kwargs):
         return self._body
 
 
@@ -210,7 +210,8 @@ def test_openrouter_balances_from_credits():
     balances = asyncio.run(s.balances())
     b = balances["openrouter"]
     assert b["kind"] == "credits_usd"
-    assert round(b["value"], 1) == 276.6
+    from decimal import Decimal
+    assert b["value"] == Decimal("276.6")
     assert isinstance(b["fetched_at"], int)
 
 
@@ -1807,7 +1808,7 @@ def test_fetch_chain_balances_parses_eth_and_usdc(monkeypatch):
     import httpx as _httpx  # the helper does its own `import httpx`; patch the module
     monkeypatch.setattr(_httpx, "AsyncClient", _Client)
     out = asyncio.run(a._fetch_chain_balances("https://rpc", addr))
-    assert out == {"wallet_eth": 1.0, "wallet_usdc": 12.5}
+    assert out == {"wallet_eth": 1.0, "wallet_usdc": "12.500000"}
 
 
 def test_balances_enriched_with_wallet_chain(tmp_path, monkeypatch):
@@ -2037,4 +2038,18 @@ def test_refresh_once_stores_market_book(tmp_path):
     asyncio.run(src.refresh_once(host, ANTSEED_CATALOG, s))
     book = src.SOURCE_STATE["antseed"]["book"]
     assert book["rows"] and isinstance(book["fetched_at"], int)
+    src.SOURCE_STATE.clear()
+
+
+def test_openrouter_balance_preserves_small_remainder_on_wire():
+    from decimal import Decimal
+    import httpx
+
+    response = httpx.Response(200, content=b'{"data":{"total_credits":100000.000000000001,"total_usage":100000}}')
+    balances = asyncio.run(_or_source({"/credits": response}).balances())
+    assert balances["openrouter"]["value"] == Decimal("1e-12")
+    host = FakeHost()
+    asyncio.run(src.refresh_once(host, CATALOG, FakeSource(balances=balances)))
+    assert src.SOURCE_STATE["fake"]["balances"]["openrouter"]["value"] == "0.000000000001"
+    assert host.pushed[-1][-1]["free_credits_remaining_usd"] == 1e-12
     src.SOURCE_STATE.clear()

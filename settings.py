@@ -10,6 +10,7 @@ always wins, so a bad override can never break ranking.
 from __future__ import annotations
 
 import os
+from amounts import decimal_amount, micro_usdc, usdc
 import threading
 from typing import Any
 
@@ -66,6 +67,11 @@ def _coerce_list(value: Any, d: dict[str, Any]) -> list[str] | None:
 
 def _coerce(key: str, value: Any) -> Any:
     d = SCHEMA[key]
+    if d["type"] == "usdc":
+        amount = decimal_amount(value)
+        if amount is None or not decimal_amount(d["min"]) <= amount <= d["max"]:
+            return None
+        return format(usdc(micro_usdc(amount)), "f")
     if d["type"] == "list":
         return _coerce_list(value, d)
     try:

@@ -11,6 +11,9 @@ antseed containers (only the proxy ports are shared with the router's netns).
 """
 from __future__ import annotations
 
+from decimal import Decimal
+from amounts import decimal_amount, usdc
+
 import logging
 import os
 import re
@@ -220,7 +223,6 @@ def _split_variant(name: str) -> tuple[str, str | None]:
 # all. The buyer CLI/status file expose neither, so we read them straight from
 # Base. Native (Circle) USDC on Base mainnet, 6 decimals.
 _BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-_USDC_DECIMALS = 6
 _DEFAULT_BASE_RPC = "https://mainnet.base.org"
 
 
@@ -277,7 +279,7 @@ async def _fetch_chain_balances(rpc_url: str, address: str) -> dict:
         if isinstance(eth_hex, str) and eth_hex.startswith("0x"):
             out["wallet_eth"] = int(eth_hex, 16) / 1e18
         if isinstance(usdc_hex, str) and usdc_hex.startswith("0x") and usdc_hex != "0x":
-            out["wallet_usdc"] = int(usdc_hex, 16) / (10 ** _USDC_DECIMALS)
+            out["wallet_usdc"] = format(usdc(int(usdc_hex, 16)), "f")
     except Exception:  # noqa: BLE001 — on-chain read is best-effort
         return out
     return out
@@ -1192,9 +1194,9 @@ class AntSeedSource:
         for pid in self.provider_ids:
             data = self._store.buyer_status(pid)
             fresh = self._status_is_fresh(data)
-            available: "float | None" = None
+            available = None
             if fresh:
-                available = as_float((data or {}).get("deposits_available"))
+                available = decimal_amount((data or {}).get("deposits_available"))
             if available is None:
                 if data and not fresh:
                     _log.warning("antseed: %s buyer_status is stale (>%ds) — "
@@ -1202,7 +1204,7 @@ class AntSeedSource:
                                  "is the sidecar alive?", pid, STALE_AFTER_S)
                 out[pid] = {
                     "kind": "deposits_usdc",
-                    "value": 0.0,
+                    "value": Decimal(0),
                     # `unproven` distinguishes this from a genuinely empty escrow
                     # for anything reading the detail (the dashboard, /x/market).
                     "detail": {"unproven": True,
