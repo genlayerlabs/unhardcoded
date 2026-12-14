@@ -38,6 +38,7 @@ from provider_adapters.common import (
     CallProviderHook,
     TokenProvider,
     _cached_tokens,
+    _classify_from_map,
     _classify_status,
     _elapsed_ms,
     _err,
@@ -48,7 +49,6 @@ from provider_adapters.diagnostics import bounded_diagnostics
 from provider_adapters.google import make_google_async_call_provider
 from provider_adapters.openai_compatible import (
     _PEER_GATES,
-    _classify_from_map,
     _parse_openai_response,
     _prepare_openai_call,
     _resolve_auth_headers,
@@ -841,11 +841,25 @@ end
     def provider_spend_limit(self, identity):
         return self._provider_spend_limits.get(identity)
 
+    def _uses_managed_credentials(self, request):
+        return self._tenant_id is None or (
+            request.get("provider_id") in (self._tenant_managed or ())
+            and not is_byo_buyer(request, self._env.get))
+
+    def _observe_provider_outcome(self, request, result):
+        pid = request.get("provider_id")
+        if not pid or self.config.providers[pid] is None:
+            return  # exclude arbitrary per-call candidates from durable labels
+        if not result.get("ok") and result.get("error_kind") != "payment_required":
+            return
+        managed = self._uses_managed_credentials(request)
+        host_store.observe_provider_outcome_async(
+            pid, "managed" if managed else "tenant", not result.get("ok"))
+
     def _provider_spend_identity(self, request):
         provider_id = request.get("provider_id")
         identity = self._provider_spend_ids.get(provider_id)
-        if identity is not None and (self._tenant_id is None or (
-                provider_id in self._tenant_managed and not is_byo_buyer(request, self._env.get))):
+        if identity is not None and self._uses_managed_credentials(request):
             return identity
         return None
 
@@ -870,7 +884,7 @@ end
         provider = self.config.providers[req["provider_id"]] if req.get("provider_id") else None
         if provider is None:
             return req  # per-call extra candidate: no catalog row to pin to
-        for key in ("auth_env", "auth", "api_kind", "aws_region"):
+        for key in ("auth_env", "auth", "api_kind", "aws_region", "error_map"):
             req[key] = _to_py(provider[key])
         offer = req.get("offer")
         req["base_url"] = ((offer.get("seller_endpoint") if isinstance(offer, dict) else None)
@@ -892,6 +906,7 @@ end
             result = await self._async_call_hook(request)
         else:
             result = self._call_hook(request)
+        self._observe_provider_outcome(request, result)
         # Record the outcome here (not in the hook) so the streaming/override path —
         # all of opencode's traffic, and every flow node — writes a route
         # observation too, the host-owned perf the algebra reads (derived) and the
@@ -902,8 +917,7 @@ end
         # BYO gateways/keys are tenant-controlled and could forge peer health,
         # cooldowns or tool capability for everyone.
         if self._tenant_id is None or (
-                request.get("provider_id") in (self._tenant_managed or ())
-                and not is_byo_buyer(request, self._env.get)
+                self._uses_managed_credentials(request)
                 and result.get("error_kind") not in {"auth_error", "rate_limit", "payment_required"}):
             _fold_route_outcome(request, result, session=session)
         return result
@@ -1087,6 +1101,7 @@ end
             resp = self._mock_responses[(provider, model)]
         else:
             resp = self._call_hook(py_req)
+        self._observe_provider_outcome(py_req, resp)
         return _to_lua(self.lua, resp)
 
     def _h_discover(self, discovery_id):

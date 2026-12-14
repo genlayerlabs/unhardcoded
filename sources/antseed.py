@@ -1225,6 +1225,6 @@ class AntSeedSource:
                 "kind": "deposits_usdc",
                 "value": available,
                 "detail": detail,
-                "fetched_at": int(time.time()),
+                "fetched_at": int(data["fetched_at"] / 1000),
             }
         return out

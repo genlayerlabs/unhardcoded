@@ -1070,3 +1070,117 @@ def test_exact_costs_survive_background_export_in_any_order(host_store_clean, mo
     costs = [Decimal(r["cost_usd_exact"]) for r in rows[:-1]]
     assert costs[0] == (Decimal("0.1") / 1_000_000).quantize(Decimal("1e-12"))
     assert sum(costs) == sum(reversed(costs)) == Decimal("100000000000.000000300000")
+
+
+@pytest.mark.asyncio
+async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, spend_host, monkeypatch):
+    from shim import create_app
+
+    store = host_store_clean
+    monkeypatch.setattr(store, "_SYNC_WRITES", False)
+    monkeypatch.setattr("llm_router_host._fold_route_outcome", lambda *args, **kwargs: None)
+    tenant = spend_host.for_tenant(1, {"CUSTOM_CLOUD_SECRET": "test"}, ["bedrock"])
+
+    async def outcome(pid, kind=None):
+        async def call(request):
+            return {"ok": not kind, "error_kind": kind}
+        await tenant._resolve_call_async({"provider_id": pid}, call)
+
+    await outcome("bedrock", "payment_required")
+    await outcome("bedrock", "rate_limit")
+    await outcome("custom_cloud", "payment_required")
+    store._provider_outcome_q.join()
+    runtime = TestClient(create_app(spend_host))
+    signals = runtime.get("/x/runtime").json()["payment_required_at"]
+    assert signals["bedrock"]["managed"] > 0
+    assert signals["custom_cloud"]["tenant"] > 0
+    metrics = TestClient(auth_proxy.app)
+    text = metrics.get("/metrics").text
+    gauge = 'llm_router_provider_payment_required_timestamp_seconds{provider="bedrock"}'
+    assert f'{gauge} {signals["bedrock"]["managed"]}' in text
+    assert "custom_cloud" not in text
+
+    await outcome("bedrock")
+    store._provider_outcome_q.join()
+    assert f"{gauge} 0" in metrics.get("/metrics").text
+    assert runtime.get("/x/runtime").json()["payment_required_at"] == {
+        "custom_cloud": signals["custom_cloud"]}
+
+
+@pytest.mark.asyncio
+async def test_balance_metrics_reject_stale_replica_and_synthetic_readings(host_store_clean, monkeypatch):
+    from decimal import Decimal
+    import sources
+    from sources.codex import CodexSource
+    from test_sources import FakeHost, FakeSource, CATALOG
+
+    monkeypatch.setattr(sources, "SOURCE_STATE", {})
+    for value, stamp, detail in [(Decimal("2.5000000000000001"), 200, {}),
+                                 (Decimal(5), 100, {}), (Decimal(0), 300, {"unproven": True})]:
+        source = FakeSource(balances={"openrouter": {
+            "kind": "credits_usd", "value": value, "fetched_at": stamp, "detail": detail}})
+        await sources.refresh_once(FakeHost(), CATALOG, source)
+    codex = CodexSource("openai_codex")
+    codex.ingest("openai_codex", {"ts": 123, "headers": {"used-percent": "50"}})
+    codex.ingest("openai_codex", {"ts": 456, "headers": {}})
+    await sources.refresh_once(FakeHost(), CATALOG, codex)
+    sources.SOURCE_STATE.clear()
+    text = TestClient(auth_proxy.app).get("/metrics").text
+    labels = '{provider="openrouter",kind="credits_usd"}'
+    assert f"llm_router_provider_balance{labels} 2.5000000000000001" in text
+    assert f"llm_router_provider_balance_fetched_timestamp_seconds{labels} 200" in text
+    assert 'balance_fetched_timestamp_seconds{provider="openai_codex",kind="quota_window"} 123' in text
+
+
+def test_delayed_outcome_cannot_restore_exhaustion(host_store_clean, monkeypatch):
+    batches = []
+    write = host_store_clean._write_provider_outcomes
+    monkeypatch.setattr(host_store_clean, "_write_provider_outcomes", batches.append)
+    host_store_clean.observe_provider_outcome_async("openai", "managed", True)
+    host_store_clean.observe_provider_outcome_async("openai", "managed", False)
+    host_store_clean.observe_provider_outcome_async("openai", "tenant", True)
+    assert len(batches) == 3
+    for batch in reversed(batches):
+        write(batch)
+    managed, tenant = host_store_clean.provider_funding()
+    assert managed["exhausted_at"] == 0 < tenant["exhausted_at"]
+
+
+def test_metrics_keep_capacity_on_provider_store_failure(monkeypatch):
+    def offline(**kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(host_store, "provider_funding", offline)
+    response = TestClient(auth_proxy.app).get("/metrics")
+    assert response.status_code == 200
+    assert "llm_router_capacity_requests " in response.text
+    assert "llm_router_provider_balance{" not in response.text
+
+
+def test_provider_success_burst_queues_one_isolated_flush(host_store_clean, monkeypatch):
+    store = host_store_clean
+    queued = []
+    monkeypatch.setattr(store, "_enqueue", lambda job, *, jobs: queued.append((job, jobs)))
+    monkeypatch.setattr(store, "_provider_outcomes", {})
+    for _ in range(10_000):
+        store.observe_provider_outcome_async("openai", "managed", False)
+    assert queued == [(store._flush_provider_outcomes, store._provider_outcome_q)]
+    assert store._provider_outcome_q is not store._write_q
+    store.observe_provider_outcome_async("openai", "managed", True)
+    store.observe_provider_outcome_async("openai", "tenant", True)
+    store.observe_provider_outcome_async("openai", "managed", False)
+    assert len(queued) == 1
+    queued[0][0]()
+    managed, tenant = store.provider_funding()
+    assert managed["exhausted_at"] == 0 < tenant["exhausted_at"]
+
+
+def test_provider_batch_cap_preserves_updates_to_existing_keys(monkeypatch):
+    monkeypatch.setattr(host_store, "_provider_outcomes", {})
+    monkeypatch.setattr(host_store, "_PROVIDER_OUTCOME_LIMIT", 1)
+    monkeypatch.setattr(host_store, "_enqueue", lambda *args, **kwargs: None)
+    host_store.observe_provider_outcome_async("openai", "managed", True)
+    host_store.observe_provider_outcome_async("other", "managed", True)
+    host_store.observe_provider_outcome_async("openai", "managed", False)
+    assert list(host_store._provider_outcomes) == [("openai", "managed")]
+    assert not host_store._provider_outcomes["openai", "managed"][1]

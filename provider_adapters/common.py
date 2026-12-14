@@ -130,6 +130,44 @@ def _openrouter_relayed_message(metadata: Any) -> "str | None":
     return None
 
 
+def _classify_from_map(err_msg: str, error_map: dict | None, status: int = 0,
+                       body: Any = None) -> str | None:
+    """Plain keys match substrings. STATUS.field.value keys constrain matches
+    to the outer provider error so a relayed message cannot trip our breaker."""
+    if not error_map:
+        return None
+    if body is None:
+        try:
+            body = json.loads(err_msg)
+        except (ValueError, RecursionError):
+            body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    metadata = error.get("metadata")
+    for needle, kind in error_map.items():
+        parts = needle.split(".", 2)
+        if len(parts) == 3 and parts[0].isdigit():
+            code, field, value = parts
+            if code != str(status):
+                continue
+            if field == "message":
+                if value.lower() in str(error.get(field) or err_msg).lower():
+                    return kind
+            elif field == "reason":
+                if isinstance(metadata, dict) and metadata.get("reason") == value:
+                    return kind
+            elif error.get(field) == value:
+                return kind
+        elif error.get("code") == needle or needle.lower() in err_msg.lower():
+            return kind
+    return None
+
+
+def classify_provider_error(status: int, message: str, error_map: dict | None,
+                            body: Any = None) -> str:
+    return _classify_from_map(message, error_map, status, body) or classify_status(status, message)
+
+
 def classify_status(status: int, err_msg: str) -> str:
     if status in (401, 403):
         return "auth_error"
@@ -265,9 +303,9 @@ async def drive_http_sse(
                 return None, first_token_timeout_err(timeout_s, acc.latency())
             acc.status = resp.status_code
             if not (200 <= resp.status_code < 300):
-                raw = (await resp.aread()).decode("utf-8", "replace")[:500]
-                return None, err(classify_status(resp.status_code, raw),
-                                 resp.status_code, acc.latency(), raw)
+                raw = (await resp.aread()).decode("utf-8", "replace")
+                kind = classify_provider_error(resp.status_code, raw, request.get("error_map"))
+                return None, err(kind, resp.status_code, acc.latency(), raw[:500])
 
             lines = resp.aiter_lines().__aiter__()
             while True:

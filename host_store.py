@@ -220,6 +220,16 @@ _SCHEMA_STATEMENTS = [
     """CREATE TABLE IF NOT EXISTS settings_overrides (
         key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at BIGINT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS provider_funding (
+        provider_id text NOT NULL,
+        origin text NOT NULL CHECK (origin IN ('managed', 'tenant')),
+        outcome_ns bigint NOT NULL DEFAULT 0,
+        exhausted boolean NOT NULL DEFAULT false,
+        balance_kind text,
+        balance numeric,
+        fetched_at bigint,
+        PRIMARY KEY (provider_id, origin)
+    )""",
     """CREATE TABLE IF NOT EXISTS provider_facts (
         name TEXT NOT NULL,
         provider_id TEXT NOT NULL,
@@ -747,6 +757,12 @@ _write_q: "queue.Queue" = queue.Queue(maxsize=_WRITE_QUEUE_MAX)
 # Isolate both rollup backlogs from each other and from ledger writes.
 _refusal_q: "queue.Queue" = queue.Queue(maxsize=1000)
 _route_outcome_q: "queue.Queue" = queue.Queue(maxsize=1000)
+# A single wakeup per batch. Only the empty -> nonempty transition enqueues.
+_provider_outcome_q: queue.Queue = queue.Queue(maxsize=1)
+_provider_outcome_lock = threading.Lock()
+_provider_outcomes: dict[tuple[str, str], tuple[int, bool]] = {}
+_PROVIDER_OUTCOME_LIMIT = 1024
+_PROVIDER_FLUSH_SECONDS = 1.0
 # Call timestamps of ledger rows queued OR being written by this process's
 # writer (ts -> count). The ledger is incomplete at the oldest of them, which
 # bounds ledger_watermark(); a job leaves only after its write returned.
@@ -784,6 +800,7 @@ def _writer_loop(jobs: queue.Queue) -> None:
 
 threading.Thread(target=_writer_loop, args=(_write_q,), name="host-store-writer", daemon=True).start()
 threading.Thread(target=_writer_loop, args=(_refusal_q,), name="host-store-refusals", daemon=True).start()
+threading.Thread(target=_writer_loop, args=(_provider_outcome_q,), name="host-store-provider-outcomes", daemon=True).start()
 threading.Thread(target=_writer_loop, args=(_route_outcome_q,), name="host-store-route-outcomes", daemon=True).start()
 
 
@@ -1041,6 +1058,83 @@ def set_provider_relay(provider_id: str, base_url: str | None) -> None:
                 " ON CONFLICT (provider_id) DO UPDATE SET base_url = EXCLUDED.base_url",
                 (provider_id, base_url),
             )
+
+
+# ---- provider telemetry -----------------------------------------------------
+
+def observe_provider_outcome_async(provider_id: str, origin: str, exhausted: bool) -> None:
+    # Keep the latest success even when this replica never saw a failure.
+    # It may clear a failure on a different replica after traffic goes idle.
+    key = (provider_id, origin)
+    observed = time.time_ns()
+    with _provider_outcome_lock:
+        first = not _provider_outcomes
+        previous = _provider_outcomes.get(key)
+        if previous is None and len(_provider_outcomes) >= _PROVIDER_OUTCOME_LIMIT:
+            return
+        if previous is None or observed > previous[0]:
+            _provider_outcomes[key] = (observed, exhausted)
+    if first:
+        _enqueue(_flush_provider_outcomes, jobs=_provider_outcome_q)
+
+
+def _flush_provider_outcomes() -> None:
+    global _provider_outcomes
+    if not _SYNC_WRITES:
+        time.sleep(_PROVIDER_FLUSH_SECONDS)
+    with _provider_outcome_lock:
+        batch, _provider_outcomes = _provider_outcomes, {}
+    _write_provider_outcomes(batch)
+
+
+def _write_provider_outcomes(batch) -> None:
+    # Take row locks in the same order on every replica. A delayed batch
+    # cannot resurrect an already cleared signal.
+    with _get_pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO provider_funding (provider_id, origin, outcome_ns, exhausted)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (provider_id, origin) DO UPDATE SET
+                       outcome_ns = EXCLUDED.outcome_ns, exhausted = EXCLUDED.exhausted
+                   WHERE provider_funding.outcome_ns < EXCLUDED.outcome_ns""",
+                [(*key, *batch[key]) for key in sorted(batch)])
+
+
+def observe_balance_async(provider_id: str, reading: dict) -> None:
+    # Only the operator source registry publishes here. Never persist detail
+    # (headers, wallet addresses) or refresh the age of a synthetic zero.
+    if reading.get("value") is None or (reading.get("detail") or {}).get("unproven"):
+        return
+    kind, fetched = reading["kind"], reading["fetched_at"]
+    value = Decimal(str(reading["value"]))
+    if not fetched or not value.is_finite():
+        return
+
+    def write():
+        with _get_pool().connection() as conn:
+            conn.execute(
+                """INSERT INTO provider_funding (provider_id, origin, balance_kind, balance, fetched_at)
+                   VALUES (%s, 'managed', %s, %s, %s)
+                   ON CONFLICT (provider_id, origin) DO UPDATE SET
+                       balance_kind = EXCLUDED.balance_kind, balance = EXCLUDED.balance,
+                       fetched_at = EXCLUDED.fetched_at
+                   WHERE provider_funding.fetched_at IS NULL
+                      OR provider_funding.fetched_at < EXCLUDED.fetched_at""",
+                (provider_id, kind, value, fetched))
+
+    _enqueue(write)
+
+
+def provider_funding(*, managed_only: bool = False) -> list[dict]:
+    with _get_pool().connection(timeout=0.5) as conn:
+        conn.execute("SET LOCAL statement_timeout = 500")
+        with conn.cursor(row_factory=dict_row) as cur:
+            return cur.execute(
+                """SELECT provider_id, origin, balance_kind, balance, fetched_at,
+                          CASE WHEN exhausted THEN outcome_ns / 1e9::float8 ELSE 0 END AS exhausted_at
+                   FROM provider_funding WHERE (%s OR origin = 'managed')
+                   ORDER BY provider_id, origin""", (not managed_only,)).fetchall()
 
 
 # ---- provider facts ----------------------------------------------------------
@@ -3485,6 +3579,7 @@ def reset() -> None:
     _write_q.join()
     _refusal_q.join()
     _route_outcome_q.join()
+    _provider_outcome_q.join()
     with _pool_lock:
         if _pool is not None:
             _pool.close()
@@ -3497,9 +3592,10 @@ def truncate_all_for_tests() -> None:
     """Test helper: wipe every table for isolation against a shared Postgres."""
     _refusal_q.join()
     _route_outcome_q.join()
+    _provider_outcome_q.join()
     with _get_pool().connection() as conn:
         conn.execute("TRUNCATE calls, ingress_refusals, route_outcome_hours, settings_overrides, provider_overlays,"
-                     " provider_facts, provider_relays,"
+                     " provider_facts, provider_funding, provider_relays,"
                      " consumer_keys, consumer_key_digests, consumer_rate_buckets, connection_check_limits,"
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"

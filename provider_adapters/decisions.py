@@ -8,13 +8,13 @@ import httpx
 
 from decision_protocol import MAX_RESPONSE_BYTES, validate_payload, validate_response
 from decision_providers.jev import _unique_object
-from provider_adapters.common import err, classify_status
+from provider_adapters.common import err, classify_provider_error
 
 
 async def call_decisions(request, *, env_get, client=None, timeout_s=30,
                          extra_headers=None, token_providers=None):
     from provider_adapters.openai_compatible import (
-        _prepare_openai_call, _acquire_peer_capacity, _peer_capacity_error)
+        _prepare_openai_call, _acquire_peer_capacity, _peer_capacity_error, _read_head)
     from byo_http import buyer_client, is_byo_buyer
 
     started = time.monotonic()
@@ -47,8 +47,9 @@ async def call_decisions(request, *, env_get, client=None, timeout_s=30,
         async with http.stream('POST', url, json=body, headers=headers,
                                timeout=timeout, follow_redirects=False) as response:
             if response.status_code != 200:
-                return err(classify_status(response.status_code, ''), response.status_code,
-                           latency(), 'Decision provider request failed')
+                raw = (await _read_head(response)).decode('utf-8', 'replace')
+                kind = classify_provider_error(response.status_code, raw, request.get('error_map'))
+                return err(kind, response.status_code, latency(), 'Decision provider request failed')
             raw = bytearray()
             async for chunk in response.aiter_bytes():
                 raw.extend(chunk)

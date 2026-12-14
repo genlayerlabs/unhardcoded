@@ -9,6 +9,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -225,18 +227,19 @@ def test_stream_codex_emits_output_text_deltas():
     assert signals and signals[0]["headers"].get("x-codex-primary-used-percent") == "12"
 
 
-def test_stream_codex_pre_delta_429_no_emit():
+@pytest.mark.parametrize("status,expected", [(429, "rate_limit"), (402, "payment_required")])
+def test_stream_codex_pre_delta_error_no_emit(status, expected):
     deltas = []
 
     async def emit(d):
         deltas.append(d)
 
-    client = FakeStreamClient(FakeStreamResponse(429))
+    client = FakeStreamClient(FakeStreamResponse(status))
     resp = _collect(streaming.stream_codex(
         {"served_model_id": "gpt-5.5", "messages": []},
         emit, auth=FakeCodexAuth(), client=client))
     assert deltas == []
-    assert resp["error_kind"] == "rate_limit"
+    assert resp["error_kind"] == expected
 
 
 def test_stream_codex_first_token_timeout_opening_stream():
