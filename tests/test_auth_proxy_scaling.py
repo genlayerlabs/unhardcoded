@@ -1184,3 +1184,85 @@ def test_provider_batch_cap_preserves_updates_to_existing_keys(monkeypatch):
     host_store.observe_provider_outcome_async("openai", "managed", False)
     assert list(host_store._provider_outcomes) == [("openai", "managed")]
     assert not host_store._provider_outcomes["openai", "managed"][1]
+
+
+def test_funding_runtime_groups_exact_managed_legs(host_store_clean, spend_host):
+    from shim import create_app
+
+    store = host_store_clean
+    now = int(time.time())
+    managed = {"credential_origin": "managed"}
+    for pid, origin, offset in [("bedrock", "managed", 0), ("custom_cloud", "managed", 0),
+                                ("bedrock", "tenant", 0), ("bedrock", "managed", -86400)]:
+        store.insert_call({"ts": now + offset, "provider": pid, "cost_usd_exact": "0.000000000001",
+                           "usage_cost_details": {"credential_origin": origin}})
+    store.insert_call({"ts": now, "provider": "bedrock", "cost_usd_exact": "10",
+                       "winning_inference_cost_usd_exact": "9", "decision_cost_usd_exact": "1",
+                       "usage_cost_details": {**managed, "decision_provider": "custom_cloud",
+                                              "decision_credential_origin": "tenant"}})
+    store.insert_call({"ts": now, "provider": "bedrock", "cost_usd_exact": "10",
+                       "winning_inference_cost_usd_exact": "9", "decision_cost_usd_exact": "1",
+                       "usage_cost_details": {"credential_origin": "tenant", "decision_provider": "bedrock",
+                                              "decision_credential_origin": "managed"}})
+    store.observe_provider_outcome_async("custom_cloud", "tenant", True)
+    client = TestClient(create_app(spend_host))
+    rows = client.get("/x/runtime").json()["funding_accounts"]
+    assert [r["account"] for r in rows] == ["antseed", "bedrock"]
+    assert rows[0]["alert_state"] == "stale"
+    assert rows[1] == {
+        "account": "bedrock", "providers": ["bedrock", "bedrock_market", "custom_cloud"],
+        "unit": "usd", "remaining": None, "spent_today_usd": "10.000000000002",
+        "exhausted_since": None, "basis": "ledger", "fetched_at": None,
+        "burn_per_day": None, "days_left": None, "alert_state": "ok"}
+    store.observe_provider_outcome_async("custom_cloud", "managed", True)
+    row = client.get("/x/runtime").json()["funding_accounts"][0]
+    assert row["account"] == "bedrock" and row["alert_state"] == "exhausted"
+    assert row["exhausted_since"] > 0
+
+
+def test_funding_config_and_metrics_share_exact_thresholds(host_store_clean, monkeypatch):
+    import settings
+
+    store = host_store_clean
+    monkeypatch.setattr(settings, "_overrides", {})
+    monkeypatch.setattr(auth_proxy, "_require_admin_dashboard_caller", lambda request: ("admin", None))
+    monkeypatch.setattr(auth_proxy, "_client", None)
+    monkeypatch.setenv("ROUTER_PROVIDER_DAILY_SPEND",
+                       '{"gateway":{"daily_usd":"1","max_attempt_usd":"1",'
+                       '"provider_ids":["openrouter","openrouter_market"]}}')
+    store.observe_balance_async("openrouter", {"kind": "credits_usd", "value": "2.0000000000000001",
+                                               "fetched_at": int(time.time())})
+    store.set_overrides({"openrouter.runway_credits_low_usd": 2.0})
+    client = TestClient(auth_proxy.app)
+    url = "/dashboard/api/config"
+    knobs = {k["key"]: k for k in client.get(url).json()["knobs"]}
+    low = "funding.gateway.low_amount"
+    level = "funding.gateway.level"
+    assert knobs[low]["value"] == "2.0" and knobs[level]["value"] == "low"
+    assert knobs["funding.openai.level"]["value"] == "exhausted"
+    assert not any(".runway_" in key for key in knobs)
+
+    def verify(state):
+        text = client.get("/metrics").text
+        gauge = 'llm_router_funding_alert_state{account="gateway",'
+        assert text.count(gauge) == 1
+        assert gauge + f'state="{state}"}} 1' in text
+        assert 'account="openrouter_market"' not in text
+
+    def update(key, value):
+        return client.post(url, json={"updates": {key: value}})
+
+    verify("ok")
+    for key, bad in [(level, "invalid"), (low, "NaN"), (low, "-1"), (low, "1e-13"), (low, 0.1)]:
+        assert update(key, bad).status_code == 400
+    assert update(low, "2.000000000001").status_code == 200
+    assert store.get_overrides()[low] == "2.000000000001"
+    verify("low")
+    assert update(level, "exhausted").is_success
+    verify("ok")
+    store.observe_provider_outcome_async("openrouter_market", "managed", True)
+    verify("exhausted")
+    assert update(level, "off").is_success
+    verify("muted")
+    assert update(low, None).is_success
+    assert low not in store.get_overrides()

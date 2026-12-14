@@ -13,6 +13,8 @@ import os
 import re
 import secrets
 import settings
+import funding
+import provider_spend
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
@@ -403,6 +405,20 @@ def _prometheus_metrics() -> str:
         # Keep pod-local autoscaling metrics available during a store outage.
         _metric_store_error("provider_funding")
         readings = []
+    else:
+        try:
+            overrides, overlay = host_store.funding_config()
+            providers = overlay | _load_policy_config(include_overlay=False)["providers"]
+            groups = _funding_groups(providers)
+            rows = funding.statuses(providers, groups, readings, overrides)
+            name = "llm_router_funding_alert_state"
+            lines.extend([f"# HELP {name} Current operator funding alert by account.",
+                          f"# TYPE {name} gauge"])
+            for row in rows:
+                account = json.dumps(row["account"], ensure_ascii=False)
+                lines.append(f'{name}{{account={account},state="{row["alert_state"]}"}} 1')
+        except Exception:
+            _metric_store_error("funding_alerts")
     for metric, field, help_text in (
         ("balance", "balance", "Latest operator balance in the units of kind."),
         ("balance_fetched_timestamp_seconds", "fetched_at", "Last successful balance observation."),
@@ -1595,7 +1611,7 @@ async def dashboard_logout() -> Response:
 
 
 
-def _load_policy_config() -> dict[str, Any]:
+def _load_policy_config(*, include_overlay=True) -> dict[str, Any]:
     """Load the Lua policy catalog for dashboard display only; never returns secrets."""
     from lupa import LuaRuntime
     from llm_router_host import _to_py
@@ -1609,7 +1625,7 @@ def _load_policy_config() -> dict[str, Any]:
     lua.globals()["__policy_core_dir"] = str(core_dir)
     lua.execute("package.path = __policy_core_dir .. '/?.lua;' .. __policy_core_dir .. '/?/init.lua;' .. package.path")
     cfg = _to_py(lua.eval("dofile(__policy_config_path)")) or {}
-    return _merge_provider_overlay(cfg)
+    return _merge_provider_overlay(cfg) if include_overlay else cfg
 
 
 def _merge_provider_overlay(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -1712,7 +1728,7 @@ async def _fetch_router_runtime() -> dict[str, Any] | None:
     if _client is None:
         return None
     try:
-        r = await _client.get(f"{UPSTREAM}/x/runtime", timeout=3.0)
+        r = await _client.get(f"{UPSTREAM}/x/runtime", timeout=3.0, headers=_router_admin_headers())
         if r.status_code == 200 and isinstance(r.json(), dict):
             return r.json()
     except Exception:
@@ -1767,23 +1783,34 @@ def _recent_provider_attempts(window_s: int = PROVIDER_HEALTH_WINDOW_S) -> dict[
     return out
 
 
-def _runway_for(provider: dict[str, Any], balance: dict[str, Any] | None) -> str | None:
-    # Runway thresholds are operator-tunable from the dashboard Config tab.
-    if not balance or balance.get("value") is None:
+def _funding_groups(providers):
+    _, identities = provider_spend.load(os.getenv("ROUTER_PROVIDER_DAILY_SPEND", "{}"))
+    return provider_spend.accounts(providers, identities)
+
+
+def _funding_knobs():
+    providers = _load_policy_config()["providers"]
+    overrides = settings.snapshot()
+    return {key: spec
+            for account, _, kind in funding.account_readers(providers, _funding_groups(providers))
+            for key, spec in funding.knobs(account, kind, overrides).items()}
+
+
+def _runway_for(provider, balance, pid):
+    if (not balance or balance.get("kind") not in funding.READERS
+            or (balance.get("detail") or {}).get("unproven")):
         return None
-    kind, value = balance.get("kind"), float(balance["value"])
+    kind = balance["kind"]
+    value = decimal_amount(balance.get("value"))
+    if value is None:
+        return None
     if kind == "deposits_usdc":
         cap = provider.get("market_price_cap") or {}
-        if not (float(cap.get("input", 0) or 0) or float(cap.get("output", 0) or 0)):
-            return None  # free buyer pays nobody; deposits are irrelevant
-        return "empty" if value <= settings.get("antseed.runway_deposits_empty_usdc") \
-            else "low" if value < settings.get("antseed.runway_deposits_low_usdc") else "ok"
-    if kind == "credits_usd":
-        return "empty" if value <= settings.get("openrouter.runway_credits_empty_usd") \
-            else "low" if value < settings.get("openrouter.runway_credits_low_usd") else "ok"
-    if kind == "quota_window":
-        return "low" if value > settings.get("codex.runway_quota_low_fraction") else "ok"
-    return None
+        if not any(decimal_amount(cap.get(side)) for side in ("input", "output")):
+            return None
+    account = next(iter(_funding_groups({pid: provider})))
+    state = funding.alert(account, kind, funding.remaining(kind, value), settings.snapshot())
+    return {"exhausted": "empty", "muted": None}.get(state, state)
 
 
 async def _attach_antseed_wallet(provider_keys: dict | None) -> None:
@@ -1799,18 +1826,15 @@ async def _attach_antseed_wallet(provider_keys: dict | None) -> None:
     if not w or not w.get("address"):
         return
     if w.get("deposits_available") is not None:
-        try:
-            reserved = float(w.get("deposits_reserved") or 0)
-        except (TypeError, ValueError):
-            reserved = 0.0
+        reserved = decimal_amount(w.get("deposits_reserved")) or Decimal(0)
         # `reserved` is the buyer's own deposit locked in active payment channels
         # (in use, returns to available as channels settle) — NOT spent and NOT
         # lost. Run the runway off the TOTAL so a fully-reserved wallet reads as
         # funded-in-use, not "empty · top up".
-        total = float(w["deposits_available"]) + reserved
+        total = Decimal(str(w["deposits_available"])) + reserved
         w = {**w, "runway": _runway_for(
             {"market_price_cap": {"input": 1, "output": 1}},
-            {"kind": "deposits_usdc", "value": total})}
+            {"kind": "deposits_usdc", "value": total}, w.get("provider") or "antseed")}
     for row in provider_keys["rows"]:
         if row.get("provider") == w.get("provider"):
             row["wallet"] = w
@@ -1825,7 +1849,7 @@ def _provider_health_for(provider: dict[str, Any], name: str,
     empty balance is failing BEFORE any request hits the wall."""
     rt = runtime or {}
     balance = (rt.get("balances") or {}).get(name)
-    runway = _runway_for(provider, balance)
+    runway = _runway_for(provider, balance, name)
 
     def _result(state: str, reason: str | None) -> dict[str, Any]:
         return {"state": state, "reason": reason, "balance": balance, "runway": runway}
@@ -1854,6 +1878,8 @@ def _provider_health_for(provider: dict[str, Any], name: str,
         return _result("failing", f"{reason} · {err}" if err else reason)
 
     if runway == "empty":
+        if balance["kind"] == "quota_window":
+            return _result("failing", "quota exhausted")
         unit = "USDC" if (balance or {}).get("kind") == "deposits_usdc" else "USD"
         return _result("failing", f"balance empty ({balance['value']} {unit})")
 
@@ -3848,8 +3874,11 @@ async def dashboard_get_config(request: Request) -> Response:
     caller, error = _require_admin_dashboard_caller(request)
     if error:
         return error
-    settings.reload()
-    return JSONResponse(content={"knobs": settings.current()})
+    await asyncio.to_thread(settings.reload)
+    knobs = await asyncio.to_thread(_funding_knobs)
+    runtime = await _fetch_router_runtime()
+    return JSONResponse(content={"knobs": settings.current(knobs),
+                                 "funding_accounts": (runtime or {}).get("funding_accounts")})
 
 
 @app.post("/dashboard/api/config")
@@ -3867,7 +3896,8 @@ async def dashboard_set_config(request: Request) -> Response:
     updates = body.get("updates") if isinstance(body, dict) else None
     if not isinstance(updates, dict):
         return JSONResponse(status_code=400, content={"error": {"message": "expected {updates: {key: value}}", "type": "invalid_request", "code": "config"}})
-    applied, errors = settings.validate_and_write(updates)
+    knobs = await asyncio.to_thread(_funding_knobs)
+    applied, errors = await asyncio.to_thread(settings.validate_and_write, updates, knobs)
     if errors:
         return JSONResponse(status_code=400, content={"error": {"message": "; ".join(errors), "type": "invalid_request", "code": "config_invalid"}})
     applied_live = False
@@ -3883,7 +3913,7 @@ async def dashboard_set_config(request: Request) -> Response:
         note = str(exc)
     _log({"event": "dashboard_config_updated", "viewer": caller,
           "keys": sorted(updates), "applied_live": applied_live})
-    return JSONResponse(content={"ok": True, "knobs": settings.current(),
+    return JSONResponse(content={"ok": True, "knobs": settings.current(knobs),
                                  "applied_live": applied_live, "note": note})
 
 
@@ -6120,7 +6150,7 @@ def _dashboard_html() -> str:
     </div></section>
     <section class='hidden page' id='marketPage'><div class='card'><div class='toolbar'><div class='label'>Catalog</div><select class='select' id='marketCategory' aria-label='Model category' style='width:auto'><option value='all'>All models</option><option value='text'>Text models</option><option value='decision'>Decision models</option></select><input class='search' id='marketSearch' placeholder='Filter families…' style='margin-left:auto'><label class='checkRow'><input type='checkbox' id='tradableOnly'> Tradable only</label><button class='btn' id='marketCopy' title='Copy the current catalog view as JSON'>⧉ Copy</button></div><div id='market'></div></div></section>
     <section class='grid hidden page' id='activityPage'><div class='card span12'><div class='toolbar'><div class='toolbarLeft'><div class='label'>Activity</div><div class='seg' id='activitySeg'><button data-kind='' class='active'>All</button><button data-kind='request'>Requests</button><button data-kind='reject'>Rejects</button><button data-kind='probe'>Probes</button></div></div></div><div id='recent'></div></div></section>
-    <section class='hidden page' id='configPage'><div class='grid' id='config'></div></section>
+    <section class='hidden page' id='configPage'><div id='funding' class='card'></div><div class='grid' id='config'></div></section>
     <section class='hidden page' id='skillPage'><div class='card'>
       <div class='toolbar' style='flex-wrap:wrap'><div class='label'>Agent skills</div><select class='select' id='skillSelect' aria-label='Agent skill' style='width:auto'><option value='policy-authoring'>Create a policy</option><option value='policy-optimization'>Optimize a policy</option></select><button class='btn primary' id='skillDownload' style='margin-left:auto;white-space:nowrap' disabled>↓ Download SKILL.md</button></div>
       <p class='muted small' id='skillDescription' style='padding:0 16px'>Create policies using current fields, templates and routing evidence.</p>
@@ -6364,7 +6394,7 @@ async function generateCodexInvite(){try{const name=$('inviteCodexName').value.t
 async function revokeCodexInvite(token){if(!confirm('Revoke this invite link?'))return;try{const r=await fetch('/dashboard/api/codex/invites/'+encodeURIComponent(token),{method:'DELETE',credentials:'same-origin'});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`revoke ${r.status}`);toast('Invite revoked');loadCodexInvites()}catch(e){showErr(e.message)}}
 function renderCodexAccounts(d){const accts=(d&&d.accounts)||[];const a=(d&&d.activity)||{};const pr=a.scarcity_price_in;const summary=`<div class="rowMeta" style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px"><span>requests <b>${a.requests??0}</b></span><span>errors <b>${a.errors??0}</b>${a.error_rate?` · ${(a.error_rate*100).toFixed(1)}%`:''}</span><span>quota used <b>${a.used_percent==null?'—':a.used_percent+'%'}</b></span><span>recent 429 <b>${a.recent_429==null?'—':a.recent_429}</b></span><span>scarcity price <b>${pr==null?'—':'$'+Number(pr).toFixed(2)+'/Mtok'}</b></span></div>`;if(!accts.length){$('codexAccounts').innerHTML=summary+'<div class="muted small">No codex accounts yet — add one to enable the ChatGPT-subscription provider.</div>';return}const sel=(d&&d.selection)||{mode:'auto',account:null};const cur=sel.mode==='account'?('account:'+(sel.account||'')):sel.mode;const selOpts=['<option value="auto"'+(cur==='auto'?' selected':'')+'>Auto · first account</option>','<option value="balanced"'+(cur==='balanced'?' selected':'')+'>Balanced · round-robin across all</option>'].concat(accts.map(r=>{const v='account:'+r.name;return '<option value="'+esc(v)+'"'+(cur===v?' selected':'')+'>'+esc(r.name)+'</option>'})).join('');const selector='<div class="rowMeta" style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><span class="muted small">Serving account</span><select id="codexSelect" onchange="selectCodexAccount(this.value)">'+selOpts+'</select><span class="muted small">balanced spreads calls across all accounts</span></div>';$('codexAccounts').innerHTML=summary+selector+table(accts,[{label:'Account',f:r=>`<div class="rowTitle">${esc(r.name)} ${r.active?'<span class="pill ok">active</span>':''}</div>`},{label:'account_id',f:r=>esc(r.account_id||'—')},{label:'Token',f:r=>r.fingerprint?esc(r.fingerprint):'<span class="pill bad">no token</span>'},{label:'',cls:'right',f:r=>`<button class="btn iconBtn ghost" title="Delete account" onclick="deleteCodexAccount(${jsarg(r.name)})">🗑</button>`}])}
 async function addCodexAccount(){try{const name=$('addCodexName').value.trim();const auth_json=$('addCodexJson').value.trim();if(!name){$('addCodexResult').textContent='account name required';return}if(!auth_json){$('addCodexResult').textContent='paste the auth.json';return}const r=await fetch('/dashboard/api/codex/accounts',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({name,auth_json})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`add ${r.status}`);$('addCodexResult').textContent=d.applied_live?`${d.account} added and live.`:(d.note||'saved');$('addCodexJson').value='';toast(d.applied_live?'Codex account live':'Codex account saved');loadCodexAccounts()}catch(e){$('addCodexResult').textContent=e.message;showErr(e.message)}}
-async function loadConfig(){try{clearErr();const r=await fetch('/dashboard/api/config',{credentials:'same-origin'});if(r.status===401){showLogin();return}if(r.status===403){$('config').innerHTML='<div class="muted small">Admin session required to edit config.</div>';return}if(!r.ok)throw new Error('config '+r.status);try{const wr=await fetch('/dashboard/api/wallet',{credentials:'same-origin'});lastWallet=wr.ok?((await wr.json()).wallet||null):lastWallet}catch(_){}renderConfig((await r.json()).knobs||[])}catch(e){showErr(e.message)}}
+async function loadConfig(){try{clearErr();const r=await fetch('/dashboard/api/config',{credentials:'same-origin'});if(r.status===401){showLogin();return}if(r.status===403){$('config').innerHTML='<div class="muted small">Admin session required to edit config.</div>';return}if(!r.ok)throw new Error('config '+r.status);try{const wr=await fetch('/dashboard/api/wallet',{credentials:'same-origin'});lastWallet=wr.ok?((await wr.json()).wallet||null):lastWallet}catch(_){}const data=await r.json();renderFunding(data.funding_accounts);renderConfig(data.knobs||[])}catch(e){showErr(e.message)}}
 let lastWallet=null;
 function walletQuick(v){const el=$('walletAmt');if(!el)return;el.value=(v==='max')?((lastWallet&&lastWallet.wallet_usdc!=null)?Number(lastWallet.wallet_usdc):''):v;el.focus()}
 function walletDo(op){const el=$('walletAmt');const amount=el?String(el.value).trim():'';if(!/^\\d+(\\.\\d{1,6})?$/.test(amount)||Number(amount)<=0){showErr('Enter a valid USDC amount (>0, ≤6 decimals)');return}if(op==='withdraw'&&lastWallet&&lastWallet.deposits_available!=null&&Number(amount)>Number(lastWallet.deposits_available)){showErr('You can only withdraw what is available in escrow ('+Number(lastWallet.deposits_available).toFixed(6)+' USDC). USDC reserved in channels frees up when they settle.');return}if(!confirm((op==='deposit'?'Top up':'Withdraw')+' '+amount+' USDC?\\nOn-chain tx on Base, irreversible.'))return;walletOpAmount(op,amount)}
@@ -6373,9 +6403,16 @@ async function walletReclaimScan(){const v=$('walletReclaimView');if(v)v.innerHT
 function renderReclaim(d){const v=$('walletReclaimView');if(!v)return;const ch=(d&&d.channels)||[];const isSelf=!!d.operatorIsSelf;let banner='';if(!isSelf){banner='<div style="padding:8px 10px;border:1px solid rgba(230,160,30,.5);border-radius:8px;margin-bottom:8px"><div class="small"><b>One-time setup needed.</b> To reclaim channels the buyer wallet must be assigned as its own on-chain operator — requestClose is operator-gated. Single tx, moves no funds.</div><div style="margin-top:6px"><button class="btn" onclick="walletReclaimAct(\\'set-operator\\')">Enable reclaim</button></div></div>';}const pend=ch.filter(c=>Number(c.reclaimable||0)>0&&!c.closeRequested);const ready=ch.filter(c=>c.closeRequested);const rows=ch.map(c=>{const id=String(c.id||'').slice(0,10)+'…';const st=c.error?'<span class="pill bad" title="'+esc(c.error)+'">error</span>':c.closeRequested?'<span class="pill warn">closing · withdraw in ~15 min</span>':'<span class="pill">idle</span>';return '<div style="display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px solid rgba(128,128,128,.12)"><code style="font-size:11px">'+esc(id)+'</code><span class="muted" style="font-size:11px">→ '+esc(String(c.seller||'').slice(0,10))+'…</span><span style="margin-left:auto;font-variant-numeric:tabular-nums">'+Number(c.reclaimable||0).toFixed(4)+' USDC</span>'+st+'</div>';}).join('');const sk=d.skipped||{};const skN=(sk.settled||0)+(sk.timeout||0)+(sk.other||0);const skTxt=skN?' · '+skN+' already settled (not reclaimable)':'';const summary='<div class="muted" style="margin-bottom:4px">'+(ch.length?ch.length+' active channel(s) · up to '+esc(d.reclaimableTotal||'0')+' USDC reclaimable':'No active channels holding reclaimable USDC')+skTxt+'</div>';let actions='';if(isSelf){const a=[];if(pend.length)a.push('<button class="btn" onclick="walletReclaimAct(\\'request-close\\')">Request close ('+pend.length+')</button>');if(ready.length)a.push('<button class="btn" onclick="walletReclaimAct(\\'withdraw\\')">Withdraw closed ('+ready.length+')</button>');actions='<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">'+(a.join('')||'<span class="muted">Nothing to close right now.</span>')+'</div>';}v.innerHTML=banner+summary+rows+actions;}
 async function walletReclaimAct(phase){const label=phase==='set-operator'?'Enable reclaim — assign your wallet as its own channel operator':phase==='request-close'?'Request close on idle channels':'Withdraw closed channels';const note=phase==='set-operator'?'\\nOne-time on-chain tx on Base. Moves no funds.':'\\nOn-chain tx(s) on Base — one per channel, irreversible.'+(phase==='request-close'?'\\nWithdraw becomes possible ~15 min after.':'');if(!confirm(label+'?'+note))return;const v=$('walletReclaimView');if(v)v.innerHTML='<span class="muted">Sending on-chain tx…</span>';try{const r=await fetch('/dashboard/api/wallet/reclaim/'+phase,{method:'POST',credentials:'same-origin'});if(r.status===401){showLogin();return}const t=await r.text();let d={};try{d=JSON.parse(t)}catch(_){}if(!r.ok){const raw=d.error?.message||(t&&t.trim()[0]!=='<'?t:(phase+' '+r.status));throw new Error(String(raw).split('\\n')[0].slice(0,240))}if(phase==='set-operator'){toast('Reclaim enabled · operator set')}else{const done=((d.channels)||[]).filter(c=>c.tx).length;toast(phase==='request-close'?('Close requested · '+done+' channel(s) · withdraw in ~15 min'):('Withdrew '+done+' channel(s)'))}walletReclaimScan();loadConfig()}catch(e){showErr(e.message)}}
 function walletPanel(w){if(!w)return '<div class="muted small" style="padding:6px 2px">Loading wallet balance…</div>';const num=(v,d=2)=>v==null?'—':Number(v).toFixed(d);const rw=w.runway||'';const pill=rw==='empty'?'<span class="pill bad">empty · top up</span>':rw==='low'?'<span class="pill warn">low · top up</span>':rw==='ok'?'<span class="pill ok">funded</span>':'';const noGas=w.wallet_eth!=null&&Number(w.wallet_eth)===0;const box=(l,v,u,s)=>`<div style="min-width:150px;padding:10px 14px;border:1px solid rgba(128,128,128,.22);border-radius:10px"><div class="muted small">${l}</div><div style="font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.15">${v}<span class="muted" style="font-size:13px;font-weight:400"> ${u}</span></div><div class="muted small" style="margin-top:3px">${s||'&nbsp;'}</div></div>`;return `<div style="display:flex;gap:12px;flex-wrap:wrap;padding:6px 2px 2px">`+box('In wallet',num(w.wallet_usdc),'USDC','not in escrow yet')+box('Gas',num(w.wallet_eth,5),'ETH',noGas?'<span class="pill bad">no gas</span>':'for Base txs')+box('In escrow · spendable',num(w.deposits_available),'USDC',pill)+box('Reserved in channels',num(w.deposits_reserved),'USDC','frees on settle → reclaimable')+`</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 2px 12px;margin-bottom:12px;border-bottom:1px solid rgba(128,128,128,.25)"><input id="walletAmt" type="number" step="0.000001" min="0" placeholder="USDC" style="width:120px;padding:7px 9px;border:1px solid rgba(128,128,128,.35);border-radius:8px;font-variant-numeric:tabular-nums"><button class="btn" onclick="walletDo('deposit')">Top up</button><button class="btn ghost" onclick="walletDo('withdraw')">Withdraw</button><span class="muted small" style="margin-left:4px">quick:</span><button class="btn ghost small" onclick="walletQuick(5)">5</button><button class="btn ghost small" onclick="walletQuick(20)">20</button><button class="btn ghost small" onclick="walletQuick(80)">80</button><button class="btn ghost small" onclick="walletQuick('max')" title="All wallet USDC">Max</button><button class="btn iconBtn ghost" title="Refresh balance" onclick="walletRefresh()">↻</button>${w.address?`<code class="muted small" style="margin-left:auto;font-size:11px;word-break:break-all">${esc(w.address)}</code><button class="btn iconBtn ghost" title="Copy address" onclick="copyAddr(${jsarg(w.address)})">⧉</button>`:''}</div><div style="padding:0 2px 4px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted small" style="flex:1">Reclaim USDC locked in idle payment channels (${num(w.deposits_reserved)} USDC reserved). Request close → wait ~15 min → withdraw.</span><button class="btn ghost small" onclick="walletReclaimScan()">Scan idle channels</button></div><div id="walletReclaimView" class="small" style="margin-top:8px"></div></div>`;}
-function renderConfig(knobs){const groups={};knobs.forEach(k=>{(groups[k.provider]=groups[k.provider]||[]).push(k)});const order=['antseed','codex','openrouter','compaction'];const provs=order.filter(p=>groups[p]).concat(Object.keys(groups).filter(p=>!order.includes(p)));const inp=k=>k.type==='list'?`<input id="cfg_${esc(k.key)}" data-kind="list" type="text" value="${esc((k.value||[]).join(', '))}" placeholder="peer-id, peer-id…">`:`<input id="cfg_${esc(k.key)}" data-kind="${k.type==='usdc'?'usdc':'num'}" type="number" step="any" value="${k.value}">`;const hint=k=>k.type==='list'?`up to ${k.max} items`:`default ${k.default} · [${k.min}, ${k.max}]`;$('config').innerHTML=provs.map(p=>`<div class="card span6"><div class="toolbar"><div class="label">${esc(p)}</div><span class="muted small" style="margin-left:auto">${groups[p].length} knob${groups[p].length===1?'':'s'}</span></div>${p==='antseed'?walletPanel(lastWallet):''}${groups[p].map(k=>`<div class="cfgRow"><div class="cfgDesc"><b>${esc(k.label)}</b>${k.overridden?' <span class="pill warn">override</span>':''}<div class="muted small">${esc(k.help)}</div></div><div class="cfgCtl">${inp(k)}<div class="muted small" style="margin-top:5px">${hint(k)}</div></div><div class="cfgAct"><button class="btn ghost small" onclick="saveConfigKnob(${jsarg(k.key)})">Save</button>${k.overridden?`<button class="btn ghost small" title="Reset to default" onclick="postConfig({[${jsarg(k.key)}]:null})">Reset</button>`:''}</div></div>`).join('')}</div>`).join('')||'<div class="empty">No tunable knobs.</div>'}
-async function saveConfigKnob(key){const el=$('cfg_'+key);if(!el)return;const v=el.value.trim();if(el.dataset.kind==='list'){await postConfig({[key]:v?v.split(',').map(s=>s.trim()).filter(Boolean):[]});return}await postConfig({[key]:v===''?null:el.dataset.kind==='usdc'?v:Number(v)})}
-async function postConfig(updates){try{const r=await fetch('/dashboard/api/config',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({updates})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||('config '+r.status));toast(d.applied_live?'Saved · live':(d.note?'Saved · '+d.note:'Saved'));renderConfig(d.knobs||[])}catch(e){showErr(e.message)}}
+function renderFunding(rows){
+  const cell=v=>esc(v??'—');
+  const stamp=v=>v?ts(v):'—';
+  $('funding').innerHTML='<div class="label">Operator funding</div>'+(!rows?'<div class="muted">Funding data unavailable</div>':
+    `<div style="overflow:auto"><table><thead><tr><th>Alert</th><th>Account</th><th>Providers</th><th>Remaining</th><th>Spent today (USD, UTC)</th><th>Basis</th><th>Last read</th><th>Exhausted since</th></tr></thead><tbody>${rows.map(r=>
+      `<tr><td><span class="pill ${r.alert_state==='exhausted'?'bad':r.alert_state==='ok'?'ok':r.alert_state==='muted'?'':'warn'}">${cell(r.alert_state)}</span></td><td>${cell(r.account)}</td><td>${cell(r.providers.join(', '))}</td><td>${cell(r.remaining)} ${cell(r.unit)}</td><td>${cell(r.spent_today_usd)}</td><td>${cell(r.basis)}</td><td>${stamp(r.fetched_at)}</td><td>${stamp(r.exhausted_since)}</td></tr>`).join('')}</tbody></table></div>`);
+}
+function renderConfig(knobs){const groups=Object.create(null);knobs.forEach(k=>{(groups[k.provider]=groups[k.provider]||[]).push(k)});const order=['antseed','codex','openrouter','compaction'];const provs=order.filter(p=>groups[p]).concat(Object.keys(groups).filter(p=>!order.includes(p)));const inp=k=>k.type==='level'?`<select class="select" id="cfg_${esc(k.key)}" data-kind="text">${['off','exhausted','low'].map(v=>`<option ${v===k.value?'selected':''}>${v}</option>`).join('')}</select>`:k.type==='list'?`<input id="cfg_${esc(k.key)}" data-kind="list" type="text" value="${esc((k.value||[]).join(', '))}" placeholder="peer-id, peer-id…">`:`<input id="cfg_${esc(k.key)}" data-kind="${['usdc','decimal'].includes(k.type)?'text':'num'}" type="number" step="any" value="${k.value}">`;const hint=k=>k.type==='level'?'default '+k.default:k.type==='list'?`up to ${k.max} items`:`default ${k.default} · [${k.min}, ${k.max}]`;$('config').innerHTML=provs.map(p=>`<div class="card span6"><div class="toolbar"><div class="label">${esc(p)}</div><span class="muted small" style="margin-left:auto">${groups[p].length} knob${groups[p].length===1?'':'s'}</span></div>${p==='antseed'?walletPanel(lastWallet):''}${groups[p].map(k=>`<div class="cfgRow"><div class="cfgDesc"><b>${esc(k.label)}</b>${k.overridden?' <span class="pill warn">override</span>':''}<div class="muted small">${esc(k.help)}</div></div><div class="cfgCtl">${inp(k)}<div class="muted small" style="margin-top:5px">${hint(k)}</div></div><div class="cfgAct"><button class="btn ghost small" onclick="saveConfigKnob(${jsarg(k.key)})">Save</button>${k.overridden?`<button class="btn ghost small" title="Reset to default" onclick="postConfig({[${jsarg(k.key)}]:null})">Reset</button>`:''}</div></div>`).join('')}</div>`).join('')||'<div class="empty">No tunable knobs.</div>'}
+async function saveConfigKnob(key){const el=$('cfg_'+key);if(!el)return;const v=el.value.trim();if(el.dataset.kind==='list'){await postConfig({[key]:v?v.split(',').map(s=>s.trim()).filter(Boolean):[]});return}await postConfig({[key]:v===''?null:el.dataset.kind==='text'?v:Number(v)})}
+async function postConfig(updates){try{const r=await fetch('/dashboard/api/config',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({updates})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||('config '+r.status));toast(d.applied_live?'Saved · live':(d.note?'Saved · '+d.note:'Saved'));loadConfig()}catch(e){showErr(e.message)}}
 async function selectCodexAccount(value){try{let mode=value,account=null;if(value.indexOf('account:')===0){mode='account';account=value.slice('account:'.length)}const r=await fetch('/dashboard/api/codex/select',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({mode,account})});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`select ${r.status}`);toast(mode==='balanced'?'Codex: balanced across accounts':(mode==='account'?('Codex: serving '+account):'Codex: auto'));loadCodexAccounts()}catch(e){showErr(e.message)}}
 async function deleteCodexAccount(name){if(!confirm('Delete codex account '+name+'?'))return;try{const r=await fetch('/dashboard/api/codex/accounts/'+encodeURIComponent(name),{method:'DELETE',credentials:'same-origin'});if(r.status===401){showLogin();return}const d=await r.json();if(!r.ok)throw new Error(d.error?.message||`delete ${r.status}`);toast('Codex account deleted');loadCodexAccounts()}catch(e){showErr(e.message)}}
 $('bTemplate').onchange=bTemplateChanged;$('bLoadTemplate').onclick=bCreateTemplate;bTemplateChanged();

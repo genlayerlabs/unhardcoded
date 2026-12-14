@@ -93,6 +93,46 @@ The internal `/x/runtime` field `payment_required_at` groups active timestamps
 by provider ID and credential origin (`managed` or `tenant`). Tenant attempts
 share one signal per provider and never contribute to the operator gauges.
 
+### Operator funding accounts
+
+Open **Config → Operator funding** or read `funding_accounts` in the internal
+`GET /x/runtime` response. Use the same catalog and `ROUTER_PROVIDER_DAILY_SPEND`
+on ingress and router replicas. Explicit spend identities win. Otherwise a
+marketplace alias uses its catalog source when that source is a provider
+(e.g. `openrouter_market` shares `openrouter`), and other IDs stand alone.
+Group only providers drawing on the same balance.
+
+`remaining` is the latest successful reading in the row's unit. Codex reports
+the used fraction, so the table shows one minus that reading. A ledger-only
+account has no remaining amount or read time. `spent_today_usd` is separate
+from the balance unit. It sums exact managed inference and decision costs
+recorded since UTC midnight, excluding unknown costs and origins. It can lag
+while writes are queued and is null if the one-second ledger query times out.
+It excludes admission holds. Amounts are decimal strings. Times are Unix
+seconds. `burn_per_day` and `days_left` are reserved and always null.
+
+Set `funding.<account>.level` to `low` (default with a reader), `exhausted`
+(default otherwise), or `off` (always visible as muted). Set
+`funding.<account>.low_amount` as a decimal string with up to 12 places.
+Resetting it restores the prior saved or environment threshold.
+
+| Reader | Default low amount | Exhaustion floor |
+| --- | --- | --- |
+| OpenRouter | `openrouter.runway_credits_low_usd` | `openrouter.runway_credits_empty_usd` |
+| AntSeed | `antseed.runway_deposits_low_usdc` | `antseed.runway_deposits_empty_usdc` |
+| Codex | 1 minus `codex.runway_quota_low_fraction` | 0 |
+
+An unresolved managed failure on any alias takes precedence over stale reads.
+`exhausted_since` is the earliest active provider signal. Both enabled levels
+flag missing reads or reads older than three hours for OpenRouter and 15
+minutes for AntSeed and Codex. A fresh balance at or below the floor is
+exhausted. Only level `low` warns below the low amount. The original provider
+gauges remain available for diagnosis. One PromQL rule covers all active alerts.
+
+```promql
+max by (account, state) (llm_router_funding_alert_state{state=~"low|exhausted|stale"}) == 1
+```
+
 ## Daily upstream spend ceilings
 
 Set the same `ROUTER_PROVIDER_DAILY_SPEND` JSON on every router replica. Each key

@@ -838,6 +838,9 @@ end
             else:
                 return {"ok": False, "error": f"internal: bad step status {status}", "trace": {}}
 
+    def funding_accounts(self, providers):
+        return provider_spend.accounts(providers, self._provider_spend_ids)
+
     def provider_spend_limit(self, identity):
         return self._provider_spend_limits.get(identity)
 

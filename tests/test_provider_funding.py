@@ -88,3 +88,40 @@ async def test_anthropic_stream_error_after_http_success(router):
         result = await stream_anthropic(req, fail_on_delta, client=client, env_get=lambda _: "test")
     assert result["http_status"] == 200
     assert result["error_kind"] == "payment_required"
+
+
+def test_reported_funding_uses_latest_read_and_remaining_quota():
+    from decimal import Decimal
+    import time
+    import funding
+    import provider_spend
+
+    providers = {"openrouter": {}, "openrouter_market": {"source": "openrouter"},
+                 "quota": {"api_kind": "openai_codex"},
+                 "buyer": {"discovery": "marketplace", "discovery_id": "antseed"}}
+    accounts = provider_spend.accounts(providers, {})
+    now = int(time.time())
+
+    def reading(pid, kind, value, age=0):
+        return dict(provider_id=pid, origin="managed", balance_kind=kind, balance=Decimal(value),
+                    fetched_at=now - age, exhausted_at=0)
+
+    readings = [reading("openrouter", "credits_usd", "0", 7200),
+                reading("openrouter_market", "credits_usd", "24.9999999999999999"),
+                reading("buyer", "deposits_usdc", "0.01"),
+                reading("quota", "quota_window", "0.85")]
+
+    def rows(overrides):
+        return funding.statuses(providers, accounts, readings, overrides)
+
+    buyer, gateway, quota = rows({})
+    assert buyer["unit"] == "usdc" and buyer["alert_state"] == "exhausted"
+    assert gateway["providers"] == ["openrouter", "openrouter_market"]
+    assert gateway["remaining"] == "24.9999999999999999"
+    assert gateway["alert_state"] == "low" and gateway["fetched_at"] == now
+    assert quota["unit"] == "fraction" and quota["remaining"] == "0.15"
+    assert quota["basis"] == "reported" and quota["alert_state"] == "low"
+    assert rows({"codex.runway_quota_low_fraction": "0.9"})[-1]["alert_state"] == "ok"
+    readings[-1]["fetched_at"] -= 901
+    assert rows({"funding.quota.level": "exhausted"})[-1]["alert_state"] == "stale"
+    assert rows({"funding.quota.level": "off"})[-1]["alert_state"] == "muted"
