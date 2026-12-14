@@ -59,3 +59,14 @@ def actual_cost(result: dict) -> Decimal | None:
         except ValueError:
             pass
     return None
+
+
+def accounts(providers: dict, identities: dict[str, str]) -> dict[str, list[str]]:
+    """Group the operator catalog by spend identity, even without a ceiling."""
+    groups = {}
+    for pid, provider in sorted(providers.items()):
+        # Uncapped marketplace aliases share the catalog source's credentials.
+        source = provider.get("source")
+        default = source if source in providers else pid
+        groups.setdefault(identities.get(pid, default), []).append(pid)
+    return groups

@@ -29,6 +29,9 @@ Feature: Dashboard UI rendered in a real headless browser
     Given I open the dashboard in a browser
     When I click the "Config" tab
     Then I see "codex" rendered
+    And I see "Operator funding" rendered
+    And I see "openrouter_market" rendered
+    And I see "Funding alerts" rendered
 
   @browser @p1
   Scenario: Provider keys tab renders the credentials view

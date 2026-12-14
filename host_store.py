@@ -1000,19 +1000,25 @@ def count() -> int:
 
 # ---- settings_overrides (durable operator state) -------------------------------
 
+def _decode_overrides(rows):
+    out = {}
+    for key, raw in rows:
+        try:
+            # Preserve the original decimal text of legacy JSON numbers.
+            exact = ".runway_" in key or key.startswith("funding.")
+            out[key] = json.loads(raw, parse_float=str) if exact else json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def get_overrides() -> dict[str, Any]:
     """All operator knob overrides, key -> decoded value. Empty (defaults win) on
     any error."""
     try:
         with _get_pool().connection() as conn:
             cur = conn.execute("SELECT key, value FROM settings_overrides")
-            out: dict[str, Any] = {}
-            for k, v in cur.fetchall():
-                try:
-                    out[k] = json.loads(v)
-                except (TypeError, ValueError):
-                    continue
-            return out
+            return _decode_overrides(cur.fetchall())
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store get_overrides failed: %s", exc)
         return {}
@@ -1124,6 +1130,42 @@ def observe_balance_async(provider_id: str, reading: dict) -> None:
                 (provider_id, kind, value, fetched))
 
     _enqueue(write)
+
+
+def funding_config() -> tuple[dict, dict]:
+    """Bound settings and overlay reads on the metrics endpoint."""
+    with _get_pool().connection(timeout=0.5) as conn:
+        conn.execute("SET LOCAL statement_timeout = 500")
+        overrides = conn.execute("SELECT key, value FROM settings_overrides"
+                                 " WHERE key LIKE 'funding.%' OR key LIKE '%.runway_%'").fetchall()
+        overlay = conn.execute("SELECT provider_id, entry FROM provider_overlays").fetchall()
+    return _decode_overrides(overrides), {k: json.loads(v) for k, v in overlay}
+
+
+def operator_spend_today(provider_ids) -> dict[str, Decimal] | None:
+    """Exact managed components only. A combined total can include a tenant leg."""
+    try:
+        with _get_pool().connection(timeout=0.5) as conn:
+            conn.execute("SET LOCAL statement_timeout = 1000")
+            return dict(conn.execute("""
+                SELECT leg.pid, SUM(leg.amount)
+                FROM calls
+                CROSS JOIN LATERAL (VALUES
+                    (provider_id, usage_cost_details->>'credential_origin',
+                     CASE WHEN usage_cost_details->>'decision_provider' IS NULL
+                          THEN COALESCE(winning_inference_cost_usd_exact, cost_usd_exact)
+                          ELSE winning_inference_cost_usd_exact END),
+                    (usage_cost_details->>'decision_provider',
+                     usage_cost_details->>'decision_credential_origin', decision_cost_usd_exact)
+                ) AS leg(pid, origin, amount)
+                WHERE ts >= extract(epoch FROM date_trunc('day', now(), 'UTC'))::bigint
+                  AND ts < extract(epoch FROM date_trunc('day', now(), 'UTC'))::bigint + 86400
+                  AND leg.origin = 'managed' AND leg.pid = ANY(%s) AND leg.amount IS NOT NULL
+                GROUP BY leg.pid
+            """, (list(provider_ids),)).fetchall())
+    except Exception as exc:
+        _log.warning("operator spend unavailable: %s", exc)
+        return None
 
 
 def provider_funding(*, managed_only: bool = False) -> list[dict]:

@@ -35,7 +35,7 @@ from amounts import decimal_amount
 from env_coerce import env_float, env_int
 
 
-def _usdc_default(name, default):
+def _decimal_default(name, default):
     amount = decimal_amount(os.getenv(name))
     return str(amount) if amount is not None else str(default)
 
@@ -156,11 +156,11 @@ PROVIDERS: "list[Provider]" = [
         enabled=lambda c: "openrouter" in (c.get("providers") or {}),
         knobs={
             "runway_credits_low_usd": {
-                "type": "float", "default": env_float("RUNWAY_CREDITS_LOW_USD", 25),
+                "type": "decimal", "default": _decimal_default("RUNWAY_CREDITS_LOW_USD", 25),
                 "min": 0, "max": 1000000, "label": "Credits runway: low (USD)",
                 "help": "Credits below this read as 'low'."},
             "runway_credits_empty_usd": {
-                "type": "float", "default": env_float("RUNWAY_CREDITS_EMPTY_USD", 1),
+                "type": "decimal", "default": _decimal_default("RUNWAY_CREDITS_EMPTY_USD", 1),
                 "min": 0, "max": 1000000, "label": "Credits runway: empty (USD)",
                 "help": "Credits at/below this read as 'empty'."},
         },
@@ -192,11 +192,11 @@ PROVIDERS: "list[Provider]" = [
                 "help": "AntSeed peer IDs that are never offered. Comma-separated. "
                         "Takes precedence over the allowlist. Empty (default) = none denied."},
             "runway_deposits_low_usdc": {
-                "type": "float", "default": env_float("RUNWAY_DEPOSITS_LOW_USDC", 2),
+                "type": "decimal", "default": _decimal_default("RUNWAY_DEPOSITS_LOW_USDC", 2),
                 "min": 0, "max": 100000, "label": "Wallet runway: low (USDC)",
                 "help": "Deposits below this read as 'low · top up'."},
             "runway_deposits_empty_usdc": {
-                "type": "float", "default": env_float("RUNWAY_DEPOSITS_EMPTY_USDC", 0.01),
+                "type": "decimal", "default": _decimal_default("RUNWAY_DEPOSITS_EMPTY_USDC", "0.01"),
                 "min": 0, "max": 100000, "label": "Wallet runway: empty (USDC)",
                 "help": "Deposits at/below this read as 'empty'."},
             # ---- funding autonomy (the wallet keeper, `wallet_keeper.py`) ------
@@ -232,18 +232,18 @@ PROVIDERS: "list[Provider]" = [
                         "so a lower value here would suppress nothing and "
                         "explain nothing."},
             "topup_trigger_usdc": {
-                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_TRIGGER_USDC", 2.0),
+                "type": "usdc", "default": _decimal_default("ANTSEED_TOPUP_TRIGGER_USDC", 2.0),
                 "min": 0, "max": 100000, "label": "Top-up trigger (USDC)",
                 "help": "Deposit when escrow deposits_available falls below "
                         "this. Must be ABOVE the offer tourniquet so funding "
                         "reacts before routing is suppressed."},
             "topup_amount_usdc": {
-                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_AMOUNT_USDC", 5),
+                "type": "usdc", "default": _decimal_default("ANTSEED_TOPUP_AMOUNT_USDC", 5),
                 "min": 0.01, "max": 50, "label": "Top-up amount (USDC)",
                 "help": "USDC moved wallet->escrow per top-up. Hard-capped at 50 "
                         "here AND server-side in antseed/control.js."},
             "topup_wallet_floor_usdc": {
-                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_WALLET_FLOOR_USDC", 1),
+                "type": "usdc", "default": _decimal_default("ANTSEED_TOPUP_WALLET_FLOOR_USDC", 1),
                 "min": 0, "max": 100000, "label": "Top-up: hot-wallet floor (USDC)",
                 "help": "Never deposit if it would leave the hot wallet below "
                         "this. VETO-ONLY: the wallet balance comes from an "
@@ -257,7 +257,7 @@ PROVIDERS: "list[Provider]" = [
                         "the one action that recovers money would let an RPC "
                         "outage strand the escrow."},
             "topup_daily_cap_usdc": {
-                "type": "usdc", "default": _usdc_default("ANTSEED_TOPUP_DAILY_CAP_USDC", 10),
+                "type": "usdc", "default": _decimal_default("ANTSEED_TOPUP_DAILY_CAP_USDC", 10),
                 "min": 0, "max": 100000, "label": "Top-up: daily cap (USDC)",
                 "help": "Maximum USDC the keeper may deposit in any rolling 24h, "
                         "derived from the durable wallet_ops ledger (a pod "
@@ -329,7 +329,7 @@ PROVIDERS: "list[Provider]" = [
                 "min": 1, "max": 100, "label": "429s to full demote",
                 "help": "Recent 429s within the window that ramp the price to full."},
             "runway_quota_low_fraction": {
-                "type": "float", "default": env_float("RUNWAY_QUOTA_LOW_FRACTION", 0.8),
+                "type": "decimal", "default": _decimal_default("RUNWAY_QUOTA_LOW_FRACTION", "0.8"),
                 "min": 0, "max": 1, "label": "Quota runway: low (fraction)",
                 "help": "Quota-used above this reads as 'low'."},
         },

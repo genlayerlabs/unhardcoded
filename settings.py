@@ -39,10 +39,10 @@ _overrides: dict[str, Any] = {}
 
 
 def reload() -> dict[str, Any]:
-    """Re-read the overrides from the host store; keep only schema-known keys."""
+    """Retain catalog-dependent funding overrides across unrelated edits."""
     global _overrides
     raw = host_store.get_overrides()
-    kept = {k: v for k, v in raw.items() if k in SCHEMA}
+    kept = {k: v for k, v in raw.items() if k in SCHEMA or k.startswith("funding.")}
     with _lock:
         _overrides = kept
     return kept
@@ -66,7 +66,20 @@ def _coerce_list(value: Any, d: dict[str, Any]) -> list[str] | None:
 
 
 def _coerce(key: str, value: Any) -> Any:
-    d = SCHEMA[key]
+    return _validate(SCHEMA[key], value)
+
+
+def _validate(d: dict, value: Any) -> Any:
+    if d["type"] == "level":
+        return value if value in ("off", "low", "exhausted") else None
+    if d["type"] == "decimal":
+        if isinstance(value, float):
+            return None
+        amount = decimal_amount(value)
+        if (amount is None or not d["min"] <= amount <= d["max"]
+                or not -12 <= amount.as_tuple().exponent <= 12):
+            return None
+        return format(amount, "f")
     if d["type"] == "usdc":
         amount = decimal_amount(value)
         if amount is None or not decimal_amount(d["min"]) <= amount <= d["max"]:
@@ -85,41 +98,51 @@ def get(key: str) -> Any:
     d = SCHEMA[key]
     with _lock:
         ov = _overrides.get(key)
-    if ov is not None:
-        c = _coerce(key, ov)
-        if c is not None:
-            return c
-    return d["default"]
+    return value_for(d, ov)
 
 
-def current() -> list[dict[str, Any]]:
-    """Every knob with value/default/schema for the dashboard Config tab."""
+def value_for(spec: dict, override: Any) -> Any:
+    value = _validate(spec, override) if override is not None else None
+    return spec["default"] if value is None else value
+
+
+def snapshot():
     with _lock:
-        ov = dict(_overrides)
+        return dict(_overrides)
+
+
+def current(extra=None) -> list[dict[str, Any]]:
+    """Every knob with value/default/schema for the dashboard Config tab."""
+    ov = snapshot()
     return [{"key": key, "provider": d["provider"], "type": d["type"],
              "label": d["label"], "help": d["help"],
              "min": d["min"], "max": d["max"], "default": d["default"],
-             "value": get(key), "overridden": key in ov}
-            for key, d in SCHEMA.items()]
+             "value": value_for(d, ov.get(key)), "overridden": key in ov}
+            for key, d in (SCHEMA | (extra or {})).items()
+            if key.startswith("funding.") or ".runway_" not in key]
 
 
-def validate_and_write(updates: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def validate_and_write(updates: dict[str, Any], extra=None) -> tuple[dict[str, Any], list[str]]:
     """Validate updates against the schema and merge into the override file.
     A null value clears that override (back to default). Returns
     (new_overrides, errors); writes nothing if any error."""
     errors: list[str] = []
+    schema = SCHEMA | (extra or {})
     new = dict(reload())
     for key, value in (updates or {}).items():
-        if key not in SCHEMA:
+        if key not in schema:
             errors.append(f"unknown knob {key!r}")
             continue
         if value is None:
             new.pop(key, None)
             continue
-        c = _coerce(key, value)
+        d = schema[key]
+        c = _validate(d, value)
         if c is None:
-            d = SCHEMA[key]
             errors.append(
+                f"{key}: expected off, exhausted or low" if d["type"] == "level" else
+                f"{key}: expected a decimal string in [{d['min']}, {d['max']}] with up to 12 places"
+                if d["type"] == "decimal" else
                 f"{key}: must be a list of <= {d['max']} items" if d["type"] == "list"
                 else f"{key}: must be {d['type']} in [{d['min']}, {d['max']}]")
             continue

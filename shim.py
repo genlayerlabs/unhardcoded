@@ -766,7 +766,11 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         import wallet_keeper as _wallet_keeper
         state = host.dump_state() or {}
         exhausted = {}
-        for row in _host_store.provider_funding():
+        import funding
+        readings = _host_store.provider_funding()
+        providers = host.catalog().get("providers") or {}
+        accounts = host.base.funding_accounts(providers)
+        for row in readings:
             if row["exhausted_at"]:
                 exhausted.setdefault(row["provider_id"], {})[row["origin"]] = row["exhausted_at"]
         balances: dict = {}
@@ -784,6 +788,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             "ema_metrics": state.get("ema_metrics") or {},
             "balances": balances,
             "payment_required_at": exhausted,
+            "funding_accounts": funding.statuses(
+                providers, accounts, readings, _host_store.get_overrides(),
+                _host_store.operator_spend_today(providers)),
             "sources": sources_view,
             # The autonomous funding loop's last decision per buyer proxy, plus
             # its recent wallet ops — the audit trail for money the router moved
