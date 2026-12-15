@@ -1266,3 +1266,26 @@ def test_funding_config_and_metrics_share_exact_thresholds(host_store_clean, mon
     verify("muted")
     assert update(low, None).is_success
     assert low not in store.get_overrides()
+
+
+def test_fixed_fallback_holds_serialize_across_replicas(host_store_clean):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from threading import Barrier
+
+    store = host_store_clean
+    fixed = Decimal("0.02")
+    store.shared_budget_account(7, "team", change=(0, Decimal("0.07"), Decimal(0), None))
+    ready = Barrier(8)
+
+    def reserve(i):
+        ready.wait(timeout=5)
+        return store.reserve_scoped_budget(
+            7, f"k:{i+1}", None, None, "team", Decimal("1"), Decimal("0.05"),
+            f"call-{i}", 900, strict=True, fallback=fixed)
+
+    with ThreadPoolExecutor(8) as replicas:
+        results = list(replicas.map(reserve, range(8)))
+    assert all(ok for _, ok, _, _ in results)
+    assert sorted(held for rejected, _, _, held in results if not rejected) == [fixed, Decimal("0.05")]
+    assert Decimal(store.shared_budget_account(7, "team")["committed_usd"]) == Decimal("0.07")

@@ -895,6 +895,11 @@ end
                            else self._provider_relays.get(req["provider_id"])) or provider.base_url
         return req
 
+    async def call_configured_provider(self, request):
+        if self._async_call_hook is not None:
+            return await self._async_call_hook(request)
+        return self._call_hook(request)
+
     async def _resolve_call_async(self, request: dict, call_override=None,
                                   session: "str | None" = None) -> dict:
         """Resolve one provider call for the async driver: mock first (so the
@@ -905,10 +910,8 @@ end
             result = self._mock_responses[key]
         elif call_override is not None:
             result = await call_override(request)
-        elif self._async_call_hook is not None:
-            result = await self._async_call_hook(request)
         else:
-            result = self._call_hook(request)
+            result = await self.call_configured_provider(request)
         self._observe_provider_outcome(request, result)
         # Record the outcome here (not in the hook) so the streaming/override path —
         # all of opencode's traffic, and every flow node — writes a route

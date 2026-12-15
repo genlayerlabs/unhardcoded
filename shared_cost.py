@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 from urllib.parse import urlsplit
 
 PATH = "/_internal/shared-cost/chat"
+ORIGIN_PATH = "/_internal/shared-cost/origin-chat"
 LIMIT_HEADER = "x-unhardcoded-shared-cost-limit"
 EXPIRY_HEADER = "x-unhardcoded-shared-cost-expiry"
 CHARGE_HEADER = "x-unhardcoded-shared-cost-charge"

@@ -442,11 +442,18 @@ def _parse_shared_budget(value: Any) -> dict | None:
     ceiling = _budget_amount(value.get("max_call_cost_usd"))
     if not ceiling:
         raise ValueError("invalid call cost ceiling")
+    fallback = {}
+    if "tenant_fallback_usd" in value:
+        fixed = _budget_amount(value["tenant_fallback_usd"])
+        if not 0 < fixed <= ceiling:
+            raise ValueError("invalid tenant fallback amount")
+        fallback["tenant_fallback_usd"] = fixed
     strict = value.get("require_allowance", False)
     if type(strict) is not bool:
         raise ValueError("invalid require_allowance")
     return {
         "scope": scope,
+        **fallback,
         "require_allowance": strict,
         "monthly_budget_usd": _budget_amount(value.get("monthly_budget_usd")),
         "max_call_cost_usd": ceiling,

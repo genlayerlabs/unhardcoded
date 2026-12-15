@@ -238,3 +238,94 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     scope = host_store_clean.subject_budgets(42, month, ["s:team"])[0]
     assert scope["spent_usd"] == pytest.approx(float(Decimal(expected_charge) * 2))
     assert scope["reserved_usd"] == 0
+
+
+@pytest.mark.asyncio
+async def test_origin_settlement_across_ingress_and_router(host_store_clean, monkeypatch, tmp_path):
+    import asyncio
+    import auth_proxy
+    from saas_routes import compile_intent
+
+    store = host_store_clean
+    config = tmp_path / "router.lua"
+    config.write_text((ROOT / "tests/fixtures/saas.lua").read_text().replace("http://provider.test", BASE))
+    host = LLMRouterHost(ROOT / "core/router.lua", config, env={"OPENAI_API_KEY": "test"})
+    host.init()
+    monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "openai")
+    monkeypatch.setenv("SHARED_COST_ATTEMPT_LIMITS", json.dumps([{
+        "provider": "openai", "base_url": BASE, "model": "primary",
+        "max_input_bytes": 256, "max_output_tokens": 5, "max_cost_usd": ".04",
+    }]))
+    monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "https://control.test")
+    monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setattr(auth_proxy, "UPSTREAM", "https://router.test")
+    monkeypatch.setattr(auth_proxy, "REQUEST_ALLOWANCES_ENABLED", True)
+    monkeypatch.setattr(auth_proxy, "_caller_auth_async", AsyncMock(return_value={
+        "ok": True, "tenant_id": 42, "caller": "team", "digest": "a" * 64, "meta": {}}))
+    now = int(time.time())
+    route = {"route": "route:assistant", "revision": 1, "policy_id": "a" * 64,
+             "policy_ir": compile_intent({"targets": ["openai|primary"]}),
+             "request_allowance": {"period_start": now - 1, "period_end": now + 3600, "request_count": 1},
+             "key": {"id": 1, "subject": "k:1"},
+             "limits": {"shared_budget": cp._parse_shared_budget({
+                 "scope": "team", "monthly_budget_usd": "1", "require_allowance": True,
+                 "max_call_cost_usd": "0.05", "tenant_fallback_usd": "0.02"})}}
+    monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=route))
+    calls = []
+
+    async def tenant(request):
+        calls.append("tenant")
+        return {"ok": True, "response": {"text": "done", "cost_reported": 99}}
+
+    host.set_async_call_hook(tenant)
+    fail = True
+
+    def managed(request):
+        calls.append("managed")
+        if fail:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}],
+                                         "usage": {"cost": .025}})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(managed)) as provider_http,
+        httpx.AsyncClient(transport=httpx.ASGITransport(
+            app=create_app(host, shared_cost_http=provider_http))) as router_http,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
+                          base_url="http://ingress.test") as ingress,
+    ):
+        monkeypatch.setattr(auth_proxy, "_client", router_http)
+
+        async def post(own=False):
+            env = {"ANTHROPIC_API_KEY": "own"} if own else {}
+            monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(env, {}, ["openai"])))
+            response = await ingress.post("/v1/chat/completions",
+                headers={"Authorization": "Bearer test", shared_cost.LIMIT_HEADER: "1"},
+                json={"model": "route:assistant", "max_tokens": 5, "messages": MESSAGES})
+            await asyncio.to_thread(auth_proxy.drain_settles)
+            return response.status_code
+
+        assert await post() == 402
+        assert calls == []
+        store.shared_budget_account(42, "team", change=(0, Decimal("0.05"), Decimal(0), None))
+        assert await post() >= 400
+        assert Decimal(store.shared_budget_account(42, "team")["committed_usd"]) == 0
+        fail = False
+        assert await post() == 200
+        assert Decimal(store.shared_budget_account(42, "team")["committed_usd"]) == Decimal(".025")
+        # A denied managed primary must not prevent a tenant fallback.
+        route["policy_ir"] = compile_intent({"targets": ["openai|primary", "anthropic|backup"]})
+        store.shared_budget_account(42, "team", change=(1, Decimal("0"), Decimal(0), None))
+        assert await post(own=True) == 200
+        assert await post(own=True) == 429
+        store.shared_budget_account(42, "team", change=(2, Decimal(".045"), Decimal(0), None))
+        assert await post(own=True) == 200
+        assert await post(own=True) == 429
+        assert Decimal(store.shared_budget_account(42, "team")["committed_usd"]) == Decimal(".045")
+        assert calls == ["managed", "managed", "tenant", "tenant"]
+
+    rows = store.usage_export("team", now=now + 3600)["rows"]
+    assert [(row["settlement"], Decimal(row["admission_charge_usd"])) for row in rows] == [
+        ("none", 0), ("none", 0), ("managed", Decimal(".025")),
+        ("request_allowance", 0), ("tenant_fallback", Decimal(".02"))]
+    assert store.usage_export("team", after_id=rows[-2]["id"], now=now + 3600)["rows"] == rows[-1:]

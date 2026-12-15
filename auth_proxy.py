@@ -4426,6 +4426,12 @@ async def proxy(path: str, request: Request) -> Response:
         return JSONResponse(status_code=400, content={"error": {
             "message": "A cost bound is unavailable for this request shape",
             "type": "invalid_request_error", "code": "shared_cost_unbounded"}})
+    tenant_fallback = (shared_budget or {}).get("tenant_fallback_usd")
+    if tenant_fallback is not None and (
+            not REQUEST_ALLOWANCES_ENABLED or "request_allowance" not in (published_route or {})):
+        return JSONResponse(status_code=503, content={"error": {
+            "message": "Request allowance is unavailable", "type": "server_error",
+            "code": "request_allowance_unavailable"}})
     shared_allowance = key_limits.get("shared_allowance")
     if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
@@ -4458,7 +4464,8 @@ async def proxy(path: str, request: Request) -> Response:
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
-                strict=shared_budget.get("require_allowance", False))
+                strict=shared_budget.get("require_allowance", False),
+                fallback=tenant_fallback)
             admission_scope = scope
             allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
@@ -4483,7 +4490,11 @@ async def proxy(path: str, request: Request) -> Response:
             return JSONResponse(status_code=503, content={"error": {
                 "message": "key budget state is temporarily unavailable",
                 "type": "server_error", "code": "key_budget_unavailable"}})
-        if not allowed:
+        if not allowed and tenant_fallback is not None:
+            # A request slot can still authorize tenant credentials. A zero
+            # envelope must never authorize a managed attempt, even a free one.
+            reservation = None
+        elif not allowed:
             kind = "shared" if shared_exhausted else "key"
             code = f"{kind}_budget_exhausted"
             limit = (shared_budget["monthly_budget_usd"] if shared_exhausted and shared_budget
@@ -4530,20 +4541,25 @@ async def proxy(path: str, request: Request) -> Response:
     if REQUEST_ALLOWANCES_ENABLED and published_route is not None and "request_allowance" in published_route:
         headers = None
         try:
-            allowance_id, period_end = await asyncio.to_thread(
-                host_store.reserve_request_allowance, auth["tenant_id"], published_route["request_allowance"])
+            slot = asyncio.create_task(asyncio.to_thread(
+                host_store.reserve_request_allowance, auth["tenant_id"], published_route["request_allowance"]))
+            allowance_id, period_end = await asyncio.shield(slot)
         except host_store.InvalidRequestAllowance:
             rejection = (503, "request_allowance_unavailable", "Request allowance is unavailable")
         except Exception:
             _metric_store_error("request_allowance")
             rejection = (503, "request_allowance_unavailable", "Request allowance is unavailable")
-        except BaseException:
+        except asyncio.CancelledError:
+            def release_slot(done):
+                if not done.cancelled() and done.exception() is None and done.result()[0]:
+                    host_store.settle_request_allowance_async(done.result()[0], False)
+            slot.add_done_callback(release_slot)
             _settle_reservation(0.0)
             _capacity_release()
             raise
         else:
             rejection = None
-            if allowance_id is None:
+            if allowance_id is None and (tenant_fallback is None or reservation is None):
                 rejection = (429, "request_allowance_exhausted", "Tenant request allowance exhausted")
                 headers = {"Retry-After": str(max(1, math.ceil(period_end - time.time())))}
         if rejection:
@@ -4595,12 +4611,31 @@ async def proxy(path: str, request: Request) -> Response:
     upstream_started = False
 
     def _finish():
-        nonlocal capacity_released, decision_trace
+        nonlocal capacity_released, decision_trace, shared_charge, usage_cost_details
         if capacity_released:
             return
         capacity_released = True
+        consume_slot = response_served and 200 <= status < 300 and not upstream_error
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         try:
+            if tenant_fallback is not None:
+                # The attempt envelope includes failed attempts and conservative
+                # estimates. Only the serving credential determines settlement.
+                origin = (usage_cost_details or {}).get("credential_origin") if consume_slot and provider else None
+                consume_slot = origin == "tenant" and allowance_id is not None
+                shared_charge = Decimal(0)
+                outcome = "none"
+                if consume_slot:
+                    outcome = "request_allowance"
+                elif origin == "tenant" and reservation:
+                    outcome, shared_charge = "tenant_fallback", tenant_fallback
+                elif origin == "managed" and reservation:
+                    measured = exact_costs.get("winning_inference_cost_usd_exact")
+                    if measured is not None:
+                        outcome, shared_charge = "managed", Decimal(measured)
+                    else:
+                        outcome = "unmeasured"
+                usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
             if published_route:
                 decision_trace = {**(decision_trace or {}), 'route': requested_route,
                                   'route_revision': published_route['revision'],
@@ -4660,14 +4695,16 @@ async def proxy(path: str, request: Request) -> Response:
                                         else reservation["amount"] if reservation else None)
             finally:
                 if allowance_id is not None:
-                    host_store.settle_request_allowance_async(
-                        allowance_id, response_served and 200 <= status < 300 and not upstream_error)
+                    host_store.settle_request_allowance_async(allowance_id, consume_slot)
                 _capacity_release()
 
     try:
         # Built inside the try so a failure here still reaches _finish, which
         # releases the capacity permit and the budget reservation.
-        upstream_url = UPSTREAM + (shared_cost.PATH if shared_budget else f"/{path}")
+        # Select authorization by a private path. Older routers fail closed
+        # and callers cannot opt themselves in through a forwarded header.
+        budget_path = shared_cost.ORIGIN_PATH if tenant_fallback is not None else shared_cost.PATH
+        upstream_url = UPSTREAM + (budget_path if shared_budget else f"/{path}")
         if request.url.query and not shared_budget:
             upstream_url += f"?{request.url.query}"
 
@@ -4704,7 +4741,7 @@ async def proxy(path: str, request: Request) -> Response:
             except Exception:
                 pass
         if shared_budget:
-            headers[shared_cost.LIMIT_HEADER] = str(reservation["amount"])
+            headers[shared_cost.LIMIT_HEADER] = str(admission_hold if tenant_fallback is not None else amount)
             headers[shared_cost.EXPIRY_HEADER] = str(shared_expiry)
         upstream_req = _client.build_request(request.method, upstream_url, content=body, headers=headers)
         upstream_started = True

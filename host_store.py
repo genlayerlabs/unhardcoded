@@ -2356,7 +2356,8 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
                  **({"admission_scope": row[-4], "admission_hold_usd": row[-3],
                      **({"admission_charge_usd": row[-2]} if row[-2] is not None else {})}
                     if row[-4] is not None else {}),
-                 **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS}}
+                 **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS},
+                 **({"settlement": row[-1]["settlement"]} if "settlement" in (row[-1] or {}) else {})}
                 for row in rows
             ],
             "next_after_id": next_after_id, "watermark_ts": watermark}
@@ -2473,7 +2474,8 @@ def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd:
 def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_limit: Decimal | None,
                           scope: str, scope_limit: Decimal | None, ceiling: Decimal,
                           reservation_id: str, ttl_s: float, *,
-                          flat: bool = False, strict: bool = False
+                          flat: bool = False, strict: bool = False,
+                          fallback: Decimal | None = None
                           ) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge both limits, using PostgreSQL UTC time when period is omitted.
 
@@ -2485,13 +2487,19 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     With `strict`, a scope with no account row, no allowance, or an expired
     allowance (PostgreSQL clock) is refused instead of admitted uncapped.
 
+    With fallback, try the smaller fixed hold under the same locks if the
+    ceiling does not fit. Never authorize a fraction of the fixed charge.
+
     Returns the refusal (or None), the store status, the scope's committed
     spend, and the amount held for the call."""
+    if fallback is not None and not 0 < fallback <= ceiling:
+        raise ValueError("invalid fallback hold")
     budgets = [(f"s:{scope}", None if flat else scope_limit, f"{reservation_id}:scope")]
     if key_limit is not None:
         budgets.insert(0, (subject, key_limit, reservation_id))
     rejected, ok, spent, _, held = _reserve_budgets(
-        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict)
+        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict,
+        fallback=fallback)
     return rejected, ok, spent, held
 
 
@@ -2544,7 +2552,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
 
 @_wide
 def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
-                     flat=False, strict=False):
+                     flat=False, strict=False, fallback=None):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2561,6 +2569,11 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     " AND allowance_expires_at <= EXTRACT(EPOCH FROM statement_timestamp())"
                     " FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s",
                     (amount, tenant_id, scope_subject)).fetchone()
+                over_limit = bool(account and account[2])
+                if (fallback is not None and over_limit and account[0]
+                        and account[1] + fallback <= account[0]):
+                    amount = fallback
+                    over_limit = False
                 if flat:
                     # Fail closed until an allowance is set; zero refuses even when
                     # a negative correction makes committed spend negative.
@@ -2573,9 +2586,9 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     # one are all refused. The clock is the database's, so no
                     # replica can keep admitting on a stale allowance.
                     exhausted = (account is None or account[0] is None or bool(account[3])
-                                 or bool(account[2]))
+                                 or over_limit)
                 else:
-                    exhausted = bool(account and account[2])
+                    exhausted = over_limit
                 if exhausted:
                     return (SHARED_ALLOWANCE_EXHAUSTED, True,
                             account[1] if account else Decimal(0), Decimal(0), Decimal(0))
@@ -2614,6 +2627,8 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                         key).fetchone()[0]
                 if limit is not None:
                     limit = Decimal(str(limit))
+                    if fallback is not None and spent + reserved + amount > limit:
+                        amount = fallback
                     if not limit or spent + reserved + amount > limit:
                         return subject, True, spent, reserved, Decimal(0)
                 accepted.append((key, reservation_id, reserved))
