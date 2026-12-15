@@ -8,7 +8,6 @@ attributes; every test starts from reset_for_tests().
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 from pathlib import Path
 

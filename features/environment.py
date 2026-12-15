@@ -15,7 +15,6 @@ Run: nix-shell -p "python3.withPackages(ps: with ps; [behave requests])" \
 """
 
 import os
-import json
 import requests
 
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8080")

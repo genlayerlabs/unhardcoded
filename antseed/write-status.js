@@ -14,7 +14,7 @@ const PID = process.env.ANTSEED_BUYER_PID || 'antseed';
 let d;
 try {
   d = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-} catch (e) {
+} catch {
   process.exit(2);
 } // not JSON
 if (d === null || typeof d !== 'object') process.exit(3); // JSON but not a status

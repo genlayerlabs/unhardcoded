@@ -6,7 +6,6 @@ that persists + applies (POST /dashboard/api/provider-keys/add).
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import host_store  # noqa: E402
 import provider_overlay as po  # noqa: E402
 from llm_router_host import LLMRouterHost  # noqa: E402
 from shim import create_app  # noqa: E402

@@ -294,22 +294,25 @@ def test_provider_and_connection_rollups_match_python_fold(host_store_clean, mon
 
 def test_cost_backfill_is_idempotent_and_scoped_to_null_rows(host_store_clean):
     prices = {("fam-a", "prov-x"): {"input": 2.0, "output": 10.0}}
-    mk = lambda i, **kw: host_store.insert_call(
-        {  # noqa: E731
-            "ts": BASE_TS + i,
-            "usage_event_id": f"bf-{i}",
-            "caller": "acme",
-            "provider": kw.get("provider", "prov-x"),
-            "model_family": kw.get("family", "fam-a"),
-            "status": 200,
-            "tokens_in": 1_000_000,
-            "tokens_out": 100_000,
-            "tokens_total": 1_100_000,
-            "key_sha256": SHA["acme"],
-            "cost_usd": kw.get("cost"),
-            "cost_basis": kw.get("basis"),
-        }
-    )
+
+    def mk(i, **kw):
+        return host_store.insert_call(
+            {
+                "ts": BASE_TS + i,
+                "usage_event_id": f"bf-{i}",
+                "caller": "acme",
+                "provider": kw.get("provider", "prov-x"),
+                "model_family": kw.get("family", "fam-a"),
+                "status": 200,
+                "tokens_in": 1_000_000,
+                "tokens_out": 100_000,
+                "tokens_total": 1_100_000,
+                "key_sha256": SHA["acme"],
+                "cost_usd": kw.get("cost"),
+                "cost_basis": kw.get("basis"),
+            }
+        )
+
     mk(0)  # NULL + priceable
     mk(1)  # NULL + priceable
     mk(2, provider="prov-z", family="fam-c")  # NULL + no price entry

@@ -11,12 +11,12 @@ OpenAI-compat / Codex-Responses / Anthropic usage shapes.
 from __future__ import annotations
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from decimal import Decimal
 from shim import _executed_cost_usd  # noqa: E402
 from llm_router_host import _cached_tokens  # noqa: E402
 

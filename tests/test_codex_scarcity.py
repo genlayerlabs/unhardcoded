@@ -16,7 +16,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import sources.codex as cx  # noqa: E402
 from sources.codex import CodexSource  # noqa: E402
 
 

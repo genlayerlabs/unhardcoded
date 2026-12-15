@@ -1196,7 +1196,6 @@ def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
 
 
 def test_ledger_row_survives_unusable_charge_metadata_and_keeps_wide_values(host_store_clean):
-    from decimal import Decimal
 
     store = host_store_clean
     now = int(time.time())

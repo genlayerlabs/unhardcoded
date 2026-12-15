@@ -1,7 +1,6 @@
 import asyncio
 import copy
 import json
-import time
 from pathlib import Path
 
 import httpx
@@ -399,7 +398,6 @@ async def test_openrouter_discovery_adds_decisions_without_losing_chat_on_failur
 async def test_antseed_discovery_preserves_peer_controls_and_fails_closed(
     host_store_clean, monkeypatch
 ):
-    import host_store
     import settings
     from conftest import seed_buyer_status, seed_peer_offers
 

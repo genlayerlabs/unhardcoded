@@ -9,10 +9,10 @@ import pytest
 from provider_adapters.openai_compatible import make_async_call_provider, stream_openai_compatible
 from provider_adapters.diagnostics import ProviderTiming, bounded_diagnostics, upstream_metadata
 from tests.test_antseed_concurrency import _req
-from tests.test_streaming import FakeStreamClient, FakeStreamResponse, _openai_lines, OPENAI_REQ
+from tests.test_streaming import FakeStreamClient, FakeStreamResponse, OPENAI_REQ
 from shim import _openai_usage
 from host_store import routing_summary
-from tests.test_reasoning_controls import host
+from tests.test_reasoning_controls import host as host
 from tests.test_compact import _PIN
 from shim import ChatRequest, _request_to_contract, create_app
 from fastapi.testclient import TestClient

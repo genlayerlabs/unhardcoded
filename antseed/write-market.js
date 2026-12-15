@@ -46,7 +46,7 @@ function posIntOrNull(v) {
 let fresh;
 try {
   fresh = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-} catch (e) {
+} catch {
   process.exit(2);
 } // not JSON
 if (fresh === null || typeof fresh !== 'object' || !Array.isArray(fresh.peers)) process.exit(3); // JSON but not a dump

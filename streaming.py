@@ -33,7 +33,7 @@ from provider_adapters.common import (
 # adapter leaf (it shares _prepare_openai_call); re-exported here so the dispatcher
 # and shim keep their import site. This module → provider_adapters (the allowed
 # direction); the adapter leaf never imports back (no cycle).
-from provider_adapters.openai_compatible import stream_openai_compatible
+from provider_adapters.openai_compatible import stream_openai_compatible as stream_openai_compatible
 
 Emit = Callable[[str], Awaitable[None]]
 

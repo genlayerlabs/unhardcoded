@@ -1,5 +1,7 @@
 """Generic + specific step definitions for the unhardcoded user-flow suite."""
 
+import os as _os
+
 import json
 import requests
 from behave import given, when, then
@@ -263,7 +265,6 @@ def step_text_contains(context, sub):
 
 
 # ---- ollama provider steps (ollama_routing.feature) -----------------------
-import os as _os
 
 # the tiny model the compose `ollama` sidecar pulls (see compose.yml).
 OLLAMA_LOCAL_MODEL = "qwen2.5:0.5b"

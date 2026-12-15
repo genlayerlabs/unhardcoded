@@ -12,7 +12,7 @@ from provider_adapters.openai_compatible import (
 )
 from shim import create_app
 from tests.test_compact import _PIN
-from tests.test_reasoning_controls import host
+from tests.test_reasoning_controls import host as host
 from tests.test_streaming import _openai_lines
 
 RELAY_BASE = "http://127.0.0.1:8765/relay/v1"

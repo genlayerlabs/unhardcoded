@@ -1351,7 +1351,7 @@ def _fold_route_outcome(request: dict, result: dict, session: "str | None" = Non
     # peer_id), so OpenRouter/OpenAI is comparable to a peer's. The engine no
     # longer folds reliability for ANY route (#15), so the host folds it for all
     # of them — not just marketplace — and the market perf view reads it back.
-    rkey = _route_reliability.route_key(pid, fam, peer_id or pid)
+    _route_reliability.route_key(pid, fam, peer_id or pid)
     # #4a/#4c: record the per-ATTEMPT raw observation (every provider call,
     # including failed fallbacks — a grain `calls` lacks). reliability, latency AND
     # learned tool capability are derived on the fly from route_observations, not

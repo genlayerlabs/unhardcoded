@@ -641,7 +641,7 @@ def test_x_rank_unknown_profile_is_400(client):
 
 def _all_pairs(host) -> list[tuple[str, str]]:
     """Every (provider_id, model_family) pair in the loaded catalog."""
-    info = host.info()
+    host.info()
     pairs: list[tuple[str, str]] = []
     # info doesn't expose pairs directly; use rank() on default to enumerate.
     ranked, _ = host.rank({"prompt": "x", "profile": "default"})

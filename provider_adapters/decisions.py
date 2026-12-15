@@ -24,7 +24,10 @@ async def call_decisions(
     from byo_http import buyer_client, is_byo_buyer
 
     started = time.monotonic()
-    latency = lambda: int((time.monotonic() - started) * 1000)
+
+    def latency():
+        return int((time.monotonic() - started) * 1000)
+
     try:
         payload = validate_payload(request.get("decision"))
     except (ValueError, TypeError):

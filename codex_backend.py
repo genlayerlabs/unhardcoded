@@ -386,7 +386,6 @@ def make_codex_async_call_provider(
     {"status", "headers" (ratelimit/usage/quota only), "ts"} — polling the
     unofficial endpoint would burn the quota it measures, so observation of
     real traffic is the only safe signal."""
-    import re as _re
     import time
     import httpx
 

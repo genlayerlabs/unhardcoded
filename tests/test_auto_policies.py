@@ -3,7 +3,7 @@
 import pytest
 
 from auto_policies import build_bundle, catalog, compile_policy
-from test_policy_templates import template_host
+from test_policy_templates import template_host as template_host
 
 
 def test_catalog_compiles_and_identity_is_stable(template_host):

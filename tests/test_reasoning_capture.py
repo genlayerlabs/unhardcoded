@@ -4,6 +4,10 @@ import httpx
 import pytest
 from provider_adapters.openai_compatible import make_async_call_provider
 from shim import _router_response_to_openai
+from tests.test_reasoning_controls import host as host
+from tests.test_compact import _PIN
+from fastapi.testclient import TestClient
+from shim import create_app
 from tests.test_streaming import OPENAI_REQ
 
 
@@ -45,12 +49,6 @@ async def test_reasoning_and_usage_survive_adapter_and_public_chat(content, fini
     assert public["choices"][0]["finish_reason"] == finish
     assert public["usage"]["completion_tokens_details"]["reasoning_tokens"] == 15
     assert public["usage"]["cost"] == 0.001
-
-
-from tests.test_reasoning_controls import host
-from tests.test_compact import _PIN
-from fastapi.testclient import TestClient
-from shim import create_app
 
 
 def test_reasoning_survives_real_engine_and_chat_endpoint(host):

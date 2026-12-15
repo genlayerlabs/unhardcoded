@@ -2552,7 +2552,6 @@ async def dashboard_policies(request: Request) -> Response:
     ctx, error = _require_admin_dashboard_auth(request)
     if error:
         return error
-    caller = str(ctx.get("viewer"))
     try:
         runtime = await _fetch_router_runtime()
         live_ranks = await _fetch_live_ranks(_policy_file_profile_names())
@@ -3611,7 +3610,6 @@ async def dashboard_keys(request: Request) -> Response:
     ctx, error = _require_admin_dashboard_auth(request)
     if error:
         return error
-    caller = str(ctx.get("viewer"))
     return JSONResponse(content={"keys": _consumer_key_rows(), "consumers": _consumers()})
 
 
@@ -8131,22 +8129,27 @@ def _stats_snapshot(
         since = _dashboard_timeframe_options(timeframe).get("since")
         cache_key = ("stats", timeframe, selected, key_filter, provider, model)
         if timeframe == "recent":
-            compute = lambda: _stats_history_bundle(
-                since=since,
-                selected=selected,
-                key_filter=key_filter,
-                provider=provider,
-                model=model,
-                recent_only=True,
-            )
+
+            def compute():
+                return _stats_history_bundle(
+                    since=since,
+                    selected=selected,
+                    key_filter=key_filter,
+                    provider=provider,
+                    model=model,
+                    recent_only=True,
+                )
         else:
-            compute = lambda: _analytics_history_bundle(
-                since=int(since or 0),
-                selected=selected,
-                provider=provider,
-                model=model,
-                key_filter=key_filter,
-            )
+
+            def compute():
+                return _analytics_history_bundle(
+                    since=int(since or 0),
+                    selected=selected,
+                    provider=provider,
+                    model=model,
+                    key_filter=key_filter,
+                )
+
         bundle = _snapshot_cached_compute(cache_key, compute)
         agg = bundle["agg"]
         # Surface live in-memory events (dashboard test calls, probes, just-served
