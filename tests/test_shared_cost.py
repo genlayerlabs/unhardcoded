@@ -128,7 +128,7 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     config = tmp_path / "router.lua"
     config.write_text((ROOT / "tests/fixtures/managed.lua").read_text()
                       .replace("http://", "https://")
-                      .replace("profiles=", "fields={bench_intelligence={sort='Num',default=0}}, profiles="))
+                      .replace("profiles", "fields={bench_intelligence={sort='Num',default=0}}, profiles"))
 
     def discover(provider):
         return {"ok": True, "offers": [{
