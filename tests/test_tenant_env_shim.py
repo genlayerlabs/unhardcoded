@@ -151,6 +151,23 @@ def test_tenant_preview_uses_engine_without_provider_call(host, monkeypatch):
     assert seen == []
 
 
+def test_tenant_preview_names_the_mistake_in_a_written_policy(host, monkeypatch):
+    monkeypatch.setattr(cpc, "_client", _FakeCPClient({7: {"OPENAI_API_KEY": "sk-tenant"}}))
+    client = TestClient(create_app(host))
+    headers = {"x-llm-router-tenant": "7", "x-internal-secret": "s3cret"}
+    policy = ["policy", ["cmp", "no_such_field", "ge", 1], ["zero"], ["ordered"], ["id"],
+              ["always", {"action": "abort"}]]
+    reply = client.post("/x/saas/preview", headers=headers, json={"kind": "policy_ir", "policy_ir": policy})
+    assert reply.status_code == 400
+    assert reply.json()["error"]["code"] == "invalid_policy"
+    assert "no_such_field" in reply.json()["error"]["message"]
+    policy[1] = ["family_eq", "primary"]
+    reply = client.post("/x/saas/preview", headers=headers, json={"kind": "policy_ir", "policy_ir": policy})
+    assert [row["family"] for row in reply.json()["ranked"]] == ["primary"]
+    guided = client.post("/x/saas/preview", headers=headers, json={"targets": []})
+    assert guided.status_code == 400 and "code" not in guided.json()["error"]
+
+
 def test_feature_off_rejects_tenant_header(host, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-platform")
     monkeypatch.setattr(cpc, "CONTROL_PLANE_URL", "")
