@@ -107,7 +107,7 @@ def test_a_policy_cannot_lift_the_attempt_limit(tenant_host, xform):  # noqa: F8
 
 @pytest.mark.parametrize("name, value", [
     ("max_tokens", "many"), ("max_tokens", 0), ("max_tokens", 1.5), ("seed", True), ("top_k", "x"),
-    ("temperature", "hot"), ("top_p", True), ("reasoning_effort", 3)])
+    ("temperature", "hot"), ("top_p", True), ("reasoning_effort", 3), ("reasoning_effort", "from_ctx")])
 def test_parameters_have_the_type_the_provider_expects(tenant_host, name, value):  # noqa: F811
     with pytest.raises(ValueError, match=name):
         preview(tenant_host, raw(term(xform=["seq", ["id"], ["when", ["meets_req"], ["set_param", name, value]]])))

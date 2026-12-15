@@ -73,8 +73,8 @@ def _check_parameter(name, value):
         if type(value) is not int or minimum is not None and value < minimum:
             raise PolicyError(f"{name} must be a whole number{'' if minimum is None else f' of at least {minimum}'}.")
     elif name == "reasoning_effort":
-        if not isinstance(value, str):
-            raise PolicyError(f"{name} must be a string.")
+        if not isinstance(value, str) or value == "from_ctx":  # The engine reads "from_ctx" as the seed.
+            raise PolicyError(f"{name} must be an effort level.")
     elif type(value) not in (int, float):
         raise PolicyError(f"{name} must be a number.")
 
