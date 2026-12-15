@@ -1331,6 +1331,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         await _activate_tenant(request)
         return await _until_disconnect(request, _handle_chat, req)
 
+    @app.post(shared_cost.ORIGIN_PATH)
     @app.post(shared_cost.PATH)
     async def bounded_chat(req: ChatRequest, request: Request):
         if not control_plane_client.internal_secret_ok(request.headers) or host._tenant_id is None:
@@ -1352,10 +1353,18 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                                  "invalid_request_error", 400, code="shared_cost_unbounded")
         allowance = shared_cost.Allowance(ceiling, shared_cost_limits, output_tokens)
 
+        tenant_authorized = request.url.path == shared_cost.ORIGIN_PATH
+
         def prepare_call(attempt):
             from provider_adapters.openai_compatible import call_with_cost_allowance
 
-            if attempt.get("provider_id") not in host._tenant_managed:
+            pid = attempt.get("provider_id")
+            if tenant_authorized and pid in host._tenant_allowed and pid not in host._tenant_managed:
+                async def tenant_call(request):
+                    allowance.dispatched = True
+                    return await host.call_configured_provider(request)
+                return tenant_call
+            if pid not in host._tenant_managed or (tenant_authorized and not ceiling):
                 allowance.denial = "shared_cost_unbounded"
                 return None
             prepared = allowance.prepare(attempt)

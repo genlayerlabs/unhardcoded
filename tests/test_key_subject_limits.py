@@ -179,6 +179,8 @@ def test_shared_budget_contract_keeps_zero_and_exact_amounts(monkeypatch):
 
 
 @pytest.mark.parametrize("overrides", [
+    {"tenant_fallback_usd": 0}, {"tenant_fallback_usd": "0.051"},
+    {"tenant_fallback_usd": True}, {"tenant_fallback_usd": "0.0000000000001"},
     {"scope": "g:7"}, {"monthly_budget_usd": -1}, {"monthly_budget_usd": True},
     {"monthly_budget_usd": "0.0000000000001"}, {"max_call_cost_usd": None},
     {"max_call_cost_usd": 0}, {"require_allowance": "yes"}, {"require_allowance": 1},
@@ -1502,3 +1504,30 @@ def test_a_wide_bridge_charge_keeps_its_usage_row_and_settles_exactly(monkeypatc
     state = _allowance_state(client)
     assert state["settled_usd"] == "10000000000000000.000000000001"
     assert state["committed_usd"] == "10000000000000000.000000000001"
+
+
+def test_origin_policy_requires_a_period_and_releases_unserved_holds(host_store_clean, monkeypatch):
+    now = int(time.time())
+    store = host_store_clean
+    client = TestClient(auth_proxy.app)
+    shared = {**_STRICT_SHARED, "tenant_fallback_usd": Decimal("0.02")}
+    store.shared_budget_account(5, "team", change=(0, Decimal("0.05"), Decimal(0), None))
+    upstream = _saas(monkeypatch, limits={"shared_budget": shared})
+    monkeypatch.setattr(auth_proxy, "REQUEST_ALLOWANCES_ENABLED", True)
+    assert _post(client).status_code == 503
+    assert not upstream.requests
+
+    period = {"period_start": now - 1, "period_end": now + 3600, "request_count": 1}
+    monkeypatch.setitem(ROUTE, "request_allowance", period)
+    # A successful HTTP exchange and an attempt charge prove no serving origin.
+    for metadata, expected in [({}, "none"), ({"provider": "p", "credential_origin": "managed"}, "unmeasured")]:
+        reply = _JsonResp(shared_charge=0.05)
+        reply._body = json.dumps({"x_router": metadata}).encode()
+        upstream.make = lambda: reply
+        assert _post(client).status_code == 200
+        auth_proxy.drain_settles()
+        assert Decimal(store.shared_budget_account(5, "team")["committed_usd"]) == 0
+        row = store.usage_export("app-a", now=now + 3600)["rows"][-1]
+        assert row["settlement"] == expected
+        assert Decimal(row["admission_charge_usd"]) == 0
+    assert store.reserve_request_allowance(5, period)[0]

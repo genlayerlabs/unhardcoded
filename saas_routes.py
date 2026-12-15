@@ -327,7 +327,7 @@ def install(app, scoped, handle_chat, chat_request):
                     raise ValueError()
             except (ValueError, TypeError):
                 return JSONResponse({"error": {"message": "Invalid project/environment scope"}}, status_code=400)
-        allowed = {shared_cost.PATH, "/v1/chat/completions", "/v1/responses", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
+        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
         if request.url.path not in allowed:
             return JSONResponse({"error": {"message": "Unsupported tenant endpoint"}}, status_code=404)
         # Read current credentials for each request: revocation/rotation is immediate.
@@ -346,7 +346,7 @@ def install(app, scoped, handle_chat, chat_request):
         try:
             host_token = _active.set(child)
             auto_payload = None
-            if request.url.path in ("/v1/chat/completions", "/v1/responses", shared_cost.PATH):
+            if request.url.path in ("/v1/chat/completions", "/v1/responses", shared_cost.PATH, shared_cost.ORIGIN_PATH):
                 try:
                     payload = await request.json()
                     auto_payload = payload.get("_auto_contract") if isinstance(payload, dict) else None
