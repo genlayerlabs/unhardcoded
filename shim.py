@@ -198,6 +198,8 @@ class CompactRequest(BaseModel):
     keep_recent: int = 6          # verbatim tail kept after the seal
     policy_ir: list | None = None  # cheap routing for the summarizer
     max_tokens: int | None = 512
+    timeout_ms: int | None = None
+    first_token_timeout_ms: int | None = None
     decision_policy_ir: list | None = None  # opt-in fragment triage
     target_ratio: float = Field(default=0.1, gt=0, le=1)
     pinned_indices: list[int] | None = None  # default: every user message
@@ -1249,7 +1251,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         (OpenAI token shape, the summarizer call's tokens) and "x_router" (the
         same block _build_x_router puts on chat responses), so a metering proxy
         in front can record the seal's spend instead of a $0 row. Early returns
-        that precede execution made no call and carry neither key."""
+        that precede execution made no call and carry neither key. A failed
+        summarizer call reports its reason as x_router.error."""
         msgs = req.messages or []
         keep = max(1, req.keep_recent)
         if req.decision_policy_ir is not None:
@@ -1295,6 +1298,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             "policy_ir": req.policy_ir or _DEFAULT_COMPACT_POLICY,
             "max_tokens": req.max_tokens or 512,
         }
+        for field in ("timeout_ms", "first_token_timeout_ms"):
+            if getattr(req, field) is not None:
+                contract[field] = getattr(req, field)
         try:
             res = await _execute_with_deadline(host.execute_async(contract))
         except Exception as exc:
@@ -1308,6 +1314,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             if usage:
                 body["usage"] = usage
             body["x_router"] = _build_x_router(res, subscription_providers)
+            if not res.get("ok"):
+                body["x_router"]["error"] = str(res.get("error") or "unknown")
             return body
 
         summary = ((res.get("response") or {}).get("text") or "").strip()

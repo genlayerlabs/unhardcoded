@@ -4304,11 +4304,15 @@ async def proxy(path: str, request: Request) -> Response:
                 "message": "Provide a JSON request object.", "type": "invalid_request_error"}})
         raw_model = payload.get("model") or payload.get("name")
         use_key_default = raw_model in (None, "", "auto")
-        if (request.method != "POST" or path not in {"v1/chat/completions", "v1/responses"}
+        if (request.method != "POST" or path not in {"v1/chat/completions", "v1/responses", "v1/compact"}
                 or not (use_key_default or re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route or ""))):
             return JSONResponse(status_code=400, content={"error": {
                 "message": "Use a published route, for example model='route:production'.",
                 "type": "invalid_request_error", "code": "route_required"}})
+        if path == "v1/compact" and payload.get("decision_policy_ir") is not None:
+            return JSONResponse(status_code=400, content={"error": {
+                "message": "decision_policy_ir is unavailable here: the published route selects the models.",
+                "type": "invalid_request_error", "code": "preference_not_allowed"}})
         from route_contract import apply_contract, PreferenceNotAllowed
         try:
             scope = ({"project_id": auth["project_id"], "environment_id": auth["environment_id"],
@@ -4328,6 +4332,10 @@ async def proxy(path: str, request: Request) -> Response:
         except control_plane_client.RouteUnavailable as exc:
             return JSONResponse(status_code=503, content={"error": {
                 "message": str(exc), "type": "server_error", "code": "route_unavailable"}})
+        if path == "v1/compact" and "_auto_contract" in payload:
+            return JSONResponse(status_code=400, content={"error": {
+                "message": "Automatic routes cannot compact a conversation. Use another route.",
+                "type": "invalid_request_error", "code": "route_not_supported"}})
     if not _route_allowed(caller, requested_route, consumer_meta):
         _record_reject(reason="route_not_allowed", path="/" + path, caller=caller, status=403, route=requested_route)
         _log({"event": "reject", "reason": "route_not_allowed", "caller": caller, "path": "/" + path, "route": requested_route})
@@ -4608,6 +4616,9 @@ async def proxy(path: str, request: Request) -> Response:
     # X-Unhardcoded-Session header covers header-only clients (opencode plugin).
     session_id = request.headers.get("x-unhardcoded-session")
 
+    # A compaction answers 200 both when it needed no model call and when the call failed.
+    compact_noop = compact_failed = False
+
     upstream_started = False
 
     def _finish():
@@ -4615,7 +4626,7 @@ async def proxy(path: str, request: Request) -> Response:
         if capacity_released:
             return
         capacity_released = True
-        consume_slot = response_served and 200 <= status < 300 and not upstream_error
+        consume_slot = response_served and 200 <= status < 300 and not upstream_error and not compact_noop
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         try:
             if tenant_fallback is not None:
@@ -4646,7 +4657,7 @@ async def proxy(path: str, request: Request) -> Response:
                 if key_identity:
                     decision_trace.update(key_id=key_identity['id'], subject=key_identity['subject'])
             no_candidates = False
-            if published_route:
+            if published_route and not compact_noop:
                 route_error, route_trace = responses_stream_outcome or (error_code, decision_trace)
                 no_candidates = not proxy_timeout and route_error in (
                     "no_candidates", "exhausted: no_candidates")
@@ -4691,7 +4702,7 @@ async def proxy(path: str, request: Request) -> Response:
                     _settle_reservation(settled_cost if settled_cost is not None
                                         else None if upstream_started else 0.0)
                 else:
-                    _settle_reservation(settled_cost if settled_cost is not None or status >= 400
+                    _settle_reservation(settled_cost if settled_cost is not None or status >= 400 or compact_failed
                                         else reservation["amount"] if reservation else None)
             finally:
                 if allowance_id is not None:
@@ -4927,6 +4938,13 @@ async def proxy(path: str, request: Request) -> Response:
                     output_usd_per_million = xr.get("output_usd_per_million")
                     if isinstance(xr.get("tokens_cached"), int):
                         tokens_cached = xr["tokens_cached"]
+                if path == "v1/compact" and published_route and status == 200 and isinstance(parsed, dict):
+                    if not isinstance(xr, dict):
+                        compact_noop, cost_usd = True, 0.0
+                    elif xr.get("error"):
+                        compact_failed = upstream_error = True
+                        error_type, error_code = "router_error", str(xr["error"])
+                        error_message = "The conversation was not compacted."
                 usage = parsed.get("usage") if isinstance(parsed, dict) else None
                 if isinstance(parsed, dict):
                     err = parsed.get("error")

@@ -341,7 +341,7 @@ def install(app, scoped, handle_chat, chat_request):
                 return await call_next(request)
             finally:
                 _active.reset(token)
-        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
+        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/v1/compact", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
         if request.url.path not in allowed:
             return JSONResponse({"error": {"message": "Unsupported tenant endpoint"}}, status_code=404)
         # Read current credentials for each request: revocation/rotation is immediate.
