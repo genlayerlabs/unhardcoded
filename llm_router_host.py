@@ -499,8 +499,9 @@ end
 
     def policy_field_schema(self):
         """Build the engine vocabulary shared by admission and editor tooling."""
-        return self.router.ir.fields.schema(self.lua.table(
-            extensions=self.config.fields, tier_order=self.config.tier_order))
+        return self.router.ir.fields.schema(
+            self.lua.table(extensions=self.config.fields, tier_order=self.config.tier_order)
+        )
 
     def _flow_module(self):
         """The core's llm_policy.flow, plus the host's field schema (so each
