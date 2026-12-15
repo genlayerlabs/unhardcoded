@@ -113,9 +113,26 @@ def test_parameters_have_the_type_the_provider_expects(tenant_host, name, value)
         preview(tenant_host, raw(term(xform=["seq", ["id"], ["when", ["meets_req"], ["set_param", name, value]]])))
 
 
+@pytest.mark.parametrize("xform, message", [
+    (["clamp_param", "max_tokens", 1.5, 1.5], "max_tokens"), (["clamp_param", "max_tokens", -5, -1], "max_tokens"),
+    (["clamp_param", "reasoning_effort", 1, 2], "reasoning_effort"), (["jitter", "max_tokens", 3], "max_tokens"),
+    (["jitter", "reasoning_effort", 1], "reasoning_effort"), (["inject_seed", "max_tokens"], "seed")])
+def test_transforms_keep_the_parameter_type(tenant_host, xform, message):  # noqa: F811
+    with pytest.raises(ValueError, match=message):
+        preview(tenant_host, raw(term(xform=xform)))
+
+
+def test_arguments_that_are_not_operations(tenant_host):  # noqa: F811
+    preview(tenant_host, raw(term(xform=["seq", ["filter_text", ["is"]], ["filter_image", ["field"]]])))
+    preview(tenant_host, raw(term(selector=["chain", [{"provider": "openai", "model": "basic"}]])))
+    preview(tenant_host, raw(term(selector=["chain", []])))
+
+
 def test_parameters_are_accepted(tenant_host):  # noqa: F811
     preview(tenant_host, raw(term(xform=["seq", ["set_param", "max_tokens", 400], ["set_param", "temperature", 0],
-                                         ["set_param", "top_p", .5], ["set_param", "reasoning_effort", "low"]])))
+                                         ["set_param", "top_p", .5], ["set_param", "reasoning_effort", "low"],
+                                         ["clamp_param", "max_tokens", 1, 400], ["clamp_param", "top_p", 0, .9],
+                                         ["jitter", "temperature", .2], ["inject_seed", "seed"]])))
 
 
 def test_numbers_survive_postgresql(tenant_host):  # noqa: F811
