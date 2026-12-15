@@ -2058,6 +2058,11 @@ def _cap_ranked(trace):
     if isinstance(ranked, list) and len(ranked) > _TRACE_RANKED_TOP_N:
         trace = {**trace, "ranked": ranked[:_TRACE_RANKED_TOP_N],
                  "ranked_total": len(ranked)}
+    if isinstance(trace.get("ranked"), list):
+        # JSON has no infinity, the score of a model without a known price.
+        trace = {**trace, "ranked": [
+            {**row, "score": None} if isinstance(row, dict) and isinstance(row.get("score"), float)
+            and not math.isfinite(row["score"]) else row for row in trace["ranked"]]}
     rejected = trace.get("rejected")
     if isinstance(rejected, list) and len(rejected) > _TRACE_RANKED_TOP_N:
         reasons = {}

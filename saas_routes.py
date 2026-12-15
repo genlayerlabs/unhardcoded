@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 import control_plane_client as cp
+import raw_policy
 import shared_cost
 
 from llm_router_host import ManagedProviderUnavailable
@@ -232,13 +233,19 @@ def preview(host, intent):
     if isinstance(intent, dict) and intent.get("kind") == "automatic":
         from policy_selection import compile_automatic
         return compile_automatic(host, intent)
-    term = compile_intent(intent)
-    if intent.get("peer_signals"):
-        providers = host.catalog().get("providers", {})
-        if any(providers.get(provider, {}).get("discovery") != "marketplace"
-               for provider in intent["peer_signals"]):
-            raise ValueError("Choose marketplace providers for peer signal settings.")
-    normalized = host.normalize_policy(term, admit=True)
+    if isinstance(intent, dict) and intent.get("kind") == raw_policy.KIND:
+        normalized, timeouts = raw_policy.admit(host, intent)
+        targets = "all"
+    else:
+        term = compile_intent(intent)
+        if intent.get("peer_signals"):
+            providers = host.catalog().get("providers", {})
+            if any(providers.get(provider, {}).get("discovery") != "marketplace"
+                   for provider in intent["peer_signals"]):
+                raise ValueError("Choose marketplace providers for peer signal settings.")
+        normalized = host.normalize_policy(term, admit=True)
+        timeouts = dict.fromkeys(("timeout_ms", "first_token_timeout_ms"), intent.get("timeout_seconds", 8) * 1000)
+        targets = intent["targets"]
     ranked, rejected = host.rank({"policy_ir": normalized["policy_ir"]})
     rows = []
     explained = 0
@@ -259,8 +266,8 @@ def preview(host, intent):
             rows[-1]["score"] = finite(r.get("score"))
             explained += 1
     excluded_targets = set()
-    if intent["targets"] != "all":
-        excluded_targets = set(intent["targets"]) - {r["id"] for r in rows}
+    if targets != "all":
+        excluded_targets = set(targets) - {r["id"] for r in rows}
     reasons = {f"{r.get('provider')}|{r.get('model', r.get('model_family'))}": r.get("reason", "requirements")
                for r in rejected} if excluded_targets else {}
     exclusions = []
@@ -294,9 +301,7 @@ def preview(host, intent):
         task_previews.append({'preference': preference, 'eligible': len(candidates),
             'first': (label(candidates[0]['candidate']['provider_id']) + ' · ' + candidates[0]['candidate']['model_family']) if candidates else None})
     return {**normalized, "ranked": rows, "excluded": exclusions, "warnings": warnings, 'task_previews': task_previews,
-            "execution": {"timeout_ms": intent.get("timeout_seconds", 8) * 1000,
-                          "first_token_timeout_ms": intent.get("timeout_seconds", 8) * 1000,
-                          "task_policies": task_policies}}
+            "execution": {**timeouts, "task_policies": task_policies}}
 
 
 def install(app, scoped, handle_chat, chat_request):
@@ -414,6 +419,8 @@ def install(app, scoped, handle_chat, chat_request):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
             return await asyncio.to_thread(preview, scoped, await request.json())
+        except raw_policy.PolicyError as exc:
+            return JSONResponse({"error": {"message": str(exc), "code": raw_policy.ERROR_CODE}}, status_code=400)
         except (ValueError, TypeError, KeyError) as exc:
             return JSONResponse({"error": {"message": str(exc)}}, status_code=400)
 

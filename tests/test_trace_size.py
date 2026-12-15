@@ -50,3 +50,11 @@ def test_error_surface_bounds_trace_and_keeps_attempt_failure():
     assert len(trace["rejected"]) == 10
     assert trace["rejected_total"] == 460
     assert trace["decision_path"][0]["error_kind"] == "timeout"
+
+
+def test_scores_without_a_finite_value_stay_valid_json():
+    trace = {"ranked": [{"model_family": "a", "score": float("-inf")}, {"model_family": "b", "score": 1.5}]}
+    trimmed = shim._trim_trace(trace)
+    json.dumps(trimmed, allow_nan=False)
+    assert [row["score"] for row in trimmed["ranked"]] == [None, 1.5]
+    assert trace["ranked"][0]["score"] == float("-inf")
