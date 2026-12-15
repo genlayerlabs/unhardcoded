@@ -1,0 +1,1269 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "maxProperties": 64,
+      "properties": {
+        "action": {
+          "enum": [
+            "abort",
+            "disable_provider",
+            "next_candidate",
+            "next_provider_same_model",
+            "retry_same"
+          ]
+        },
+        "attempts": {
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "backoff_ms": {
+          "oneOf": [
+            {
+              "maximum": 60000,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "items": {
+                "maximum": 60000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            {
+              "additionalProperties": {
+                "maximum": 60000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "maxProperties": 16,
+              "type": "object"
+            }
+          ]
+        },
+        "open_breaker_ms": {
+          "type": "number"
+        },
+        "then_action": {
+          "enum": [
+            "abort",
+            "disable_provider",
+            "next_candidate",
+            "next_provider_same_model",
+            "retry_same"
+          ]
+        }
+      },
+      "propertyNames": {
+        "maxLength": 256,
+        "type": "string"
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "BoolField": {
+      "oneOf": [
+        {
+          "const": "breaker_open",
+          "description": "Breaker open. Defaults to false when absent."
+        },
+        {
+          "const": "cache_hot",
+          "description": "Cache hot. Defaults to false when absent."
+        },
+        {
+          "const": "cap_logprobs",
+          "description": "Cap logprobs. Defaults to false when absent."
+        },
+        {
+          "const": "cap_parallel_tools",
+          "description": "Cap parallel tools. Defaults to false when absent."
+        },
+        {
+          "const": "cap_reasoning",
+          "description": "Cap reasoning. Defaults to false when absent."
+        },
+        {
+          "const": "cap_response_format",
+          "description": "Cap response format. Defaults to false when absent."
+        },
+        {
+          "const": "cap_seed",
+          "description": "Cap seed. Defaults to false when absent."
+        },
+        {
+          "const": "cap_structured_outputs",
+          "description": "Cap structured outputs. Defaults to false when absent."
+        },
+        {
+          "const": "cap_tool_choice",
+          "description": "Cap tool choice. Defaults to false when absent."
+        },
+        {
+          "const": "cap_tools",
+          "description": "Cap tools. Defaults to false when absent."
+        },
+        {
+          "const": "disabled",
+          "description": "Disabled. Defaults to false when absent."
+        },
+        {
+          "const": "has_tee",
+          "description": "Has tee. Defaults to false when absent."
+        },
+        {
+          "const": "in_audio",
+          "description": "In audio. Defaults to false when absent."
+        },
+        {
+          "const": "in_file",
+          "description": "In file. Defaults to false when absent."
+        },
+        {
+          "const": "in_image",
+          "description": "In image. Defaults to false when absent."
+        },
+        {
+          "const": "in_video",
+          "description": "In video. Defaults to false when absent."
+        },
+        {
+          "const": "no_log",
+          "description": "No log. Defaults to false when absent."
+        },
+        {
+          "const": "out_decisions",
+          "description": "Out decisions. Defaults to false when absent."
+        },
+        {
+          "const": "out_image",
+          "description": "Out image. Defaults to false when absent."
+        },
+        {
+          "description": "A named provider fact.",
+          "pattern": "^fact:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        }
+      ]
+    },
+    "Capability": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Chain": {
+      "oneOf": [
+        {
+          "items": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "else": {
+                  "properties": {
+                    "provider_id": {
+                      "maxLength": 256,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "provider_id"
+                  ]
+                },
+                "if": {
+                  "properties": {
+                    "provider": {
+                      "not": {
+                        "const": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "provider"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "provider": {
+                      "maxLength": 256,
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "else": {
+                  "properties": {
+                    "model_family": {
+                      "maxLength": 256,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "model_family"
+                  ]
+                },
+                "if": {
+                  "properties": {
+                    "model": {
+                      "not": {
+                        "const": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "model"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "model": {
+                      "maxLength": 256,
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "model": {},
+              "model_family": {},
+              "provider": {},
+              "provider_id": {}
+            },
+            "type": "object"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        {
+          "maxProperties": 64,
+          "type": "object"
+        }
+      ]
+    },
+    "Count": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "FailPlan": {
+      "oneOf": [
+        {
+          "description": "Use this action for every failure.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "always"
+            },
+            {
+              "$ref": "#/$defs/Action"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Replace the action for one failure reason.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "override"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "const": "override"
+              },
+              {
+                "$ref": "#/$defs/FailPlan"
+              },
+              {
+                "$ref": "#/$defs/FailReason"
+              },
+              {
+                "$ref": "#/$defs/Action"
+              }
+            ],
+            "type": "array"
+          }
+        }
+      ]
+    },
+    "FailReason": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Family": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Num": {
+      "type": "number"
+    },
+    "NumField": {
+      "oneOf": [
+        {
+          "const": "bench_agentic",
+          "description": "Bench agentic. Defaults to 0 when absent."
+        },
+        {
+          "const": "bench_agentic_rank",
+          "description": "Bench agentic rank. Defaults to 1000000000.0 when absent."
+        },
+        {
+          "const": "bench_arena",
+          "description": "Bench arena. Defaults to 0 when absent."
+        },
+        {
+          "const": "bench_arena_rank",
+          "description": "Bench arena rank. Defaults to 1000000000.0 when absent."
+        },
+        {
+          "const": "bench_coding",
+          "description": "Bench coding. Defaults to 0 when absent."
+        },
+        {
+          "const": "bench_coding_rank",
+          "description": "Bench coding rank. Defaults to 1000000000.0 when absent."
+        },
+        {
+          "const": "bench_intelligence",
+          "description": "Bench intelligence. Defaults to 0 when absent."
+        },
+        {
+          "const": "bench_intelligence_rank",
+          "description": "Bench intelligence rank. Defaults to 1000000000.0 when absent."
+        },
+        {
+          "const": "context",
+          "description": "Context. Defaults to 0 when absent."
+        },
+        {
+          "const": "credits",
+          "description": "Credits. Defaults to 0 when absent."
+        },
+        {
+          "const": "latency_ms",
+          "description": "Latency ms. Defaults to infinity when absent."
+        },
+        {
+          "const": "peer_latency_ms",
+          "description": "Peer latency ms. Defaults to -1 when absent."
+        },
+        {
+          "const": "peer_price_in",
+          "description": "Peer price in. Defaults to -1 when absent."
+        },
+        {
+          "const": "peer_price_out",
+          "description": "Peer price out. Defaults to -1 when absent."
+        },
+        {
+          "const": "peer_reputation_score",
+          "description": "Peer reputation score. Defaults to -1 when absent."
+        },
+        {
+          "const": "peer_seller_stake_ants",
+          "description": "Peer seller stake ants. Defaults to -1 when absent."
+        },
+        {
+          "const": "peer_success_rate",
+          "description": "Peer success rate. Defaults to -1 when absent."
+        },
+        {
+          "const": "price_in",
+          "description": "Price in. Defaults to infinity when absent."
+        },
+        {
+          "const": "price_out",
+          "description": "Price out. Defaults to infinity when absent."
+        },
+        {
+          "const": "reputation_score",
+          "description": "Reputation score. Defaults to 0 when absent."
+        },
+        {
+          "const": "success_rate",
+          "description": "Success rate. Defaults to 1 when absent."
+        },
+        {
+          "const": "tok_s",
+          "description": "Tok s. Defaults to 0 when absent."
+        }
+      ]
+    },
+    "ParamName": {
+      "enum": [
+        "first_token_timeout_ms",
+        "frequency_penalty",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning_effort",
+        "seed",
+        "temperature",
+        "timeout_ms",
+        "top_k",
+        "top_p"
+      ]
+    },
+    "Policy": {
+      "oneOf": [
+        {
+          "description": "Filter, score, select, transform and handle failures.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "policy"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 6,
+            "prefixItems": [
+              {
+                "const": "policy"
+              },
+              {
+                "$ref": "#/$defs/Pred"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              },
+              {
+                "$ref": "#/$defs/Selector"
+              },
+              {
+                "$ref": "#/$defs/Xform"
+              },
+              {
+                "$ref": "#/$defs/FailPlan"
+              }
+            ],
+            "type": "array"
+          }
+        }
+      ]
+    },
+    "Pred": {
+      "oneOf": [
+        {
+          "description": "Require all predicates.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "and"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/Pred"
+            },
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "and"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Reject every candidate.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "bot"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Compare a numeric field with a constant.",
+          "items": false,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "const": "cmp"
+            },
+            {
+              "$ref": "#/$defs/NumField"
+            },
+            {
+              "$ref": "#/$defs/Rel"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Match a model family.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "family_eq"
+            },
+            {
+              "$ref": "#/$defs/Family"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Require a named capability.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "has_cap"
+            },
+            {
+              "$ref": "#/$defs/Capability"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Test a boolean field.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "is"
+            },
+            {
+              "$ref": "#/$defs/BoolField"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Check the request requirements.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "meets_req"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Require at least this tier.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "min_tier"
+            },
+            {
+              "$ref": "#/$defs/Tier"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Invert a predicate.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "not"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "not"
+              },
+              {
+                "$ref": "#/$defs/Pred"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Require at least one predicate.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "or"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/Pred"
+            },
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "or"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Match a provider ID.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "provider_eq"
+            },
+            {
+              "$ref": "#/$defs/Provider"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Check the requested routing scope.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "scope_matches"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Match the serving peer or direct provider.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "served_by_eq"
+            },
+            {
+              "$ref": "#/$defs/ServedBy"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Match a provider tier.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "tier_eq"
+            },
+            {
+              "$ref": "#/$defs/Tier"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Accept every candidate.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "top"
+            }
+          ],
+          "type": "array"
+        }
+      ]
+    },
+    "Provider": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Recipe": {
+      "oneOf": [
+        {
+          "items": {
+            "oneOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "maxProperties": 64,
+                "propertyNames": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "maxItems": 0,
+                "type": "array"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        {
+          "maxProperties": 64,
+          "type": "object"
+        }
+      ]
+    },
+    "Rel": {
+      "enum": [
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ]
+    },
+    "Scalar": {
+      "maxLength": 256,
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "Scorer": {
+      "oneOf": [
+        {
+          "description": "Sum scores.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "add"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/Scorer"
+            },
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "add"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Bound the score between two values.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "clamp"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "const": "clamp"
+              },
+              {
+                "$ref": "#/$defs/Num"
+              },
+              {
+                "$ref": "#/$defs/Num"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Read a numeric field as a score.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "field"
+            },
+            {
+              "$ref": "#/$defs/NumField"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Score zero when the predicate fails.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "gate"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "gate"
+              },
+              {
+                "$ref": "#/$defs/Pred"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Assign a constant score.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "lit"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Subtract the score from one.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "neg"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "neg"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Rescale scores across candidates by their minimum and maximum.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "normalize"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "normalize"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Multiply a score by a constant.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "scale"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "scale"
+              },
+              {
+                "$ref": "#/$defs/Num"
+              },
+              {
+                "$ref": "#/$defs/Scorer"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Assign zero score.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "zero"
+            }
+          ],
+          "type": "array"
+        }
+      ]
+    },
+    "Selector": {
+      "oneOf": [
+        {
+          "description": "Order by descending score.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "argmax"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Try listed provider and model pairs in order.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "chain"
+            },
+            {
+              "$ref": "#/$defs/Chain"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Keep the input order.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "ordered"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Put matching candidates first using the inner ordering.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "prefer"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "prefer"
+              },
+              {
+                "$ref": "#/$defs/Pred"
+              },
+              {
+                "$ref": "#/$defs/Selector"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Sample by rank at the supplied temperature.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "sample"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Keep the first k candidates from the inner ordering.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "top_k"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "top_k"
+              },
+              {
+                "$ref": "#/$defs/Count"
+              },
+              {
+                "$ref": "#/$defs/Selector"
+              }
+            ],
+            "type": "array"
+          }
+        }
+      ]
+    },
+    "ServedBy": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Sym": {
+      "maxLength": 256,
+      "type": "string"
+    },
+    "Tier": {
+      "enum": [
+        "fallback",
+        "marketplace",
+        "partner"
+      ]
+    },
+    "Xform": {
+      "oneOf": [
+        {
+          "description": "Bound a parameter between two values.",
+          "items": false,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "const": "clamp_param"
+            },
+            {
+              "$ref": "#/$defs/ParamName"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Apply a host-registered transformation.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "custom"
+            },
+            {
+              "$ref": "#/$defs/Sym"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Apply an image filter recipe.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "filter_image"
+            },
+            {
+              "$ref": "#/$defs/Recipe"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Apply a text filter recipe.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "filter_text"
+            },
+            {
+              "$ref": "#/$defs/Recipe"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Leave the request unchanged.",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "id"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Set a parameter from the request seed.",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "inject_seed"
+            },
+            {
+              "$ref": "#/$defs/ParamName"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Perturb a numeric parameter.",
+          "items": false,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "const": "jitter"
+            },
+            {
+              "$ref": "#/$defs/ParamName"
+            },
+            {
+              "$ref": "#/$defs/Num"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Apply transformations in order.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "seq"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/Xform"
+            },
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "const": "seq"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        {
+          "description": "Set a request parameter.",
+          "items": false,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "const": "set_param"
+            },
+            {
+              "$ref": "#/$defs/ParamName"
+            },
+            {
+              "$ref": "#/$defs/Scalar"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "description": "Transform only when the predicate holds.",
+          "else": false,
+          "if": {
+            "prefixItems": [
+              {
+                "const": "when"
+              }
+            ],
+            "type": "array"
+          },
+          "then": {
+            "items": false,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "when"
+              },
+              {
+                "$ref": "#/$defs/Pred"
+              },
+              {
+                "$ref": "#/$defs/Xform"
+              }
+            ],
+            "type": "array"
+          }
+        }
+      ]
+    }
+  },
+  "$ref": "#/$defs/Policy",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Engine admission is final. It checks maximum depth (64), total node count (4096), UTF-8 byte length of short strings (256 bytes), finite machine numbers and registration of custom transforms.",
+  "title": "sigma-pol/v2 routing policy"
+}

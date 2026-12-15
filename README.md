@@ -138,6 +138,13 @@ benchmarks/modalities/capabilities (`bench_intelligence`, `in_image`,
 `cap_tools`, …). See the core's `core/docs/SIGMA-POL.md` for the algebra;
 `config.live.lua` declares the host fields and the `default` policy.
 
+Editors can validate `policy_ir` against [the draft 2020-12 schema](policy.schema.json).
+Regenerate it from the pinned engine and `config.live.lua` with
+`python policy_schema.py > policy.schema.json`. For a running router, request
+`GET /x/saas/policy-schema` with the internal secret and tenant headers to include
+its configured fields and tiers. Engine admission remains authoritative for
+resource limits, numeric representation and custom transformations.
+
 See [provider facts](docs/PROVIDER-FACTS.md) for routing on external observations.
 
 ### Blessed policy templates

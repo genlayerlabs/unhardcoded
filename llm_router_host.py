@@ -497,6 +497,11 @@ end
 
     # ---- Σ_flow: composition over Σ_pol ---------------------------------
 
+    def policy_field_schema(self):
+        """Build the engine vocabulary shared by admission and editor tooling."""
+        return self.router.ir.fields.schema(self.lua.table(
+            extensions=self.config.fields, tier_order=self.config.tier_order))
+
     def _flow_module(self):
         """The core's llm_policy.flow, plus the host's field schema (so each
         node's embedded policy admits against config.fields, exactly as a
@@ -504,10 +509,7 @@ end
         if getattr(self, "_flow_mod", None) is None:
             # parens truncate require's (module, loaderdata) to one value
             self._flow_mod = self.lua.eval('(require("llm_policy.flow"))')
-            self._flow_schema = self.lua.eval(
-                "function(cfg, ir) return ir.fields.schema{"
-                " extensions = cfg.fields, tier_order = cfg.tier_order } end"
-            )(self.config, self.router.ir)
+            self._flow_schema = self.policy_field_schema()
         return self._flow_mod
 
     def flow_admit(self, flow_ir) -> dict:

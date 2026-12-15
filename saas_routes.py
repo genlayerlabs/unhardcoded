@@ -9,12 +9,13 @@ import re
 from functools import cache
 
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 import control_plane_client as cp
 import shared_cost
 
 from llm_router_host import ManagedProviderUnavailable
+from policy_schema import render as render_policy_schema
 from provider_connections import connections, credential_names, label
 
 _GOALS = ("reliability", "cost", "speed", "quality")
@@ -453,6 +454,14 @@ def install(app, scoped, handle_chat, chat_request):
                 return JSONResponse(
                     {"error": {"message": "Invalid project/environment scope"}}, status_code=400
                 )
+        # Schema depends only on router configuration. Keep the trusted tenant
+        # gate without fetching credentials or building a tenant VM.
+        if request.url.path == "/x/saas/policy-schema":
+            token = _active.set(scoped.base)
+            try:
+                return await call_next(request)
+            finally:
+                _active.reset(token)
         allowed = {
             shared_cost.PATH,
             shared_cost.ORIGIN_PATH,
@@ -524,6 +533,16 @@ def install(app, scoped, handle_chat, chat_request):
 
     def gate(request):
         return cp.internal_secret_ok(request.headers) and _active.get() is not None
+
+    @cache
+    def schema_bytes():
+        return render_policy_schema(scoped.base).encode()
+
+    @app.get("/x/saas/policy-schema")
+    def policy_schema(request: Request):
+        if not gate(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return Response(schema_bytes(), media_type="application/schema+json")
 
     @app.get("/x/saas/catalog")
     def catalog(request: Request):
