@@ -163,3 +163,21 @@ def test_ingress_to_engine(monkeypatch, calls_log, case):
     finally:
         asyncio.run(control.aclose())
         asyncio.run(router.aclose())
+
+
+def test_an_unchanged_conversation_uses_no_allowance_slot(monkeypatch):
+    require_host_store()
+    settled = []
+    monkeypatch.setattr(auth_proxy, "REQUEST_ALLOWANCES_ENABLED", True)
+    monkeypatch.setattr(host_store, "reserve_request_allowance", lambda *args: ("slot", 0))
+    monkeypatch.setattr(host_store, "settle_request_allowance_async", lambda *args: settled.append(args))
+    _saas(monkeypatch, limits={}, upstream=reply(compacted=False))
+    resolve = cpc.resolve_route
+
+    async def route(*args, **kwargs):
+        return {**await resolve(*args, **kwargs), "request_allowance": {}}
+    monkeypatch.setattr(cpc, "resolve_route", route)
+    assert post().status_code == 200
+    auth_proxy._client = reply(compacted=True, x_router={"provider": "p", "cost_usd": .02})
+    assert post().status_code == 200
+    assert settled == [("slot", False), ("slot", True)]

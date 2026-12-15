@@ -314,3 +314,27 @@ def test_compact_flag_unset_when_input_small(client, host):
         "policy_ir": _PIN})
     assert r.status_code == 200, r.text
     assert r.json()["x_router"]["compact"] is False
+
+
+@pytest.mark.parametrize("content", ['"\\ud83d"', "NaN", '{"deep": Infinity}'])
+def test_compact_refuses_messages_it_cannot_return_before_paying(client, host, monkeypatch, content):
+    async def paid(contract):
+        pytest.fail("the summarizer ran")
+    monkeypatch.setattr(host, "execute_async", paid)
+    turns = ",".join(['{"role": "user", "content": "hi"}'] * 8)
+    r = client.post("/v1/compact", headers={"content-type": "application/json"},
+                    content='{"messages": [%s, {"role": "user", "content": %s}]}' % (turns, content))
+    assert r.status_code == 400
+
+
+def test_compact_tolerates_parts_without_text(client, host):
+    host.set_mock_response("comput3", "hermes-3-405b", _ok("SEALED."))
+    parts = [{"type": "text", "text": None}, {"type": "text", "text": 5}, {"type": "text", "text": "hi"}]
+    r = client.post("/v1/compact", json={"messages": [{"role": "user", "content": parts}] * 8,
+                                         "keep_recent": 2, "policy_ir": _PIN})
+    assert r.status_code == 200 and r.json()["compacted"] is True
+
+
+def test_compact_does_not_replace_an_empty_policy(client):
+    r = client.post("/v1/compact", json={"messages": _long_convo(), "keep_recent": 2, "policy_ir": []})
+    assert r.status_code == 400

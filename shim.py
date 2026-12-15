@@ -260,7 +260,7 @@ def _render_messages(msgs: list[dict]) -> str:
     for m in msgs:
         content = m.get("content")
         if isinstance(content, list):  # multimodal parts -> text only
-            content = " ".join(p.get("text", "") for p in content
+            content = " ".join(p["text"] if isinstance(p.get("text"), str) else "" for p in content
                                if isinstance(p, dict))
         out.append(f"{m.get('role', '?')}: {content}")
     return "\n".join(out)
@@ -1254,6 +1254,11 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         that precede execution made no call and carry neither key. A failed
         summarizer call reports its reason as x_router.error."""
         msgs = req.messages or []
+        try:
+            JSONResponse(msgs)
+        except ValueError:  # NaN or broken Unicode: refuse before paying for a summary we cannot return
+            return _openai_error("messages must contain only valid JSON values and Unicode text",
+                                 "invalid_request_error", 400)
         keep = max(1, req.keep_recent)
         if req.decision_policy_ir is not None:
             from flow_presets.compaction import prepare, finish
@@ -1295,7 +1300,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         contract = {
             "messages": [{"role": "system", "content": _SEAL_SYSTEM},
                          {"role": "user", "content": _render_messages(aged)}],
-            "policy_ir": req.policy_ir or _DEFAULT_COMPACT_POLICY,
+            "policy_ir": _DEFAULT_COMPACT_POLICY if req.policy_ir is None else req.policy_ir,
             "max_tokens": req.max_tokens or 512,
         }
         for field in ("timeout_ms", "first_token_timeout_ms"):
