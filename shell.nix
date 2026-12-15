@@ -8,7 +8,7 @@ pkgs.mkShell {
       lupa httpx fastapi uvicorn pydantic
       boto3
       psycopg psycopg-pool
-      pytest pytest-asyncio
+      pytest pytest-asyncio jsonschema
       behave requests selenium   # e2e (behave drives the live stack at BASE_URL)
     ]))
   ];
