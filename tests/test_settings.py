@@ -3,6 +3,7 @@ Operator settings store: PVC-backed overrides for tunable knobs, validated
 against the schema (unknown keys and out-of-range values are rejected, so a bad
 override can never break ranking). null clears an override back to its default.
 """
+
 from __future__ import annotations
 
 import sys
@@ -19,17 +20,17 @@ import settings  # noqa: E402
 
 @pytest.fixture
 def store(host_store_clean):
-    settings.reload()                       # read the freshly-truncated store
+    settings.reload()  # read the freshly-truncated store
     yield
 
 
 def test_override_roundtrip_and_validation(store):
-    assert settings.get("antseed.offers_top_n") == 3            # schema default
+    assert settings.get("antseed.offers_top_n") == 3  # schema default
     assert settings.get("codex.imputed_price_in") == 5.0
 
     new, errs = settings.validate_and_write({"antseed.offers_top_n": 5})
     assert not errs and new["antseed.offers_top_n"] == 5
-    assert settings.get("antseed.offers_top_n") == 5            # applied live
+    assert settings.get("antseed.offers_top_n") == 5  # applied live
     row = next(k for k in settings.current() if k["key"] == "antseed.offers_top_n")
     assert row["overridden"] and row["value"] == 5 and row["default"] == 3
 
@@ -50,7 +51,9 @@ def test_bad_override_value_falls_back_to_default(store):
     # A malformed stored value is skipped (get_overrides is fail-soft per key),
     # so the schema default wins — a bad override can never break ranking.
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO settings_overrides(key, value, updated_at)"
-                     " VALUES (%s,%s,%s)", ("codex.quota_429_shed", "not json{", 0))
+        conn.execute(
+            "INSERT INTO settings_overrides(key, value, updated_at) VALUES (%s,%s,%s)",
+            ("codex.quota_429_shed", "not json{", 0),
+        )
     settings.reload()
     assert settings.get("codex.quota_429_shed") == 3.0

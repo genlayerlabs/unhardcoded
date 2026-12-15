@@ -60,7 +60,7 @@
 // RECOGNISED pre-RPC failure shape. An unrecognised failure stays `attempted:
 // true`, which means a future @antseed/cli that changes its wording degrades
 // toward the safe answer rather than the expensive one.
-"use strict";
+'use strict';
 
 // A transaction-hash-shaped token. Deliberately GENEROUS — the `0x` is optional
 // and a longer hex run still matches its 64-char prefix — because every extra
@@ -73,37 +73,35 @@ const TX_HASH_RE = /(?:0x)?[0-9a-fA-F]{64}/;
 // there on nothing in the output can rule a broadcast out. Matched case-
 // insensitively against both streams combined.
 const ONCHAIN_STEP_MARKERS = [
-  "depositing usdc",          // ora start text, written to stderr
-  "deposit failed:",          // spinner.fail() — the catch around deposit()
-  "deposited ",               // spinner.succeed()
-  "withdrawing",              // the /withdraw twin
-  "withdraw failed:",
-  "withdrew ",
+  'depositing usdc', // ora start text, written to stderr
+  'deposit failed:', // spinner.fail() — the catch around deposit()
+  'deposited ', // spinner.succeed()
+  'withdrawing', // the /withdraw twin
+  'withdraw failed:',
+  'withdrew ',
 ];
 
 // Phrases that only exist once a transaction exists. Belt and braces behind the
 // hash and the step markers: any one of them forces `attempted: true`.
 const BROADCAST_PHRASES = [
-  "nonce",
-  "already known",
-  "replacement transaction",
-  "underpriced",
-  "dropped or replaced",      // the CLI's own post-broadcast throw
-  "execution reverted",
-  "transactionhash",
-  "transaction hash",
-  "receipt",
-  "confirmations",
-  "eth_sendrawtransaction",
-  "broadcast",
+  'nonce',
+  'already known',
+  'replacement transaction',
+  'underpriced',
+  'dropped or replaced', // the CLI's own post-broadcast throw
+  'execution reverted',
+  'transactionhash',
+  'transaction hash',
+  'receipt',
+  'confirmations',
+  'eth_sendrawtransaction',
+  'broadcast',
 ];
 
 // execFile could not START the process. Node reports these on the error object
 // itself rather than in any stream, so this is structural evidence, not prose:
 // a process that never spawned cannot have signed anything.
-const SPAWN_ERRNOS = new Set([
-  "ENOENT", "EACCES", "EPERM", "ENOTDIR", "ENOEXEC", "E2BIG",
-]);
+const SPAWN_ERRNOS = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'ENOEXEC', 'E2BIG']);
 
 // Failures that happen before the CLI can reach an RPC at all: its own argument
 // guard, and a module graph that would not load. Recognised affirmatively and
@@ -112,26 +110,26 @@ const SPAWN_ERRNOS = new Set([
 // stdout at all means the run got past the point these signatures describe, and
 // a signature appearing anyway is a contradiction we decline to resolve.
 const PRE_RPC_SIGNATURES = [
-  "error: amount must be a positive number",
-  "cannot find module",
-  "err_module_not_found",
-  "module_not_found",
+  'error: amount must be a positive number',
+  'cannot find module',
+  'err_module_not_found',
+  'module_not_found',
 ];
 
 // r is control.js's `run()` result: { code, killed, stdout, stderr }.
 // Returns { attempted, why } — `why` is a short phrase for the ledger, so an
 // operator reading wallet_ops can see WHICH branch decided their row.
 function classifyCliFailure(r) {
-  const stdout = String((r && r.stdout) || "");
-  const stderr = String((r && r.stderr) || "");
+  const stdout = String((r && r.stdout) || '');
+  const stderr = String((r && r.stderr) || '');
   const code = r && r.code;
-  const combined = stdout + "\n" + stderr;
+  const combined = stdout + '\n' + stderr;
   const hay = combined.toLowerCase();
 
   // 1. We SIGTERMed it on the timeout. Says nothing at all about whether it had
   //    already broadcast — that is the entire reason control.js answers 504 here.
   if (r && r.killed) {
-    return { attempted: true, why: "the CLI was killed on the timeout" };
+    return { attempted: true, why: 'the CLI was killed on the timeout' };
   }
 
   // 2. The on-chain step had started. Unconditional: past this marker the output
@@ -139,42 +137,48 @@ function classifyCliFailure(r) {
   //    the post-broadcast failure path).
   const marker = ONCHAIN_STEP_MARKERS.find((m) => hay.includes(m));
   if (marker) {
-    return { attempted: true, why: "the on-chain step had started (" + marker.trim() + ")" };
+    return { attempted: true, why: 'the on-chain step had started (' + marker.trim() + ')' };
   }
 
   // 3. A transaction-hash-shaped token anywhere. Unconditional, whatever else
   //    the output says.
   if (TX_HASH_RE.test(combined)) {
-    return { attempted: true, why: "the output carries a transaction-hash-shaped token" };
+    return { attempted: true, why: 'the output carries a transaction-hash-shaped token' };
   }
 
   // 4. Wording that only exists once a transaction exists.
   const phrase = BROADCAST_PHRASES.find((p) => hay.includes(p));
   if (phrase) {
-    return { attempted: true, why: "the output mentions " + JSON.stringify(phrase) };
+    return { attempted: true, why: 'the output mentions ' + JSON.stringify(phrase) };
   }
 
   // 5. Anything on stdout means the run got past its pre-flight preamble and
   //    into territory this module does not claim to understand.
-  if (stdout.trim() !== "") {
-    return { attempted: true, why: "the CLI produced stdout we do not recognise" };
+  if (stdout.trim() !== '') {
+    return { attempted: true, why: 'the CLI produced stdout we do not recognise' };
   }
 
   // 6. The process never started.
-  if (SPAWN_ERRNOS.has(String(code)) && stderr.trim() === "") {
-    return { attempted: false, why: "execFile could not start the CLI (" + code + ")" };
+  if (SPAWN_ERRNOS.has(String(code)) && stderr.trim() === '') {
+    return { attempted: false, why: 'execFile could not start the CLI (' + code + ')' };
   }
 
   // 7. A recognised pre-RPC failure, with an empty stdout confirming the run
   //    never reached its preamble.
   const sig = PRE_RPC_SIGNATURES.find((s) => hay.includes(s));
   if (sig) {
-    return { attempted: false, why: "the CLI failed before any RPC call (" + JSON.stringify(sig) + ")" };
+    return {
+      attempted: false,
+      why: 'the CLI failed before any RPC call (' + JSON.stringify(sig) + ')',
+    };
   }
 
   // 8. Unrecognised. Silence included: a CLI that exits non-zero saying nothing
   //    is not evidence that it did nothing. The default must never be inverted.
-  return { attempted: true, why: "the failure is unrecognised, so a broadcast cannot be ruled out" };
+  return {
+    attempted: true,
+    why: 'the failure is unrecognised, so a broadcast cannot be ruled out',
+  };
 }
 
 module.exports = {

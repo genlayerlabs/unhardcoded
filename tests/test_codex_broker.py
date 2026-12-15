@@ -37,8 +37,7 @@ def test_broker_requires_internal_token_and_reloads(monkeypatch):
     with TestClient(app) as client:
         assert client.get("/healthz").json() == {"ok": True, "accounts": 1}
         assert client.post("/v1/reload").status_code == 401
-        response = client.post(
-            "/v1/reload", headers={"Authorization": "Bearer internal"})
+        response = client.post("/v1/reload", headers={"Authorization": "Bearer internal"})
     assert response.status_code == 200
     assert response.json() == {"ok": True, "accounts": ["one"]}
     assert store.reload_count == 1
@@ -64,12 +63,13 @@ def test_broker_call_returns_canonical_result_and_sanitized_signals(monkeypatch)
     app = codex_broker.create_app(store=_Store(), token="internal", client=object())
     with TestClient(app) as client:
         response = client.post(
-            "/v1/call", headers={"Authorization": "Bearer internal"},
-            json={"served_model_id": "gpt-test"})
+            "/v1/call",
+            headers={"Authorization": "Bearer internal"},
+            json={"served_model_id": "gpt-test"},
+        )
     assert response.status_code == 200
     assert response.json()["result"]["response"]["text"] == "done"
-    assert response.json()["signals"] == [{
-        "status": 200, "headers": {"x-ratelimit": "9"}, "ts": 1}]
+    assert response.json()["signals"] == [{"status": 200, "headers": {"x-ratelimit": "9"}, "ts": 1}]
 
 
 def test_broker_stream_forwards_deltas_then_one_terminal_result(monkeypatch):
@@ -85,8 +85,10 @@ def test_broker_stream_forwards_deltas_then_one_terminal_result(monkeypatch):
     app = codex_broker.create_app(store=store, token="internal", client=object())
     with TestClient(app) as client:
         response = client.post(
-            "/v1/stream", headers={"Authorization": "Bearer internal"},
-            json={"served_model_id": "gpt-test"})
+            "/v1/stream",
+            headers={"Authorization": "Bearer internal"},
+            json={"served_model_id": "gpt-test"},
+        )
     events = [json.loads(line) for line in response.text.splitlines()]
     assert events[:2] == [
         {"event": "delta", "delta": "hel"},
@@ -101,17 +103,18 @@ def test_broker_stream_forwards_deltas_then_one_terminal_result(monkeypatch):
 async def test_remote_client_call_replays_signals():
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer internal"
-        return httpx.Response(200, json={
-            "result": {"ok": True, "response": {"text": "done"}},
-            "signals": [{"status": 200,
-                         "headers": {"x-ratelimit-remaining": "7"}, "ts": 3}],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "result": {"ok": True, "response": {"text": "done"}},
+                "signals": [{"status": 200, "headers": {"x-ratelimit-remaining": "7"}, "ts": 3}],
+            },
+        )
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     remote = RemoteCodexClient("http://broker", "internal", client=http)
     signals = []
-    result = await remote.call({"served_model_id": "gpt-test"},
-                               observe=signals.append)
+    result = await remote.call({"served_model_id": "gpt-test"}, observe=signals.append)
     await http.aclose()
     assert result["response"]["text"] == "done"
     assert signals[0]["headers"] == {"x-ratelimit-remaining": "7"}
@@ -119,12 +122,22 @@ async def test_remote_client_call_replays_signals():
 
 @pytest.mark.asyncio
 async def test_remote_client_stream_preserves_delta_order_and_result():
-    wire = "\n".join([
-        json.dumps({"event": "delta", "delta": "hel"}),
-        json.dumps({"event": "delta", "delta": "lo"}),
-        json.dumps({"event": "result", "result": {
-            "ok": True, "response": {"text": "hello"}}, "signals": []}),
-    ]) + "\n"
+    wire = (
+        "\n".join(
+            [
+                json.dumps({"event": "delta", "delta": "hel"}),
+                json.dumps({"event": "delta", "delta": "lo"}),
+                json.dumps(
+                    {
+                        "event": "result",
+                        "result": {"ok": True, "response": {"text": "hello"}},
+                        "signals": [],
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
 
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=wire)

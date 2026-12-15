@@ -7,6 +7,7 @@ Cloud: GET https://ollama.com/api/tags (requires auth)
 Authentication methods:
 1. API Key - Uses OLLAMA_API_KEY environment variable (Authorization: Bearer)
 """
+
 from __future__ import annotations
 
 import os
@@ -50,6 +51,7 @@ class OllamaSource:
         """HTTP GET with optional auth headers."""
         if self._client is None:
             import httpx
+
             self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT_S)
         resp = await self._client.get(f"{base_url}{path}", headers=headers)
         if resp.status_code != 200:
@@ -134,13 +136,15 @@ class OllamaSource:
                 "source": "local",
             }
             self._offers.append(offer)
-            prices.append({
-                "provider_id": "ollama",
-                "served_model_id": model_id,
-                "model_family": model_id,
-                "price_in_usd_per_mtok": 0.0,
-                "price_out_usd_per_mtok": 0.0,
-            })
+            prices.append(
+                {
+                    "provider_id": "ollama",
+                    "served_model_id": model_id,
+                    "model_family": model_id,
+                    "price_in_usd_per_mtok": 0.0,
+                    "price_out_usd_per_mtok": 0.0,
+                }
+            )
 
         # Cloud models (subscription, marginal cost = 0)
         for m in self._cloud_models:
@@ -158,13 +162,15 @@ class OllamaSource:
                 "source": "cloud",
             }
             self._offers.append(offer)
-            prices.append({
-                "provider_id": "ollama",
-                "served_model_id": model_id,
-                "model_family": model_id,
-                "price_in_usd_per_mtok": 0.0,
-                "price_out_usd_per_mtok": 0.0,
-            })
+            prices.append(
+                {
+                    "provider_id": "ollama",
+                    "served_model_id": model_id,
+                    "model_family": model_id,
+                    "price_in_usd_per_mtok": 0.0,
+                    "price_out_usd_per_mtok": 0.0,
+                }
+            )
 
         return prices
 

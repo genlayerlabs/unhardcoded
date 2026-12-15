@@ -16,10 +16,15 @@ const timestamps = [midnight - 86400, midnight - 2, midnight, midnight + 2, midn
 
 function settlement(block, cumulative, delta) {
   return {
-    address: channels, blockNumber: hex(block), logIndex: '0x2',
+    address: channels,
+    blockNumber: hex(block),
+    logIndex: '0x2',
     topics: [SETTLED_TOPIC, channelTopic, buyerTopic, '0x' + '0'.repeat(64)],
-    data: '0x' + [cumulative, delta, cumulative, 0n, 160n, 0n]
-      .map((word) => word.toString(16).padStart(64, '0')).join(''),
+    data:
+      '0x' +
+      [cumulative, delta, cumulative, 0n, 160n, 0n]
+        .map((word) => word.toString(16).padStart(64, '0'))
+        .join(''),
   };
 }
 
@@ -44,8 +49,11 @@ async function fixture(t) {
     assert.deepEqual(filter.topics, [SETTLED_TOPIC, null, buyerTopic]);
     assert.equal(filter.address, channels);
     if (!available) throw new Error('logs unavailable');
-    return events.filter((event) => Number(event.blockNumber) >= Number(filter.fromBlock) &&
-      Number(event.blockNumber) <= Number(filter.toBlock));
+    return events.filter(
+      (event) =>
+        Number(event.blockNumber) >= Number(filter.fromBlock) &&
+        Number(event.blockNumber) <= Number(filter.toBlock),
+    );
   }
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
@@ -64,7 +72,14 @@ async function fixture(t) {
   t.after(() => upstream.close());
   const upstreamUrl = 'http://127.0.0.1:' + upstream.address().port;
   const token = 'r'.repeat(32);
-  const server = createSpendServer({ token, rpcUrl: upstreamUrl, buyer, channels, chainId: 8453, clock });
+  const server = createSpendServer({
+    token,
+    rpcUrl: upstreamUrl,
+    buyer,
+    channels,
+    chainId: 8453,
+    clock,
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -74,8 +89,12 @@ async function fixture(t) {
     read: (date) => fetch(url + '/daily-spend?date=' + date, { headers }),
     request: (path, options) => fetch(url + path, options),
     headers,
-    finalize: () => { tip = 4; },
-    failLogs: () => { available = false; },
+    finalize: () => {
+      tip = 4;
+    },
+    failLogs: () => {
+      available = false;
+    },
     calls: () => calls,
   };
 }
@@ -91,20 +110,34 @@ test('one channel settles on both sides of midnight; late finalization fills the
   assert.equal(initial.finalized_through, '2026-11-25T00:00:00.000Z');
   feed.finalize();
   assert.deepEqual(await (await feed.read('2026-11-25')).json(), {
-    buyer, channels, chain_id: 8453, date: '2026-11-25', basis: 'settlement',
-    spend_micro_usdc: '18', complete: true,
+    buyer,
+    channels,
+    chain_id: 8453,
+    date: '2026-11-25',
+    basis: 'settlement',
+    spend_micro_usdc: '18',
+    complete: true,
     finalized_through: '2026-11-26T00:00:00.000Z',
     observed_at: '2026-11-27T00:00:00.000Z',
   });
-  assert.equal((await (await feed.read('2026-11-24')).json()).spend_micro_usdc, before.spend_micro_usdc);
+  assert.equal(
+    (await (await feed.read('2026-11-24')).json()).spend_micro_usdc,
+    before.spend_micro_usdc,
+  );
 });
 
 test('requires the monitoring token, validates the date, and only serves the read endpoint', async (t) => {
   const feed = await fixture(t);
   assert.equal((await feed.request('/daily-spend?date=2026-11-25')).status, 401);
-  assert.equal((await feed.request('/deposit', { method: 'POST', headers: feed.headers })).status, 404);
-  assert.equal((await feed.request('/daily-spend?date=2026-11-25',
-    { method: 'POST', headers: feed.headers })).status, 404);
+  assert.equal(
+    (await feed.request('/deposit', { method: 'POST', headers: feed.headers })).status,
+    404,
+  );
+  assert.equal(
+    (await feed.request('/daily-spend?date=2026-11-25', { method: 'POST', headers: feed.headers }))
+      .status,
+    404,
+  );
   for (const date of ['', '2026-02-30', '2026-11-28', '2026-11-25T00:00:00Z']) {
     assert.equal((await feed.read(date)).status, 400);
   }

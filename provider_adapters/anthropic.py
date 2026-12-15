@@ -1,4 +1,5 @@
 """Anthropic Messages API provider adapter."""
+
 from __future__ import annotations
 
 import json
@@ -35,11 +36,18 @@ def _openai_messages_to_anthropic(
             # An OpenAI tool result -> an Anthropic tool_result block, keyed
             # by the originating tool_use id. Dropping it (the prior bug)
             # broke every multi-turn tool conversation.
-            out.append({"role": "user", "content": [{
-                "type": "tool_result",
-                "tool_use_id": msg.get("tool_call_id"),
-                "content": text,
-            }]})
+            out.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": msg.get("tool_call_id"),
+                            "content": text,
+                        }
+                    ],
+                }
+            )
         elif role == "assistant":
             # An assistant turn may be text, tool_use, or both. A tool-call-only
             # turn has no text and must NOT be dropped, or the following
@@ -49,12 +57,14 @@ def _openai_messages_to_anthropic(
                 blocks.append({"type": "text", "text": text})
             for tc in msg.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                blocks.append({
-                    "type": "tool_use",
-                    "id": tc.get("id"),
-                    "name": fn.get("name") or "",
-                    "input": json_args(fn.get("arguments")),
-                })
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": tc.get("id"),
+                        "name": fn.get("name") or "",
+                        "input": json_args(fn.get("arguments")),
+                    }
+                )
             if not blocks:
                 continue
             # Keep the plain-string shape when it is text-only (what the
@@ -76,12 +86,13 @@ def _openai_tools_to_anthropic(tools: list[dict] | None) -> list[dict] | None:
         name = fn.get("name")
         if not name:
             continue
-        out.append({
-            "name": name,
-            "description": fn.get("description") or "",
-            "input_schema": fn.get("parameters")
-            or {"type": "object", "properties": {}},
-        })
+        out.append(
+            {
+                "name": name,
+                "description": fn.get("description") or "",
+                "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+            }
+        )
     return out or None
 
 
@@ -91,14 +102,16 @@ def _parse_anthropic_response(data: dict, status: int, latency: int) -> dict:
         if block.get("type") == "text" and block.get("text"):
             text_parts.append(block["text"])
         elif block.get("type") == "tool_use":
-            tool_calls.append({
-                "id": block.get("id"),
-                "type": "function",
-                "function": {
-                    "name": block.get("name") or "",
-                    "arguments": json.dumps(block.get("input") or {}),
-                },
-            })
+            tool_calls.append(
+                {
+                    "id": block.get("id"),
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name") or "",
+                        "arguments": json.dumps(block.get("input") or {}),
+                    },
+                }
+            )
     text = "".join(text_parts)
     if not text.strip() and not tool_calls:
         return _err("bad_response", status, latency, "empty assistant content")
@@ -114,7 +127,8 @@ def _parse_anthropic_response(data: dict, status: int, latency: int) -> dict:
             "tokens_out": usage.get("output_tokens"),
             "tokens_total": (
                 (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-                if usage else None
+                if usage
+                else None
             ),
             # cache reads bill at a fraction — without this the meter (and
             # the cost discount) is blind to the cache the router now
@@ -136,18 +150,15 @@ def _tag_last_message(messages: list[dict]) -> None:
     last = messages[-1]
     content = last.get("content")
     if isinstance(content, str):
-        last["content"] = [{"type": "text", "text": content,
-                            "cache_control": dict(CACHE_CONTROL)}]
+        last["content"] = [{"type": "text", "text": content, "cache_control": dict(CACHE_CONTROL)}]
     elif isinstance(content, list) and content and isinstance(content[-1], dict):
         content[-1]["cache_control"] = dict(CACHE_CONTROL)
 
 
 def _anthropic_request(request: dict, token: str, extra_headers: dict) -> tuple[str, dict, dict]:
-    messages, system = _openai_messages_to_anthropic(
-        request.get("messages") or [])
+    messages, system = _openai_messages_to_anthropic(request.get("messages") or [])
     body: dict[str, Any] = {
-        "model": (request.get("offer") or {}).get("wire_model_id")
-        or request["served_model_id"],
+        "model": (request.get("offer") or {}).get("wire_model_id") or request["served_model_id"],
         "messages": messages,
         "max_tokens": request.get("max_tokens") or 4096,
     }
@@ -155,8 +166,7 @@ def _anthropic_request(request: dict, token: str, extra_headers: dict) -> tuple[
         # Prompt-cache breakpoint on the system block (#74): anthropic caching
         # is opt-in per request — without markers every call re-pays the whole
         # conversation prefix at full input price (cache reads bill ~10%).
-        body["system"] = [{"type": "text", "text": system,
-                           "cache_control": dict(CACHE_CONTROL)}]
+        body["system"] = [{"type": "text", "text": system, "cache_control": dict(CACHE_CONTROL)}]
     _tag_last_message(messages)
     if request.get("temperature") is not None:
         body["temperature"] = request["temperature"]
@@ -169,10 +179,7 @@ def _anthropic_request(request: dict, token: str, extra_headers: dict) -> tuple[
         "anthropic-version": "2023-06-01",
         **extra_headers,
     }
-    url = (
-        (request.get("base_url") or "https://api.anthropic.com/v1").rstrip("/")
-        + "/messages"
-    )
+    url = (request.get("base_url") or "https://api.anthropic.com/v1").rstrip("/") + "/messages"
     return url, body, headers
 
 
@@ -215,10 +222,7 @@ async def stream_anthropic(
                     "type": "function",
                     "function": {
                         "name": block.get("name") or "",
-                        "arguments": (
-                            json.dumps(block.get("input"))
-                            if block.get("input") else ""
-                        ),
+                        "arguments": (json.dumps(block.get("input")) if block.get("input") else ""),
                     },
                 }
         elif etype == "content_block_delta":
@@ -233,11 +237,14 @@ async def stream_anthropic(
                 acc.saw_output = True
                 if acc.tool_calls is None:
                     acc.tool_calls = {}
-                tc = acc.tool_calls.setdefault(idx, {
-                    "id": None,
-                    "type": "function",
-                    "function": {"name": "", "arguments": ""},
-                })
+                tc = acc.tool_calls.setdefault(
+                    idx,
+                    {
+                        "id": None,
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    },
+                )
                 if delta.get("partial_json"):
                     tc["function"]["arguments"] += delta["partial_json"]
             elif str(delta.get("type") or "").endswith("_delta"):
@@ -249,13 +256,23 @@ async def stream_anthropic(
         elif etype == "error":
             e = ev.get("error") or {}
             msg = e.get("message") or str(e or ev)
-            return _err(classify_provider_error(acc.status, msg, request.get("error_map"), ev), acc.status,
-                        acc.latency(), msg[:500])
+            return _err(
+                classify_provider_error(acc.status, msg, request.get("error_map"), ev),
+                acc.status,
+                acc.latency(),
+                msg[:500],
+            )
         return None
 
     acc, error = await drive_http_sse(
-        client=client, url=url, body=body, headers=headers, timeout=timeout,
-        request=request, on_event=_on_event)
+        client=client,
+        url=url,
+        body=body,
+        headers=headers,
+        timeout=timeout,
+        request=request,
+        on_event=_on_event,
+    )
     if error is not None:
         return error
 
@@ -276,7 +293,8 @@ async def stream_anthropic(
             "tokens_out": usage.get("output_tokens"),
             "tokens_total": (
                 (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-                if usage else None
+                if usage
+                else None
             ),
             # cache_read_input_tokens rides message_start's usage and
             # survives the acc merge — read it or the stream path loses it
@@ -304,8 +322,13 @@ def make_anthropic_async_call_provider(
             return error
         if request.get("first_token_timeout_ms") is not None:
             return await stream_anthropic(
-                request, ignore_delta, env_get=_env_get, timeout_s=timeout_s,
-                extra_headers=_extra, client=client)
+                request,
+                ignore_delta,
+                env_get=_env_get,
+                timeout_s=timeout_s,
+                extra_headers=_extra,
+                client=client,
+            )
         url, body, headers = _anthropic_request(request, token, _extra)
         timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
         t0 = time.monotonic()

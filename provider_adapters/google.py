@@ -1,4 +1,5 @@
 """Google Gemini generateContent provider adapter."""
+
 from __future__ import annotations
 
 import json
@@ -59,10 +60,19 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[list[dict], dict |
             # it to plain user text (the prior bug) lost the call linkage and
             # broke multi-turn tool conversations.
             name = name_by_id.get(msg.get("tool_call_id")) or msg.get("name") or "tool"
-            contents.append({"role": "user", "parts": [{"functionResponse": {
-                "name": name,
-                "response": _tool_response_payload(text),
-            }}]})
+            contents.append(
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "functionResponse": {
+                                "name": name,
+                                "response": _tool_response_payload(text),
+                            }
+                        }
+                    ],
+                }
+            )
             continue
         if role == "assistant":
             # Carry tool_calls as functionCall parts; a tool-call-only turn has
@@ -72,10 +82,14 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[list[dict], dict |
                 parts.append({"text": text})
             for tc in msg.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                parts.append({"functionCall": {
-                    "name": fn.get("name") or "",
-                    "args": json_args(fn.get("arguments")),
-                }})
+                parts.append(
+                    {
+                        "functionCall": {
+                            "name": fn.get("name") or "",
+                            "args": json_args(fn.get("arguments")),
+                        }
+                    }
+                )
             if parts:
                 contents.append({"role": "model", "parts": parts})
             continue
@@ -92,12 +106,13 @@ def _openai_tools_to_gemini(tools: list[dict] | None) -> list[dict] | None:
         name = fn.get("name")
         if not name:
             continue
-        declarations.append({
-            "name": name,
-            "description": fn.get("description") or "",
-            "parameters": fn.get("parameters")
-            or {"type": "object", "properties": {}},
-        })
+        declarations.append(
+            {
+                "name": name,
+                "description": fn.get("description") or "",
+                "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+            }
+        )
     return [{"functionDeclarations": declarations}] if declarations else None
 
 
@@ -115,19 +130,21 @@ def _parse_gemini_response(data: dict, status: int, latency: int) -> dict:
     if finish == "SAFETY":
         return _err("content_filter", status, latency, "blocked by provider filter")
     text_parts, tool_calls = [], []
-    for part in ((cand.get("content") or {}).get("parts") or []):
+    for part in (cand.get("content") or {}).get("parts") or []:
         if part.get("text"):
             text_parts.append(part["text"])
         if part.get("functionCall"):
             fc = part["functionCall"]
-            tool_calls.append({
-                "id": fc.get("id") or fc.get("name"),
-                "type": "function",
-                "function": {
-                    "name": fc.get("name") or "",
-                    "arguments": json.dumps(fc.get("args") or {}),
-                },
-            })
+            tool_calls.append(
+                {
+                    "id": fc.get("id") or fc.get("name"),
+                    "type": "function",
+                    "function": {
+                        "name": fc.get("name") or "",
+                        "arguments": json.dumps(fc.get("args") or {}),
+                    },
+                }
+            )
     text = "".join(text_parts)
     if not text.strip() and not tool_calls:
         return _err("bad_response", status, latency, "empty assistant content")
@@ -157,8 +174,7 @@ def _google_request(
     *,
     stream: bool = False,
 ) -> tuple[str, dict, dict]:
-    model = (request.get("offer") or {}).get("wire_model_id") \
-        or request["served_model_id"]
+    model = (request.get("offer") or {}).get("wire_model_id") or request["served_model_id"]
     model_path = model if str(model).startswith("models/") else f"models/{model}"
     contents, system = _openai_messages_to_gemini(request.get("messages") or [])
     body: dict[str, Any] = {"contents": contents}
@@ -174,10 +190,9 @@ def _google_request(
     tools = _openai_tools_to_gemini(request.get("tools"))
     if tools:
         body["tools"] = tools
-    base = (
-        request.get("base_url")
-        or "https://generativelanguage.googleapis.com/v1beta"
-    ).rstrip("/")
+    base = (request.get("base_url") or "https://generativelanguage.googleapis.com/v1beta").rstrip(
+        "/"
+    )
     suffix = "streamGenerateContent?alt=sse" if stream else "generateContent"
     # The API key rides the x-goog-api-key header, never the URL query —
     # a `?key=<secret>` URL leaks into error_message/logs/traces on
@@ -206,8 +221,7 @@ async def stream_google(
     token, error = auth_token(request, env_get or os.environ.get, "GEMINI_API_KEY")
     if error is not None:
         return error
-    url, body, headers = _google_request(
-        request, token, dict(extra_headers or {}), stream=True)
+    url, body, headers = _google_request(request, token, dict(extra_headers or {}), stream=True)
     timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
     if client is None:
         client = httpx.AsyncClient()
@@ -218,7 +232,7 @@ async def stream_google(
             acc.usage = chunk["usageMetadata"]
         for cand in chunk.get("candidates") or []:
             acc.finish_reason = cand.get("finishReason") or acc.finish_reason
-            for part in ((cand.get("content") or {}).get("parts") or []):
+            for part in (cand.get("content") or {}).get("parts") or []:
                 if part.get("text"):
                     acc.saw_output = True
                     acc.emitted = True
@@ -229,19 +243,27 @@ async def stream_google(
                     if acc.tool_calls is None:
                         acc.tool_calls = []
                     fc = part["functionCall"]
-                    acc.tool_calls.append({
-                        "id": fc.get("id") or fc.get("name"),
-                        "type": "function",
-                        "function": {
-                            "name": fc.get("name") or "",
-                            "arguments": json.dumps(fc.get("args") or {}),
-                        },
-                    })
+                    acc.tool_calls.append(
+                        {
+                            "id": fc.get("id") or fc.get("name"),
+                            "type": "function",
+                            "function": {
+                                "name": fc.get("name") or "",
+                                "arguments": json.dumps(fc.get("args") or {}),
+                            },
+                        }
+                    )
         return None
 
     acc, error = await drive_http_sse(
-        client=client, url=url, body=body, headers=headers, timeout=timeout,
-        request=request, on_event=_on_event)
+        client=client,
+        url=url,
+        body=body,
+        headers=headers,
+        timeout=timeout,
+        request=request,
+        on_event=_on_event,
+    )
     if error is not None:
         return error
 
@@ -286,8 +308,13 @@ def make_google_async_call_provider(
             return error
         if request.get("first_token_timeout_ms") is not None:
             return await stream_google(
-                request, ignore_delta, env_get=_env_get, timeout_s=timeout_s,
-                extra_headers=_extra, client=client)
+                request,
+                ignore_delta,
+                env_get=_env_get,
+                timeout_s=timeout_s,
+                extra_headers=_extra,
+                client=client,
+            )
         url, body, headers = _google_request(request, token, _extra)
         timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
         t0 = time.monotonic()

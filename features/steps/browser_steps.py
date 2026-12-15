@@ -1,5 +1,6 @@
 """Real-browser (Selenium + headless chromium) steps: prove the dashboard
 actually RENDERS the data, not just that the API returns it."""
+
 import time
 from behave import given, when, then
 
@@ -18,11 +19,11 @@ def _body_text(driver):
 
 def _wait_text(context, text, timeout=40):
     WebDriverWait(context.driver, timeout).until(
-        lambda d: text.lower() in _body_text(d).lower(),
-        message=f"timed out waiting for {text!r}")
+        lambda d: text.lower() in _body_text(d).lower(), message=f"timed out waiting for {text!r}"
+    )
 
 
-@given('I open the dashboard in a browser')
+@given("I open the dashboard in a browser")
 def step_open(context):
     context.driver.get(context.base_url + "/dashboard")
     # NO_AUTH -> goes straight to the app shell (sidebar nav with the tabs).
@@ -45,7 +46,7 @@ def step_click_tab(context, tab):
             except Exception:
                 continue
         time.sleep(0.3)
-    raise AssertionError(f'tab {tab!r} not found/clickable')
+    raise AssertionError(f"tab {tab!r} not found/clickable")
 
 
 @then('I see "{text}" rendered')
@@ -53,38 +54,37 @@ def step_see(context, text):
     _wait_text(context, text)
 
 
-@when('I expand the first Activity row')
+@when("I expand the first Activity row")
 def step_expand_row(context):
     rows = context.driver.find_elements(By.CSS_SELECTOR, "#recent .actRow")
     assert rows, "no Activity rows to expand"
     context.driver.execute_script("arguments[0].click();", rows[0])
     time.sleep(0.5)
-    open_details = context.driver.find_elements(
-        By.CSS_SELECTOR, "#recent .actDetail:not(.hidden)")
+    open_details = context.driver.find_elements(By.CSS_SELECTOR, "#recent .actDetail:not(.hidden)")
     assert open_details, "row did not expand on click"
 
 
-@when('I wait {seconds:d} seconds')
+@when("I wait {seconds:d} seconds")
 def step_wait(context, seconds):
     time.sleep(seconds)
 
 
-@then('an Activity row is still expanded')
+@then("an Activity row is still expanded")
 def step_still_expanded(context):
-    open_details = context.driver.find_elements(
-        By.CSS_SELECTOR, "#recent .actDetail:not(.hidden)")
-    assert open_details, ("an expanded Activity row collapsed by itself "
-                          "(auto-refresh bug regressed)")
+    open_details = context.driver.find_elements(By.CSS_SELECTOR, "#recent .actDetail:not(.hidden)")
+    assert open_details, "an expanded Activity row collapsed by itself (auto-refresh bug regressed)"
 
 
 @then('I do NOT see "{text}" rendered')
 def step_not_see(context, text):
     time.sleep(1.0)
-    assert text.lower() not in _body_text(context.driver).lower(), \
-        f'unexpectedly saw {text!r} on screen'
+    assert text.lower() not in _body_text(context.driver).lower(), (
+        f"unexpectedly saw {text!r} on screen"
+    )
 
 
 @when('I choose the "{label}" agent skill')
 def step_choose_agent_skill(context, label):
     from selenium.webdriver.support.ui import Select
+
     Select(context.driver.find_element(By.ID, "skillSelect")).select_by_visible_text(label)

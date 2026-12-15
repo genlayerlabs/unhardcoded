@@ -1,4 +1,5 @@
 """Exercise a catalog-configured HTTP relay through the router shim."""
+
 import asyncio
 import json
 
@@ -11,7 +12,7 @@ from provider_adapters.openai_compatible import (
 )
 from shim import create_app
 from tests.test_compact import _PIN
-from tests.test_reasoning_controls import host
+from tests.test_reasoning_controls import host as host
 from tests.test_streaming import _openai_lines
 
 RELAY_BASE = "http://127.0.0.1:8765/relay/v1"
@@ -25,8 +26,7 @@ def check_wire(request):
 
 
 def payload(stream=False):
-    return {"policy_ir": _PIN, "stream": stream,
-            "messages": [{"role": "user", "content": "hi"}]}
+    return {"policy_ir": _PIN, "stream": stream, "messages": [{"role": "user", "content": "hi"}]}
 
 
 @pytest.mark.asyncio
@@ -41,20 +41,26 @@ async def test_relay_connection_failure_retries_same_endpoint(host):
 
     request_body = payload()
     request_body["policy_ir"] = [
-        *_PIN[:-1], ["always", {"action": "retry_same", "attempts": 2,
-                                "backoff_ms": 0, "then_action": "abort"}],
+        *_PIN[:-1],
+        [
+            "always",
+            {"action": "retry_same", "attempts": 2, "backoff_ms": 0, "then_action": "abort"},
+        ],
     ]
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as upstream:
         host.set_async_call_hook(make_async_call_provider(client=upstream, env_get=host._env.get))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(host)),
-                                     base_url="http://router") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(host)), base_url="http://router"
+        ) as client:
             response = await client.post("/v1/chat/completions", json=request_body)
     assert response.is_error
     assert len(attempts) >= 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["deadline", "disconnect", "stream_before_delta", "stream_after_delta"])
+@pytest.mark.parametrize(
+    "stop", ["deadline", "disconnect", "stream_before_delta", "stream_after_delta"]
+)
 async def test_cancel_in_flight_relay(host, stop):
     started = asyncio.Event()
     closed = asyncio.Event()
@@ -94,17 +100,28 @@ async def test_cancel_in_flight_relay(host, stop):
             streamed.set()
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(relay)) as upstream:
+
         async def streaming_call(request, emit):
-            return await stream_openai_compatible(request, emit, client=upstream,
-                                                   env_get=host._env.get)
+            return await stream_openai_compatible(
+                request, emit, client=upstream, env_get=host._env.get
+            )
 
         host.set_async_call_hook(make_async_call_provider(client=upstream, env_get=host._env.get))
-        app = create_app(host, streaming_call=streaming_call,
-                         request_deadline_ms=250 if stop == "deadline" else 5000)
-        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-                 "http_version": "1.1", "method": "POST", "scheme": "http",
-                 "path": "/v1/chat/completions", "query_string": b"",
-                 "headers": [(b"content-type", b"application/json")]}
+        app = create_app(
+            host,
+            streaming_call=streaming_call,
+            request_deadline_ms=250 if stop == "deadline" else 5000,
+        )
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        }
         async with asyncio.timeout(3):
             task = asyncio.create_task(app(scope, receive, send))
             try:

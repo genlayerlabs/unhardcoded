@@ -4,6 +4,7 @@ peer's advertised `max_concurrency`, so the router never trips the seller's own
 "Max concurrency reached" (429). Over-cap callers wait up to the call timeout and
 then yield to the next candidate as `rate_limit`.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,12 +28,12 @@ class _FakeResp:
     status_code = 200
 
     def json(self):
-        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
-                "usage": {}}
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}}
 
 
 class _FakeClient:
     """Records max concurrent in-flight posts; each post sleeps `delay`."""
+
     def __init__(self, delay: float):
         self.delay = delay
         self.in_flight = 0
@@ -109,17 +110,22 @@ async def test_first_token_timeout_uses_internal_streaming_for_json_calls():
     client = FakeStreamClient(FakeStreamResponse(200, lines=_openai_lines("ok")))
     call = make_async_call_provider(client=client)
 
-    result = await call({
-        "api_kind": "openai_compatible",
-        "base_url": "http://seller/v1",
-        "served_model_id": "m",
-        "provider_id": "antseed",
-        "messages": [{"role": "user", "content": "hi"}],
-        "auth": {"kind": "none"},
-        "offer": {"peer_id": "peer-stream-under-hood",
-                  "wire_model_id": "m", "max_concurrency": 1},
-        "first_token_timeout_ms": 1000,
-    })
+    result = await call(
+        {
+            "api_kind": "openai_compatible",
+            "base_url": "http://seller/v1",
+            "served_model_id": "m",
+            "provider_id": "antseed",
+            "messages": [{"role": "user", "content": "hi"}],
+            "auth": {"kind": "none"},
+            "offer": {
+                "peer_id": "peer-stream-under-hood",
+                "wire_model_id": "m",
+                "max_concurrency": 1,
+            },
+            "first_token_timeout_ms": 1000,
+        }
+    )
 
     assert result["ok"] is True
     assert result["response"]["text"] == "ok"
@@ -140,8 +146,7 @@ class _TrackedStreamResponse(FakeStreamResponse):
 
     async def __aenter__(self):
         self.owner.in_flight += 1
-        self.owner.max_in_flight = max(
-            self.owner.max_in_flight, self.owner.in_flight)
+        self.owner.max_in_flight = max(self.owner.max_in_flight, self.owner.in_flight)
         return self
 
     async def __aexit__(self, *exc):
@@ -171,25 +176,22 @@ async def test_streaming_calls_obey_peer_concurrency_cap():
     async def emit(_delta: str) -> None:
         return None
 
-    results = await asyncio.gather(*(
-        stream_openai_compatible(_req("peer-stream", 1), emit, client=client)
-        for _ in range(5)))
+    results = await asyncio.gather(
+        *(stream_openai_compatible(_req("peer-stream", 1), emit, client=client) for _ in range(5))
+    )
     assert all(result["ok"] for result in results)
     assert client.max_in_flight == 1
 
 
 @pytest.mark.asyncio
-async def test_distributed_peer_gate_uses_shared_store(
-        monkeypatch, host_store_clean):
+async def test_distributed_peer_gate_uses_shared_store(monkeypatch, host_store_clean):
     monkeypatch.setenv("DISTRIBUTED_PEER_GATES", "1")
     monkeypatch.setenv("PEER_GATE_WAIT_S", "1")
     client = _FakeClient(delay=0.04)
     call = make_async_call_provider(client=client)
 
-    results = await asyncio.gather(*(
-        call(_req("peer-global", 2)) for _ in range(8)))
+    results = await asyncio.gather(*(call(_req("peer-global", 2)) for _ in range(8)))
     assert all(result["ok"] for result in results)
     assert client.max_in_flight == 2
     with host_store_clean._get_pool().connection() as conn:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM peer_concurrency_leases").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM peer_concurrency_leases").fetchone()[0] == 0

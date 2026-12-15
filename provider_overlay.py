@@ -22,6 +22,7 @@ Keys are NEVER stored here — they live in .env.secrets (auth_env indirection,
 same as hand-configured providers). The overlay never overwrites a provider
 that exists in config.live.lua.
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -31,7 +32,7 @@ from urllib.parse import urlsplit
 import host_store
 from env_secrets import is_forbidden_auth_env  # noqa: F401  (re-exported)
 
-_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")   # 2-40 chars (1 + up to 39)
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")  # 2-40 chars (1 + up to 39)
 # A runtime-added key names a provider credential, never infrastructure: the
 # value is written to .env.secrets, which load_env_secrets() applies at boot.
 AUTH_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,60}_(API_KEY|TOKEN)\Z")
@@ -42,8 +43,13 @@ def _private_host(host: str) -> bool:
     try:
         return not ipaddress.ip_address(host).is_global
     except ValueError:
-        return (not host or host == "localhost" or "." not in host
-                or host.endswith((".localhost", ".local", ".internal", ".svc")) or ".svc." in host)
+        return (
+            not host
+            or host == "localhost"
+            or "." not in host
+            or host.endswith((".localhost", ".local", ".internal", ".svc"))
+            or ".svc." in host
+        )
 
 
 def load_overlay() -> dict:
@@ -59,7 +65,9 @@ def save_overlay(overlay: dict) -> bool:
     return host_store.set_provider_overlays((overlay or {}).get("providers") or {})
 
 
-def validate_entry(pid: str, entry: dict, catalog: dict, *, key_supplied: bool = False) -> list[str]:
+def validate_entry(
+    pid: str, entry: dict, catalog: dict, *, key_supplied: bool = False
+) -> list[str]:
     """Validation errors for one overlay provider against the loaded catalog.
     An existing provider's auth_env may be named only together with a new key:
     otherwise the operator's credential would be sent to this base_url."""
@@ -82,11 +90,14 @@ def validate_entry(pid: str, entry: dict, catalog: dict, *, key_supplied: bool =
         errors.append("only api_kind=openai_compatible can be added at runtime")
     auth_env = str(entry.get("auth_env") or "")
     if not AUTH_ENV_RE.match(auth_env) or is_forbidden_auth_env(auth_env):
-        errors.append("auth_env must be an UPPER_SNAKE_CASE *_API_KEY/*_TOKEN provider "
-                      "credential name, not an infrastructure variable")
+        errors.append(
+            "auth_env must be an UPPER_SNAKE_CASE *_API_KEY/*_TOKEN provider "
+            "credential name, not an infrastructure variable"
+        )
     elif not key_supplied and any(
-            isinstance(p, dict) and auth_env in (p.get("auth_env"), (p.get("auth") or {}).get("env"))
-            for p in (catalog.get("providers") or {}).values()):
+        isinstance(p, dict) and auth_env in (p.get("auth_env"), (p.get("auth") or {}).get("env"))
+        for p in (catalog.get("providers") or {}).values()
+    ):
         errors.append(f"auth_env {auth_env!r} belongs to an existing provider; supply a key")
     served = entry.get("served_models")
     if not isinstance(served, list) or not served:

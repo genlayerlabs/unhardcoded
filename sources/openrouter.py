@@ -2,6 +2,7 @@
 OpenRouter source: live model pricing (GET /models — public, per-token USD
 strings) and account credits (GET /credits — needs OPENROUTER_API_KEY).
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -28,9 +29,15 @@ class OpenRouterSource:
     provider_ids = ["openrouter", "openrouter_market"]
     poll_interval_s = 3600
 
-    def __init__(self, catalog: dict, env_get=os.environ.get,
-                 client: Any = None, base_url: str = BASE_URL,
-                 route_stats=None, endpoint_details: bool = True):
+    def __init__(
+        self,
+        catalog: dict,
+        env_get=os.environ.get,
+        client: Any = None,
+        base_url: str = BASE_URL,
+        route_stats=None,
+        endpoint_details: bool = True,
+    ):
         self._env_get = env_get
         self._base_url = base_url.rstrip("/")
         self._client = client  # injected in tests; lazy httpx otherwise
@@ -84,12 +91,13 @@ class OpenRouterSource:
         # /api/v1/models/<slug>/endpoints in links.details. The source base URL
         # already ends with /api/v1, so normalize those links before appending.
         if path.startswith("/api/v1/") and self._base_url.endswith("/api/v1"):
-            path = path[len("/api/v1"):]
+            path = path[len("/api/v1") :]
         return self._base_url + path
 
     async def _get(self, path: str, headers: dict | None = None):
         if self._client is None:
             import httpx
+
             self._client = httpx.AsyncClient(timeout=15.0)
         resp = await self._client.get(self._url_for(path), headers=headers)
         if resp.status_code != 200:
@@ -157,13 +165,18 @@ class OpenRouterSource:
         # here must not interrupt chat discovery or preserve stale decision offers.
         try:
             decisions = await self._get("/models?output_modalities=decisions")
-            self._decision_snapshot = [m for m in decisions.get("data", [])
-                if "decisions" in (m.get("architecture") or {}).get("output_modalities", [])]
+            self._decision_snapshot = [
+                m
+                for m in decisions.get("data", [])
+                if "decisions" in (m.get("architecture") or {}).get("output_modalities", [])
+            ]
         except Exception:
             self._decision_snapshot = []
             logging.getLogger(__name__).warning("OpenRouter decision catalog unavailable")
         # cache for the sync offers_sync()/market_book() (whole-catalog discovery)
-        merged = {m['id']: m for m in (body.get("data") or []) + self._decision_snapshot if m.get('id')}
+        merged = {
+            m["id"]: m for m in (body.get("data") or []) + self._decision_snapshot if m.get("id")
+        }
         self._models_snapshot = list(merged.values())
         if self._endpoint_details:
             await self._refresh_endpoint_availability(self._models_snapshot)
@@ -177,8 +190,9 @@ class OpenRouterSource:
         # Build the discovery offers once, off the fresh snapshot/traits, so the
         # sync hook (offers_sync) and the dashboard book (market_book) just read
         # this list instead of rebuilding it per call.
-        self._offers = [o for o in (self._offer_for(m) for m in self._models_snapshot)
-                        if o is not None]
+        self._offers = [
+            o for o in (self._offer_for(m) for m in self._models_snapshot) if o is not None
+        ]
         prices: list[Price] = []
         for m in self._models_snapshot:
             mid = m.get("id")
@@ -192,13 +206,15 @@ class OpenRouterSource:
                 continue  # non-numeric pricing (some modalities) — skip
             if price_in < 0 or price_out < 0:
                 continue  # negative = unpriced/variable sentinel, not a real price
-            prices.append({
-                "provider_id": "openrouter",
-                "served_model_id": mid,
-                "model_family": self._family_by_id.get(mid),
-                "price_in_usd_per_mtok": price_in,
-                "price_out_usd_per_mtok": price_out,
-            })
+            prices.append(
+                {
+                    "provider_id": "openrouter",
+                    "served_model_id": mid,
+                    "model_family": self._family_by_id.get(mid),
+                    "price_in_usd_per_mtok": price_in,
+                    "price_out_usd_per_mtok": price_out,
+                }
+            )
         return prices
 
     def _offer_for(self, m: dict) -> dict | None:
@@ -293,8 +309,13 @@ class OpenRouterSource:
         out = []
         for o in self._offers:
             lkey = _route_reliability.route_key(provider_id, o["model_family"], provider_id)
-            out.append({**o, "latency_ms": (stats.get(lkey) or {}).get("latency_ms"),
-                        "success_rate": (stats.get(lkey) or {}).get("success_rate")})
+            out.append(
+                {
+                    **o,
+                    "latency_ms": (stats.get(lkey) or {}).get("latency_ms"),
+                    "success_rate": (stats.get(lkey) or {}).get("success_rate"),
+                }
+            )
         return out
 
     def live_offers(self) -> list[dict]:
@@ -313,21 +334,26 @@ class OpenRouterSource:
         rows, families = [], {}
         for o in self._offers:
             fam = o["model_family"]
-            rows.append({
-                "model_family": fam,
-                "category": "decision" if o.get("protocol") == "decisions" else "text",
-                "source": "openrouter",
-                "seller": "openrouter",
-                "wire_model_id": o["wire_model_id"],
-                "price_in": o["price_in_usd_per_mtok"],
-                "price_out": o["price_out_usd_per_mtok"],
-                "context": (o.get("capabilities") or {}).get("context"),
-                "tradable": True,
-                "via": "openrouter",
-            })
+            rows.append(
+                {
+                    "model_family": fam,
+                    "category": "decision" if o.get("protocol") == "decisions" else "text",
+                    "source": "openrouter",
+                    "seller": "openrouter",
+                    "wire_model_id": o["wire_model_id"],
+                    "price_in": o["price_in_usd_per_mtok"],
+                    "price_out": o["price_out_usd_per_mtok"],
+                    "context": (o.get("capabilities") or {}).get("context"),
+                    "tradable": True,
+                    "via": "openrouter",
+                }
+            )
             # full live traits surfaced to the dashboard Catalog as the family meta
-            families[fam] = {"sellers_total": 1, "meta": o.get("traits") or {},
-                             "category": "decision" if o.get("protocol") == "decisions" else "text"}
+            families[fam] = {
+                "sellers_total": 1,
+                "meta": o.get("traits") or {},
+                "category": "decision" if o.get("protocol") == "decisions" else "text",
+            }
         return {"rows": rows, "families": families, "fetched_at": int(time.time())}
 
     # Model-level traits (same whoever serves the family): benchmarks,
@@ -335,11 +361,13 @@ class OpenRouterSource:
     # host config reads — NOT live state. Provider-level pricing/caching flow
     # live via pricing()/EMA instead. Keyed by curated family.
     _PARAM_CAPS = {
-        "cap_tools": "tools", "cap_tool_choice": "tool_choice",
+        "cap_tools": "tools",
+        "cap_tool_choice": "tool_choice",
         "cap_parallel_tools": "parallel_tool_calls",
         "cap_structured_outputs": "structured_outputs",
         "cap_response_format": "response_format",
-        "cap_seed": "seed", "cap_logprobs": "logprobs",
+        "cap_seed": "seed",
+        "cap_logprobs": "logprobs",
     }
 
     def _traits_for(self, m: dict) -> dict:
@@ -349,14 +377,19 @@ class OpenRouterSource:
         traits: dict = {}
         bm = m.get("benchmarks") or {}
         aa = bm.get("artificial_analysis") or {}
-        for key, src in (("bench_intelligence", "intelligence_index"),
-                         ("bench_coding", "coding_index"),
-                         ("bench_agentic", "agentic_index")):
+        for key, src in (
+            ("bench_intelligence", "intelligence_index"),
+            ("bench_coding", "coding_index"),
+            ("bench_agentic", "agentic_index"),
+        ):
             v = aa.get(src)
             if isinstance(v, (int, float)):
                 traits[key] = max(0.0, min(1.0, v / 100.0))
-        wins = [a.get("win_rate") for a in (bm.get("design_arena") or [])
-                if isinstance(a.get("win_rate"), (int, float))]
+        wins = [
+            a.get("win_rate")
+            for a in (bm.get("design_arena") or [])
+            if isinstance(a.get("win_rate"), (int, float))
+        ]
         if wins:
             traits["bench_arena"] = max(0.0, min(1.0, max(wins) / 100.0))
         arch = m.get("architecture") or {}
@@ -365,8 +398,10 @@ class OpenRouterSource:
             traits["in_" + mod] = mod in im
         traits["out_image"] = "image" in set(arch.get("output_modalities") or [])
         from decision_protocol import known_decision_model
-        traits["out_decisions"] = ("decisions" in set(arch.get("output_modalities") or [])
-                                   or known_decision_model(m.get("id", "")))
+
+        traits["out_decisions"] = "decisions" in set(
+            arch.get("output_modalities") or []
+        ) or known_decision_model(m.get("id", ""))
         sp = set(m.get("supported_parameters") or [])
         for cap, param in self._PARAM_CAPS.items():
             traits[cap] = param in sp
@@ -379,10 +414,10 @@ class OpenRouterSource:
         benchmark" is a FIELD the policy gates on (cmp(<bench>_rank, le, k)).
         Families lacking a benchmark get no rank (field default keeps them out
         of any top-k)."""
-        for metric in ("bench_intelligence", "bench_coding",
-                       "bench_agentic", "bench_arena"):
-            ranked = sorted((f for f in meta if metric in meta[f]),
-                            key=lambda f: meta[f][metric], reverse=True)
+        for metric in ("bench_intelligence", "bench_coding", "bench_agentic", "bench_arena"):
+            ranked = sorted(
+                (f for f in meta if metric in meta[f]), key=lambda f: meta[f][metric], reverse=True
+            )
             for rank, f in enumerate(ranked, start=1):
                 meta[f][metric + "_rank"] = rank
 
@@ -407,10 +442,11 @@ class OpenRouterSource:
         data = body.get("data") or {}
         credits = Decimal(str(data.get("total_credits") or 0))
         usage = Decimal(str(data.get("total_usage") or 0))
-        return {"openrouter": {
-            "kind": "credits_usd",
-            "value": credits - usage,
-            "detail": {"total_credits": str(credits),
-                       "total_usage": str(usage)},
-            "fetched_at": int(time.time()),
-        }}
+        return {
+            "openrouter": {
+                "kind": "credits_usd",
+                "value": credits - usage,
+                "detail": {"total_credits": str(credits), "total_usage": str(usage)},
+                "fetched_at": int(time.time()),
+            }
+        }

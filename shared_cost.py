@@ -1,4 +1,5 @@
 """Request-local allowance for explicitly bounded provider dispatches."""
+
 from __future__ import annotations
 
 import json
@@ -36,22 +37,43 @@ def amount(value, *, reported=False) -> Decimal:
 
 def supported_payload(payload):
     automatic = payload.get("_auto_contract")
-    return (payload.get("stream", False) is False
-            and (automatic is None or (isinstance(automatic, dict)
-                                       and isinstance(automatic.get("automatic"), dict)))
-            and all(payload.get(field) is None for field in (
-                "flow_ir", "tools", "tool_choice", "response_format",
-                "reasoning", "reasoning_effort"))
-            and (payload.get("max_tokens") is None
-                 or (type(payload["max_tokens"]) is int and payload["max_tokens"] > 0))
-            and valid_messages(payload.get("messages")))
+    return (
+        payload.get("stream", False) is False
+        and (
+            automatic is None
+            or (isinstance(automatic, dict) and isinstance(automatic.get("automatic"), dict))
+        )
+        and all(
+            payload.get(field) is None
+            for field in (
+                "flow_ir",
+                "tools",
+                "tool_choice",
+                "response_format",
+                "reasoning",
+                "reasoning_effort",
+            )
+        )
+        and (
+            payload.get("max_tokens") is None
+            or (type(payload["max_tokens"]) is int and payload["max_tokens"] > 0)
+        )
+        and valid_messages(payload.get("messages"))
+    )
 
 
 def valid_messages(messages):
-    return (isinstance(messages, list) and bool(messages)
-            and all(isinstance(msg, dict) and msg.keys() == {"role", "content"}
-                    and msg["role"] in ("system", "user", "assistant", "developer")
-                    and isinstance(msg["content"], str) for msg in messages))
+    return (
+        isinstance(messages, list)
+        and bool(messages)
+        and all(
+            isinstance(msg, dict)
+            and msg.keys() == {"role", "content"}
+            and msg["role"] in ("system", "user", "assistant", "developer")
+            and isinstance(msg["content"], str)
+            for msg in messages
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -70,14 +92,30 @@ def load_limits():
         protocol, peer = row.get("protocol", "chat"), row.get("peer_id")
         key = (protocol, provider, base_url, model, peer)
         input_bytes, output_tokens = row["max_input_bytes"], row.get("max_output_tokens")
-        if (protocol not in ("chat", "decisions")
-                or (peer is not None and (protocol != "chat" or not isinstance(peer, str)
-                                          or not peer or not peer.isascii() or not peer.isprintable()))
-                or url.scheme != "https" or not url.hostname or url.username is not None
-                or url.query or url.fragment or base_url.endswith("/") or key in limits
-                or type(input_bytes) is not int or not 0 < input_bytes <= MAX_BODY_BYTES
-                or (protocol == "chat" and (type(output_tokens) is not int or output_tokens <= 0))
-                or (protocol == "decisions" and output_tokens is not None)):
+        if (
+            protocol not in ("chat", "decisions")
+            or (
+                peer is not None
+                and (
+                    protocol != "chat"
+                    or not isinstance(peer, str)
+                    or not peer
+                    or not peer.isascii()
+                    or not peer.isprintable()
+                )
+            )
+            or url.scheme != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or base_url.endswith("/")
+            or key in limits
+            or type(input_bytes) is not int
+            or not 0 < input_bytes <= MAX_BODY_BYTES
+            or (protocol == "chat" and (type(output_tokens) is not int or output_tokens <= 0))
+            or (protocol == "decisions" and output_tokens is not None)
+        ):
             raise ValueError("invalid shared cost attempt configuration")
         limits[key] = AttemptLimit(input_bytes, output_tokens, amount(row["max_cost_usd"]))
     return limits
@@ -101,19 +139,27 @@ class Allowance:
         offer = offer or {}
         model = offer.get("wire_model_id") if offer else request.get("served_model_id")
         endpoint, peer = request.get("base_url"), offer.get("peer_id")
-        if (not isinstance(model, str) or not model or not isinstance(endpoint, str)
-                or (peer is not None and not isinstance(peer, str))
-                or (offer and offer.get("seller_endpoint") != endpoint)):
+        if (
+            not isinstance(model, str)
+            or not model
+            or not isinstance(endpoint, str)
+            or (peer is not None and not isinstance(peer, str))
+            or (offer and offer.get("seller_endpoint") != endpoint)
+        ):
             self.denial = "shared_cost_unbounded"
             return None
         key = ("chat", request.get("provider_id"), endpoint, model, peer)
         limit = self.limits.get(key)
         messages = request.get("messages")
         tokens = request.get("max_tokens")
-        if (limit is None or request.get("api_kind") != "openai_compatible"
-                or request.get("protocol") not in (None, "chat")
-                or not valid_messages(messages) or type(tokens) is not int
-                or not 0 < tokens <= min(limit.max_output_tokens, self.output_tokens)):
+        if (
+            limit is None
+            or request.get("api_kind") != "openai_compatible"
+            or request.get("protocol") not in (None, "chat")
+            or not valid_messages(messages)
+            or type(tokens) is not int
+            or not 0 < tokens <= min(limit.max_output_tokens, self.output_tokens)
+        ):
             self.denial = "shared_cost_unbounded"
             return None
         body = {"model": model, "messages": messages, "max_tokens": tokens}

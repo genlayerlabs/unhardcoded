@@ -31,7 +31,10 @@ def test_store_discovers_dir_accounts_and_selects_first(tmp_path):
 
     listed = {a["name"]: a for a in store.list_accounts()}
     assert listed["team-a"]["account_id"] == "acct-a"
-    assert listed["team-b"]["fingerprint"] and listed["team-b"]["fingerprint"] != listed["team-a"]["fingerprint"]
+    assert (
+        listed["team-b"]["fingerprint"]
+        and listed["team-b"]["fingerprint"] != listed["team-a"]["fingerprint"]
+    )
 
 
 def test_store_legacy_single_file_is_default_account(tmp_path):

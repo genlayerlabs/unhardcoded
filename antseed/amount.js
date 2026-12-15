@@ -11,16 +11,16 @@
 // is not tolerable now that the router's keeper calls /deposit autonomously: a
 // bad knob, a bug in the loop, or anyone holding ANTSEED_CONTROL_TOKEN would
 // otherwise reach an unbounded spend. Mirrors wallet_keeper.MAX_TOPUP_USDC.
-"use strict";
+'use strict';
 
 // Human units, up to 6 decimals (USDC's precision), strictly positive.
 const AMOUNT_RE = /^\d+(\.\d{1,6})?$/;
 const MAX_AMOUNT_USDC = 50;
 
 function validAmount(s) {
-  if (typeof s !== "string" || !AMOUNT_RE.test(s)) return false;
-  const [whole, fraction = ""] = s.split(".");
-  const micro = BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, "0"));
+  if (typeof s !== 'string' || !AMOUNT_RE.test(s)) return false;
+  const [whole, fraction = ''] = s.split('.');
+  const micro = BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'));
   return micro > 0n && micro <= BigInt(MAX_AMOUNT_USDC) * 1000000n;
 }
 

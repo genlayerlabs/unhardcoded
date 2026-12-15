@@ -25,6 +25,7 @@ The module is a leaf (no imports from auth_proxy/shim) shared by the ingress
 (key resolution) and the router (per-tenant provider env). Secrets are never
 logged — events carry env NAMES and tenant ids only.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -115,9 +116,14 @@ def trusted_transport_ok(url: str) -> bool:
     """Bridge secrets require TLS; local HTTP requires explicit operator opt-in."""
     try:
         parsed = urlsplit(url)
-        return bool(parsed.hostname and not parsed.username and not parsed.password
-                    and not parsed.query and not parsed.fragment
-                    and (parsed.scheme == "https" or (parsed.scheme == "http" and ALLOW_INSECURE_HTTP)))
+        return bool(
+            parsed.hostname
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+            and (parsed.scheme == "https" or (parsed.scheme == "http" and ALLOW_INSECURE_HTTP))
+        )
     except ValueError:
         return False
 
@@ -163,8 +169,12 @@ def _rate_limit_help_url(value: Any) -> str | None:
         return None
     try:
         parsed = urlsplit(url)
-        if (parsed.scheme in ("http", "https") and parsed.hostname
-                and parsed.username is None and parsed.password is None):
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+        ):
             return url
     except ValueError:
         pass
@@ -183,7 +193,11 @@ def _parse_resolved(data: Any) -> ResolvedKey:
         return out if out > 0 else None
 
     consumer = str(data.get("consumer") or "").strip() or None
-    active = bool(data.get("active")) and consumer is not None and _opt_int(data.get("tenant_id")) is not None
+    active = (
+        bool(data.get("active"))
+        and consumer is not None
+        and _opt_int(data.get("tenant_id")) is not None
+    )
     version = data.get("scope_version", 1)
     project_id, environment_id = data.get("project_id"), data.get("environment_id")
     if type(version) is not int or version not in (1, 2):
@@ -203,8 +217,12 @@ def _parse_resolved(data: Any) -> ResolvedKey:
         scope_version=version if active else 1,
         project_id=project_id if active and version == 2 else None,
         environment_id=environment_id if active and version == 2 else None,
-        rate_limit_guidance=_optional_public_text(data.get("rate_limit_guidance"), 512) if active else None,
-        rate_limit_help_url=_rate_limit_help_url(data.get("rate_limit_help_url")) if active else None,
+        rate_limit_guidance=_optional_public_text(data.get("rate_limit_guidance"), 512)
+        if active
+        else None,
+        rate_limit_help_url=_rate_limit_help_url(data.get("rate_limit_help_url"))
+        if active
+        else None,
     )
 
 
@@ -267,7 +285,9 @@ async def resolve_key(digest: str) -> ResolvedKey | None:
             and cached.active
             and now - cached.fetched_at <= RESOLVE_TTL_S + RESOLVE_STALE_GRACE_S
         ):
-            log.warning(json.dumps({"event": "cp_resolve_stale_grace", "consumer": cached.consumer}))
+            log.warning(
+                json.dumps({"event": "cp_resolve_stale_grace", "consumer": cached.consumer})
+            )
             result = cached
         else:
             _resolve_cache.pop(digest, None)
@@ -303,9 +323,15 @@ async def tenant_env(tenant_id: int) -> dict[str, str]:
         if cached is not None and now - cached[1] <= TENANT_ENV_TTL_S + TENANT_ENV_STALE_GRACE_S:
             log.warning(json.dumps({"event": "tenant_env_stale_grace", "tenant_id": tenant_id}))
             return cached[0]
-        log.warning(json.dumps({
-            "event": "tenant_env_fallback", "tenant_id": tenant_id, "error": type(exc).__name__,
-        }))
+        log.warning(
+            json.dumps(
+                {
+                    "event": "tenant_env_fallback",
+                    "tenant_id": tenant_id,
+                    "error": type(exc).__name__,
+                }
+            )
+        )
         return {}
     env = {
         str(k): str(v)
@@ -317,7 +343,12 @@ async def tenant_env(tenant_id: int) -> dict[str, str]:
 
 
 async def tenant_connections(
-    tenant_id: int, allowed_env: set[str], *, project_id=None, environment_id=None, require_fresh=False,
+    tenant_id: int,
+    allowed_env: set[str],
+    *,
+    project_id=None,
+    environment_id=None,
+    require_fresh=False,
 ) -> tuple[dict, dict, tuple[str, ...]]:
     """Fresh credential scope with tenant credentials or explicit operator grants.
     The loaded catalog, not a second hardcoded list, declares credential names.
@@ -327,40 +358,62 @@ async def tenant_connections(
             raise RouteUnavailable("Scoped credentials unavailable.")
         return {}, {}, ()
     scoped = project_id is not None or environment_id is not None
-    if scoped and any(type(value) is not int or value <= 0 for value in (project_id, environment_id)):
+    if scoped and any(
+        type(value) is not int or value <= 0 for value in (project_id, environment_id)
+    ):
         raise RouteUnavailable("Invalid credential scope.")
-    path = (f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/provider-env"
-            if scoped else f"/internal/tenants/{int(tenant_id)}/provider-env")
+    path = (
+        f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/provider-env"
+        if scoped
+        else f"/internal/tenants/{int(tenant_id)}/provider-env"
+    )
     try:
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
-            headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET})
+            headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
+        )
         response.raise_for_status()
         data = response.json()
         if scoped:
             _validate_scope(data, tenant_id, project_id, environment_id)
-        raw, connections = data.get('env'), data.get('connections', {})
+        raw, connections = data.get("env"), data.get("connections", {})
         if not isinstance(raw, dict) or not isinstance(connections, dict):
-            raise ValueError('invalid connection scope')
+            raise ValueError("invalid connection scope")
         managed = ()
         if scoped:
-            grants = data.get('managed_providers', [])
-            if (not isinstance(grants, list) or len(grants) > 128
-                    or any(not isinstance(pid, str) or not pid for pid in grants)
-                    or len(set(grants)) != len(grants)
-                    or (grants and (raw or connections))):
-                raise ValueError('invalid managed provider authorization')
+            grants = data.get("managed_providers", [])
+            if (
+                not isinstance(grants, list)
+                or len(grants) > 128
+                or any(not isinstance(pid, str) or not pid for pid in grants)
+                or len(set(grants)) != len(grants)
+                or (grants and (raw or connections))
+            ):
+                raise ValueError("invalid managed provider authorization")
             managed = tuple(grants)
-        return ({k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},
-                {p: c for p, c in connections.items() if p in {'bedrock', 'antseed'} and isinstance(c, dict)}, managed)
+        return (
+            {k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},
+            {
+                p: c
+                for p, c in connections.items()
+                if p in {"bedrock", "antseed"} and isinstance(c, dict)
+            },
+            managed,
+        )
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
         if scoped or require_fresh:
             raise RouteUnavailable("Scoped credentials unavailable.") from exc
         return {}, {}, ()
 
 
-async def probe_connection(tenant_id: int, provider_id: str, connection_ref: str, *,
-                           auth_env: str | None, structured: str | None) -> tuple[dict, dict]:
+async def probe_connection(
+    tenant_id: int,
+    provider_id: str,
+    connection_ref: str,
+    *,
+    auth_env: str | None,
+    structured: str | None,
+) -> tuple[dict, dict]:
     """Fetch one saved connection for an explicit probe without caching or fallback."""
     if not enabled():
         raise RouteUnavailable("Saved connection unavailable.")
@@ -368,13 +421,17 @@ async def probe_connection(tenant_id: int, provider_id: str, connection_ref: str
     try:
         response = await _get_client().post(
             f"{CONTROL_PLANE_URL}/internal/tenants/{int(tenant_id)}/provider-connections/probe-credentials",
-            json=identity, headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
+            json=identity,
+            headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
         response.raise_for_status()
         data = response.json()
-        if (not isinstance(data, dict) or type(data.get("tenant_id")) is not int
-                or data["tenant_id"] != tenant_id
-                or any(data.get(k) != v for k, v in identity.items())):
+        if (
+            not isinstance(data, dict)
+            or type(data.get("tenant_id")) is not int
+            or data["tenant_id"] != tenant_id
+            or any(data.get(k) != v for k, v in identity.items())
+        ):
             raise ValueError("Mismatched saved connection")
         raw, connections = data.get("env"), data.get("connections", {})
         if not isinstance(raw, dict) or not isinstance(connections, dict):
@@ -409,9 +466,15 @@ class RouteUnavailable(RuntimeError):
 
 
 def _validate_scope(data, tenant_id, project_id, environment_id):
-    expected = {"scope_version": 2, "tenant_id": tenant_id,
-                "project_id": project_id, "environment_id": environment_id}
-    if not isinstance(data, dict) or any(type(data.get(k)) is not int or data[k] != v for k, v in expected.items()):
+    expected = {
+        "scope_version": 2,
+        "tenant_id": tenant_id,
+        "project_id": project_id,
+        "environment_id": environment_id,
+    }
+    if not isinstance(data, dict) or any(
+        type(data.get(k)) is not int or data[k] != v for k, v in expected.items()
+    ):
         raise ValueError("Mismatched project/environment scope")
 
 
@@ -504,10 +567,18 @@ def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
     if not isinstance(subject, str) or not _SUBJECT_RE.fullmatch(subject):
         raise ValueError("invalid key subject")
     labels = {} if labels is None else labels
-    if (not isinstance(labels, dict) or len(labels) > _LABELS_MAX
-            or any(not isinstance(k, str) or not isinstance(v, str) or not k
-                   or len(k) > _LABEL_KEY_MAX or len(v) > _LABEL_VALUE_MAX
-                   for k, v in labels.items())):
+    if (
+        not isinstance(labels, dict)
+        or len(labels) > _LABELS_MAX
+        or any(
+            not isinstance(k, str)
+            or not isinstance(v, str)
+            or not k
+            or len(k) > _LABEL_KEY_MAX
+            or len(v) > _LABEL_VALUE_MAX
+            for k, v in labels.items()
+        )
+    ):
         raise ValueError("invalid key labels")
     limits = {} if limits is None else limits
     if not isinstance(limits, dict):
@@ -515,7 +586,10 @@ def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
     budget = limits.get("monthly_budget_usd")
     if budget is not None:
         budget = _budget_amount(budget)
-    rate, burst = _positive_int_or_none(limits.get("rate_per_min")), _positive_int_or_none(limits.get("burst"))
+    rate, burst = (
+        _positive_int_or_none(limits.get("rate_per_min")),
+        _positive_int_or_none(limits.get("burst")),
+    )
     normalized = {"monthly_budget_usd": budget, "rate_per_min": rate, "burst": burst}
     shared = _parse_shared_budget(limits.get("shared_budget"))
     if shared is not None:
@@ -528,8 +602,9 @@ def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
     return {"id": key_id, "subject": subject, "labels": dict(labels)}, normalized
 
 
-
-async def resolve_route(tenant_id: int, name: str, *, project_id=None, environment_id=None, key_digest=None) -> dict:
+async def resolve_route(
+    tenant_id: int, name: str, *, project_id=None, environment_id=None, key_digest=None
+) -> dict:
     """Resolve the published revision on every call, so publish/pause is immediate.
 
     The response may carry the calling key's identity and limits (`key`:
@@ -540,8 +615,11 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
     try:
         scoped = project_id is not None or environment_id is not None
         if scoped:
-            if (any(type(value) is not int or value <= 0 for value in (project_id, environment_id))
-                    or not isinstance(key_digest, str) or len(key_digest) != 64):
+            if (
+                any(type(value) is not int or value <= 0 for value in (project_id, environment_id))
+                or not isinstance(key_digest, str)
+                or len(key_digest) != 64
+            ):
                 raise ValueError("Invalid route scope")
             path = f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/routes/{name}"
         else:
@@ -555,10 +633,14 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
         data = response.json()
         if scoped:
             _validate_scope(data, tenant_id, project_id, environment_id)
-        if (not isinstance(data.get("policy_ir"), list)
-                or not isinstance(data.get("policy_id"), str) or len(data["policy_id"]) != 64
-                or not isinstance(data.get("revision"), int) or data["revision"] <= 0
-                or not isinstance(data.get("execution", {}), dict)):
+        if (
+            not isinstance(data.get("policy_ir"), list)
+            or not isinstance(data.get("policy_id"), str)
+            or len(data["policy_id"]) != 64
+            or not isinstance(data.get("revision"), int)
+            or data["revision"] <= 0
+            or not isinstance(data.get("execution", {}), dict)
+        ):
             raise ValueError("invalid route contract")
         data["key"], data["limits"] = _parse_key_limits(data)
         return data

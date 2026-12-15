@@ -1,4 +1,5 @@
 """Buffered generation must finish within its budget even while bytes arrive."""
+
 import asyncio
 
 import httpx
@@ -18,8 +19,10 @@ async def test_trickling_http_body_cannot_extend_generation_deadline():
         handlers.add(asyncio.current_task())
         try:
             await reader.readuntil(b"\r\n\r\n")
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                         b"Transfer-Encoding: chunked\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
             # Every chunk arrives well inside HTTPX's inactivity timeout.
             # Without a wall deadline this never returns a JSON response.
             while True:
@@ -95,4 +98,3 @@ async def test_external_cancellation_is_not_reported_as_provider_timeout():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert client.in_flight == 0
-

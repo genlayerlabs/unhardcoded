@@ -17,9 +17,14 @@ from shim import create_app
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://provider.test"
 MESSAGES = [{"role": "user", "content": "Hi"}]
-ATTEMPT = {"api_kind": "openai_compatible", "provider_id": "openai",
-           "base_url": BASE, "served_model_id": "primary",
-           "messages": MESSAGES, "max_tokens": 5}
+ATTEMPT = {
+    "api_kind": "openai_compatible",
+    "provider_id": "openai",
+    "base_url": BASE,
+    "served_model_id": "primary",
+    "messages": MESSAGES,
+    "max_tokens": 5,
+}
 
 
 @pytest.mark.asyncio
@@ -30,8 +35,10 @@ async def test_allowance_charges_unknown_failed_attempt_and_bounds_fallback():
         posted.append(json.loads(request.content))
         return httpx.Response(503)
 
-    limits = {("chat", "openai", BASE, model, None): shared_cost.AttemptLimit(256, 5, Decimal(cost))
-              for model, cost in (("primary", ".03"), ("backup", ".04"))}
+    limits = {
+        ("chat", "openai", BASE, model, None): shared_cost.AttemptLimit(256, 5, Decimal(cost))
+        for model, cost in (("primary", ".03"), ("backup", ".04"))
+    }
     allowance = shared_cost.Allowance(Decimal(".05"), limits, 5)
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
         for overrides, expected in [
@@ -46,7 +53,9 @@ async def test_allowance_charges_unknown_failed_attempt_and_bounds_fallback():
             if expected is not None:
                 assert prepared is None and allowance.denial == expected
             else:
-                result = await call_with_cost_allowance(attempt, allowance, client, lambda _: None, prepared)
+                result = await call_with_cost_allowance(
+                    attempt, allowance, client, lambda _: None, prepared
+                )
                 assert not result["ok"]
 
     assert allowance.charge == Decimal(".03")
@@ -55,31 +64,50 @@ async def test_allowance_charges_unknown_failed_attempt_and_bounds_fallback():
 
 def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
     config = tmp_path / "router.lua"
-    config.write_text((ROOT / "tests/fixtures/saas.lua").read_text()
-                      .replace("http://provider.test", BASE))
+    config.write_text(
+        (ROOT / "tests/fixtures/saas.lua").read_text().replace("http://provider.test", BASE)
+    )
     host = LLMRouterHost(ROOT / "core/router.lua", config, env={"OPENAI_API_KEY": "test"})
     host.init()
     monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "https://control.test")
     monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=({}, {}, ("openai",))))
     monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "openai")
-    monkeypatch.setenv("SHARED_COST_ATTEMPT_LIMITS", json.dumps([{
-        "provider": "openai", "base_url": BASE, "model": "primary",
-        "max_input_bytes": 256, "max_output_tokens": 5, "max_cost_usd": ".04",
-    }]))
+    monkeypatch.setenv(
+        "SHARED_COST_ATTEMPT_LIMITS",
+        json.dumps(
+            [
+                {
+                    "provider": "openai",
+                    "base_url": BASE,
+                    "model": "primary",
+                    "max_input_bytes": 256,
+                    "max_output_tokens": 5,
+                    "max_cost_usd": ".04",
+                }
+            ]
+        ),
+    )
     calls = []
 
     def upstream(request):
         calls.append(request)
-        return httpx.Response(200, json={
-            "choices": [{"message": {"role": "assistant", "content": "Hello"}}],
-            "usage": {"cost": .025},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "Hello"}}],
+                "usage": {"cost": 0.025},
+            },
+        )
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     client = TestClient(create_app(host, shared_cost_http=http))
-    headers = {"x-llm-router-tenant": "42", "x-internal-secret": "test-secret",
-               shared_cost.LIMIT_HEADER: ".03", shared_cost.EXPIRY_HEADER: str(time.time() + 60)}
+    headers = {
+        "x-llm-router-tenant": "42",
+        "x-internal-secret": "test-secret",
+        shared_cost.LIMIT_HEADER: ".03",
+        shared_cost.EXPIRY_HEADER: str(time.time() + 60),
+    }
     payload = {"model": "family:primary", "messages": MESSAGES, "max_tokens": 5}
 
     rejected = client.post(shared_cost.PATH, headers=headers, json=payload)
@@ -88,7 +116,9 @@ def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
     assert calls == []
 
     headers[shared_cost.LIMIT_HEADER] = ".05"
-    rejected = client.post(shared_cost.PATH, headers=headers, json={**payload, "_auto_contract": {}})
+    rejected = client.post(
+        shared_cost.PATH, headers=headers, json={**payload, "_auto_contract": {}}
+    )
     assert rejected.status_code == 400
     assert calls == []
 
@@ -99,15 +129,26 @@ def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision_bound,peer,ceiling,expected_calls,expected_status,expected_charge", [
-    (".01", "peer-one", ".06", ["decision", "market", "fallback"], 200, ".05"),
-    (".01", "peer-one", ".05", ["decision", "market"], 402, ".03"),
-    (None, "peer-one", ".05", ["market", "fallback"], 200, ".04"),
-    (None, "other-peer", ".05", ["fallback"], 200, ".02"),
-])
+@pytest.mark.parametrize(
+    "decision_bound,peer,ceiling,expected_calls,expected_status,expected_charge",
+    [
+        (".01", "peer-one", ".06", ["decision", "market", "fallback"], 200, ".05"),
+        (".01", "peer-one", ".05", ["decision", "market"], 402, ".03"),
+        (None, "peer-one", ".05", ["market", "fallback"], 200, ".04"),
+        (None, "other-peer", ".05", ["fallback"], 200, ".02"),
+    ],
+)
 async def test_parallel_guarded_automatic_marketplace_admission(
-        host_store_clean, monkeypatch, tmp_path, decision_bound, peer, ceiling, expected_calls,
-        expected_status, expected_charge):
+    host_store_clean,
+    monkeypatch,
+    tmp_path,
+    decision_bound,
+    peer,
+    ceiling,
+    expected_calls,
+    expected_status,
+    expected_charge,
+):
     import asyncio
     from collections import defaultdict
     from datetime import datetime, timezone
@@ -123,51 +164,113 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     credentials = {"OPENROUTER_API_KEY": "tenant-decision"}
     managed = ["antseed", "custom_cloud"]
-    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(credentials, {}, managed)))
+    monkeypatch.setattr(
+        cp, "tenant_connections", AsyncMock(return_value=(credentials, {}, managed))
+    )
     monkeypatch.setattr(auth_proxy, "UPSTREAM", "https://router.test")
     config = tmp_path / "router.lua"
-    config.write_text((ROOT / "tests/fixtures/managed.lua").read_text()
-                      .replace("http://", "https://")
-                      .replace("profiles=", "fields={bench_intelligence={sort='Num',default=0}}, profiles="))
+    config.write_text(
+        (ROOT / "tests/fixtures/managed.lua")
+        .read_text()
+        .replace("http://", "https://")
+        .replace("profiles", "fields={bench_intelligence={sort='Num',default=0}}, profiles")
+    )
 
     def discover(provider):
-        return {"ok": True, "offers": [{
-            "model_family": "shared-model", "wire_model_id": "peer.model",
-            "peer_id": "peer-one", "seller_endpoint": "https://buyer.test/v1",
-            "price_in_usd_per_mtok": 1, "price_out_usd_per_mtok": 2,
-        }] if provider == "antseed" else []}
+        return {
+            "ok": True,
+            "offers": [
+                {
+                    "model_family": "shared-model",
+                    "wire_model_id": "peer.model",
+                    "peer_id": "peer-one",
+                    "seller_endpoint": "https://buyer.test/v1",
+                    "price_in_usd_per_mtok": 1,
+                    "price_out_usd_per_mtok": 2,
+                }
+            ]
+            if provider == "antseed"
+            else [],
+        }
 
-    host = LLMRouterHost(ROOT / "core/router.lua", config, discover=discover,
-                         env={"CUSTOM_CLOUD_SECRET": "managed-inference"})
+    host = LLMRouterHost(
+        ROOT / "core/router.lua",
+        config,
+        discover=discover,
+        env={"CUSTOM_CLOUD_SECRET": "managed-inference"},
+    )
     host.init()
     host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 5})
     host.update_metrics("custom_cloud", "shared-model", {"price_in": 1, "price_out": 2})
     child = host.for_tenant(42, credentials, managed)
-    published = policy_selection.compile_automatic(child, {
-        "kind": "automatic", "use_case": "Text assistant", "allow_decision_content": True,
-        "policy_ids": ["general", "coding"],
-        "constraints": {"provider_order": managed, "reliability_floor": 0},
-    })
+    published = policy_selection.compile_automatic(
+        child,
+        {
+            "kind": "automatic",
+            "use_case": "Text assistant",
+            "allow_decision_content": True,
+            "policy_ids": ["general", "coding"],
+            "constraints": {"provider_order": managed, "reliability_floor": 0},
+        },
+    )
     cap = Decimal(ceiling)
-    published.update(route="route:assistant", revision=1, key={"id": 1, "subject": "k:1"},
-                     limits={"shared_budget": {"scope": "team", "monthly_budget_usd": cap * 2,
-                                               "max_call_cost_usd": cap}})
+    published.update(
+        route="route:assistant",
+        revision=1,
+        key={"id": 1, "subject": "k:1"},
+        limits={
+            "shared_budget": {
+                "scope": "team",
+                "monthly_budget_usd": cap * 2,
+                "max_call_cost_usd": cap,
+            }
+        },
+    )
     published["execution"]["automatic_mode"] = "active"
     monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=published))
-    monkeypatch.setattr(auth_proxy, "_caller_auth_async", AsyncMock(return_value={
-        "ok": True, "tenant_id": 42, "caller": "team", "meta": {},
-    }))
+    monkeypatch.setattr(
+        auth_proxy,
+        "_caller_auth_async",
+        AsyncMock(
+            return_value={
+                "ok": True,
+                "tenant_id": 42,
+                "caller": "team",
+                "meta": {},
+            }
+        ),
+    )
 
     limits = [
-        {"provider": "antseed", "base_url": "https://buyer.test/v1", "model": "peer.model",
-         "peer_id": peer, "max_input_bytes": 256, "max_output_tokens": 5, "max_cost_usd": ".02"},
-        {"provider": "custom_cloud", "base_url": "https://custom.test/v1", "model": "shared-model",
-         "max_input_bytes": 256, "max_output_tokens": 5, "max_cost_usd": ".03"},
+        {
+            "provider": "antseed",
+            "base_url": "https://buyer.test/v1",
+            "model": "peer.model",
+            "peer_id": peer,
+            "max_input_bytes": 256,
+            "max_output_tokens": 5,
+            "max_cost_usd": ".02",
+        },
+        {
+            "provider": "custom_cloud",
+            "base_url": "https://custom.test/v1",
+            "model": "shared-model",
+            "max_input_bytes": 256,
+            "max_output_tokens": 5,
+            "max_cost_usd": ".03",
+        },
     ]
     if decision_bound is not None:
-        limits.append({"provider": "openrouter", "protocol": "decisions",
-                       "base_url": ENDPOINTS["openrouter"], "model": MODELS["openrouter"],
-                       "max_input_bytes": 4096, "max_cost_usd": decision_bound})
+        limits.append(
+            {
+                "provider": "openrouter",
+                "protocol": "decisions",
+                "base_url": ENDPOINTS["openrouter"],
+                "model": MODELS["openrouter"],
+                "max_input_bytes": 4096,
+                "max_cost_usd": decision_bound,
+            }
+        )
     monkeypatch.setenv("SHARED_COST_ATTEMPT_LIMITS", json.dumps(limits))
     calls = defaultdict(list)
     initial_calls = 0
@@ -191,32 +294,55 @@ async def test_parallel_guarded_automatic_marketplace_admission(
                 admitted.set()
             await asyncio.wait_for(release.wait(), timeout=10)
         if leg == "decision":
-            return httpx.Response(200, json={"model": MODELS["openrouter"], "usage": {"cost": .01},
-                "answers": {"selection": {"type": "choice", "choice": "coding",
-                    "probabilities": {"general": 0, "coding": 1}, "confidence": 1}}})
+            return httpx.Response(
+                200,
+                json={
+                    "model": MODELS["openrouter"],
+                    "usage": {"cost": 0.01},
+                    "answers": {
+                        "selection": {
+                            "type": "choice",
+                            "choice": "coding",
+                            "probabilities": {"general": 0, "coding": 1},
+                            "confidence": 1,
+                        }
+                    },
+                },
+            )
         if leg == "market":
             assert request.headers["x-antseed-pin-peer"] == "peer-one"
             assert body["model"] == "peer.model"
             return httpx.Response(503)
         assert body["model"] == "shared-model"
-        return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}],
-                                         "usage": {"cost": .02}})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "done"}}], "usage": {"cost": 0.02}}
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider_http:
-        monkeypatch.setattr(policy_selection, "JevDecisionProvider",
-                            partial(policy_selection.JevDecisionProvider, client=provider_http))
+        monkeypatch.setattr(
+            policy_selection,
+            "JevDecisionProvider",
+            partial(policy_selection.JevDecisionProvider, client=provider_http),
+        )
         router_app = create_app(host, shared_cost_http=provider_http)
         async with (
             httpx.AsyncClient(transport=httpx.ASGITransport(app=router_app)) as router_http,
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
-                              base_url="http://ingress.test") as ingress,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=auth_proxy.app), base_url="http://ingress.test"
+            ) as ingress,
         ):
             monkeypatch.setattr(auth_proxy, "_client", router_http)
 
             async def post(index):
-                return await ingress.post("/v1/chat/completions", headers={"Authorization": "Bearer test"},
-                    json={"model": "route:assistant", "max_tokens": 5,
-                          "messages": [{"role": "user", "content": f"task {index}"}]})
+                return await ingress.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": "Bearer test"},
+                    json={
+                        "model": "route:assistant",
+                        "max_tokens": 5,
+                        "messages": [{"role": "user", "content": f"task {index}"}],
+                    },
+                )
 
             attempts = [asyncio.create_task(post(i)) for i in range(2)]
             try:
@@ -248,28 +374,68 @@ async def test_origin_settlement_across_ingress_and_router(host_store_clean, mon
 
     store = host_store_clean
     config = tmp_path / "router.lua"
-    config.write_text((ROOT / "tests/fixtures/saas.lua").read_text().replace("http://provider.test", BASE))
+    config.write_text(
+        (ROOT / "tests/fixtures/saas.lua").read_text().replace("http://provider.test", BASE)
+    )
     host = LLMRouterHost(ROOT / "core/router.lua", config, env={"OPENAI_API_KEY": "test"})
     host.init()
     monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "openai")
-    monkeypatch.setenv("SHARED_COST_ATTEMPT_LIMITS", json.dumps([{
-        "provider": "openai", "base_url": BASE, "model": "primary",
-        "max_input_bytes": 256, "max_output_tokens": 5, "max_cost_usd": ".04",
-    }]))
+    monkeypatch.setenv(
+        "SHARED_COST_ATTEMPT_LIMITS",
+        json.dumps(
+            [
+                {
+                    "provider": "openai",
+                    "base_url": BASE,
+                    "model": "primary",
+                    "max_input_bytes": 256,
+                    "max_output_tokens": 5,
+                    "max_cost_usd": ".04",
+                }
+            ]
+        ),
+    )
     monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "https://control.test")
     monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     monkeypatch.setattr(auth_proxy, "UPSTREAM", "https://router.test")
     monkeypatch.setattr(auth_proxy, "REQUEST_ALLOWANCES_ENABLED", True)
-    monkeypatch.setattr(auth_proxy, "_caller_auth_async", AsyncMock(return_value={
-        "ok": True, "tenant_id": 42, "caller": "team", "digest": "a" * 64, "meta": {}}))
+    monkeypatch.setattr(
+        auth_proxy,
+        "_caller_auth_async",
+        AsyncMock(
+            return_value={
+                "ok": True,
+                "tenant_id": 42,
+                "caller": "team",
+                "digest": "a" * 64,
+                "meta": {},
+            }
+        ),
+    )
     now = int(time.time())
-    route = {"route": "route:assistant", "revision": 1, "policy_id": "a" * 64,
-             "policy_ir": compile_intent({"targets": ["openai|primary"]}),
-             "request_allowance": {"period_start": now - 1, "period_end": now + 3600, "request_count": 1},
-             "key": {"id": 1, "subject": "k:1"},
-             "limits": {"shared_budget": cp._parse_shared_budget({
-                 "scope": "team", "monthly_budget_usd": "1", "require_allowance": True,
-                 "max_call_cost_usd": "0.05", "tenant_fallback_usd": "0.02"})}}
+    route = {
+        "route": "route:assistant",
+        "revision": 1,
+        "policy_id": "a" * 64,
+        "policy_ir": compile_intent({"targets": ["openai|primary"]}),
+        "request_allowance": {
+            "period_start": now - 1,
+            "period_end": now + 3600,
+            "request_count": 1,
+        },
+        "key": {"id": 1, "subject": "k:1"},
+        "limits": {
+            "shared_budget": cp._parse_shared_budget(
+                {
+                    "scope": "team",
+                    "monthly_budget_usd": "1",
+                    "require_allowance": True,
+                    "max_call_cost_usd": "0.05",
+                    "tenant_fallback_usd": "0.02",
+                }
+            )
+        },
+    }
     monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=route))
     calls = []
 
@@ -284,24 +450,31 @@ async def test_origin_settlement_across_ingress_and_router(host_store_clean, mon
         calls.append("managed")
         if fail:
             return httpx.Response(503)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}],
-                                         "usage": {"cost": .025}})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "done"}}], "usage": {"cost": 0.025}}
+        )
 
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(managed)) as provider_http,
-        httpx.AsyncClient(transport=httpx.ASGITransport(
-            app=create_app(host, shared_cost_http=provider_http))) as router_http,
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
-                          base_url="http://ingress.test") as ingress,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(host, shared_cost_http=provider_http))
+        ) as router_http,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=auth_proxy.app), base_url="http://ingress.test"
+        ) as ingress,
     ):
         monkeypatch.setattr(auth_proxy, "_client", router_http)
 
         async def post(own=False):
             env = {"ANTHROPIC_API_KEY": "own"} if own else {}
-            monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(env, {}, ["openai"])))
-            response = await ingress.post("/v1/chat/completions",
+            monkeypatch.setattr(
+                cp, "tenant_connections", AsyncMock(return_value=(env, {}, ["openai"]))
+            )
+            response = await ingress.post(
+                "/v1/chat/completions",
                 headers={"Authorization": "Bearer test", shared_cost.LIMIT_HEADER: "1"},
-                json={"model": "route:assistant", "max_tokens": 5, "messages": MESSAGES})
+                json={"model": "route:assistant", "max_tokens": 5, "messages": MESSAGES},
+            )
             await asyncio.to_thread(auth_proxy.drain_settles)
             return response.status_code
 
@@ -326,6 +499,10 @@ async def test_origin_settlement_across_ingress_and_router(host_store_clean, mon
 
     rows = store.usage_export("team", now=now + 3600)["rows"]
     assert [(row["settlement"], Decimal(row["admission_charge_usd"])) for row in rows] == [
-        ("none", 0), ("none", 0), ("managed", Decimal(".025")),
-        ("request_allowance", 0), ("tenant_fallback", Decimal(".02"))]
+        ("none", 0),
+        ("none", 0),
+        ("managed", Decimal(".025")),
+        ("request_allowance", 0),
+        ("tenant_fallback", Decimal(".02")),
+    ]
     assert store.usage_export("team", after_id=rows[-2]["id"], now=now + 3600)["rows"] == rows[-1:]

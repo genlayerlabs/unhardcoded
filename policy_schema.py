@@ -1,4 +1,5 @@
 """Regenerate with python policy_schema.py > policy.schema.json."""
+
 import json
 
 from internal_api import _FACT_NAME
@@ -63,11 +64,18 @@ def _fields(schema, sort):
         if decl.sort == sort:
             label = name.replace("_", " ").capitalize()
             fallback = "infinity" if decl.default == float("inf") else json.dumps(decl.default)
-            choices.append({"const": name, "description": f"{label}. Defaults to {fallback} when absent."})
+            choices.append(
+                {"const": name, "description": f"{label}. Defaults to {fallback} when absent."}
+            )
     if sort == "Bool":
         # The host resolves these lazily through the declarations' metatable.
-        choices.append({"type": "string", "pattern": rf"^fact:{_FACT_NAME.pattern}(?![\s\S])",
-                        "description": "A named provider fact."})
+        choices.append(
+            {
+                "type": "string",
+                "pattern": rf"^fact:{_FACT_NAME.pattern}(?![\s\S])",
+                "description": "A named provider fact.",
+            }
+        )
     return {"oneOf": choices}
 
 
@@ -81,52 +89,84 @@ def _parameters(ir, schema, actions):
     tiers = sorted(schema.tier_rank)
     verb = {"enum": sorted(actions)}
     action = {
-        "type": "object", "required": ["action"], "maxProperties": size,
-        "propertyNames": string, "additionalProperties": number,
+        "type": "object",
+        "required": ["action"],
+        "maxProperties": size,
+        "propertyNames": string,
+        "additionalProperties": number,
         "properties": {
-            "action": verb, "then_action": verb,
+            "action": verb,
+            "then_action": verb,
             "attempts": {"type": "integer", "minimum": 0, "maximum": limits.max_retry_attempts},
             "open_breaker_ms": number,
-            "backoff_ms": {"oneOf": [
-                backoff,
-                {"type": "array", "items": backoff, "maxItems": limits.max_backoff_entries},
-                # check_action iterates tables with pairs, including maps.
-                {"type": "object", "additionalProperties": backoff,
-                 "maxProperties": limits.max_backoff_entries},
-            ]},
+            "backoff_ms": {
+                "oneOf": [
+                    backoff,
+                    {"type": "array", "items": backoff, "maxItems": limits.max_backoff_entries},
+                    # check_action iterates tables with pairs, including maps.
+                    {
+                        "type": "object",
+                        "additionalProperties": backoff,
+                        "maxProperties": limits.max_backoff_entries,
+                    },
+                ]
+            },
         },
     }
     # check_chain reads primary or alias, ignoring a shadowed alias.
     pairs = [("provider", "provider_id"), ("model", "model_family")]
     entry = {
-        "type": "object", "additionalProperties": False,
+        "type": "object",
+        "additionalProperties": False,
         "properties": {key: {} for pair in pairs for key in pair},
         "allOf": [
-            {"if": {"required": [primary], "properties": {primary: {"not": {"const": False}}}},
-             "then": {"properties": {primary: string}},
-             "else": {"required": [alias], "properties": {alias: string}}}
+            {
+                "if": {"required": [primary], "properties": {primary: {"not": {"const": False}}}},
+                "then": {"properties": {primary: string}},
+                "else": {"required": [alias], "properties": {alias: string}},
+            }
             for primary, alias in pairs
         ],
     }
-    step = {"oneOf": [string, {"type": "object", "maxProperties": size,
-                              "propertyNames": string, "additionalProperties": number},
-                      {"type": "array", "maxItems": 0}]}
+    step = {
+        "oneOf": [
+            string,
+            {
+                "type": "object",
+                "maxProperties": size,
+                "propertyNames": string,
+                "additionalProperties": number,
+            },
+            {"type": "array", "maxItems": 0},
+        ]
+    }
 
     def sequence(item):
         # ipairs sees a string-keyed table as an empty sequence. Empty Lua
         # arrays also round-trip through the host as {}.
-        return {"oneOf": [{"type": "array", "items": item, "maxItems": size},
-                          {"type": "object", "maxProperties": size}]}
+        return {
+            "oneOf": [
+                {"type": "array", "items": item, "maxItems": size},
+                {"type": "object", "maxProperties": size},
+            ]
+        }
 
     return {
-        "Num": number, "Count": {"type": "integer", "minimum": 1},
+        "Num": number,
+        "Count": {"type": "integer", "minimum": 1},
         "Rel": {"enum": sorted(ir.sig.RELS)},
         "Tier": {"enum": tiers} if tiers else False,
-        "NumField": _fields(schema, "Num"), "BoolField": _fields(schema, "Bool"),
+        "NumField": _fields(schema, "Num"),
+        "BoolField": _fields(schema, "Bool"),
         "ParamName": {"enum": sorted(ir.term.PARAM_NAMES)},
         "Scalar": {**string, "type": ["string", "number", "boolean"]},
-        **{sort: string for sort in ("Family", "Provider", "ServedBy", "Capability", "Sym", "FailReason")},
-        "Action": action, "Recipe": sequence(step), "Chain": sequence(entry),
+        **{
+            sort: string
+            for sort in ("Family", "Provider", "ServedBy", "Capability", "Sym", "FailReason")
+        },
+        "Action": action,
+        "Recipe": sequence(step),
+        "Chain": sequence(entry),
     }
 
 
@@ -145,8 +185,7 @@ def policy_schema(host):
         # Validators collecting all oneOf errors otherwise descend into the
         # same subtree for every nonmatching recursive op (exponential cost).
         if op.variadic or any(ir.sig.OP_SORTS[arg] for arg in op.ins.values()):
-            rule = {"if": {"type": "array", "prefixItems": prefix[:1]},
-                    "then": rule, "else": False}
+            rule = {"if": {"type": "array", "prefixItems": prefix[:1]}, "then": rule, "else": False}
         rule["description"] = HELP[name]
         defs[op.out]["oneOf"].append(rule)
 
@@ -160,7 +199,8 @@ def policy_schema(host):
             f"({limits.max_string_len} bytes), finite machine numbers and registration "
             "of custom transforms."
         ),
-        "$defs": defs, **ref("Policy"),
+        "$defs": defs,
+        **ref("Policy"),
     }
 
 

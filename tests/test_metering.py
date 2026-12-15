@@ -7,17 +7,18 @@ fraction so a cache hit is not charged at full input price; subscription
 backends are $0. And `_cached_tokens` reads the cache-read metric across the
 OpenAI-compat / Codex-Responses / Anthropic usage shapes.
 """
+
 from __future__ import annotations
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from decimal import Decimal
 from shim import _executed_cost_usd  # noqa: E402
-from llm_router_host import _cached_tokens                # noqa: E402
+from llm_router_host import _cached_tokens  # noqa: E402
 
 
 def _result(resp, chosen):
@@ -26,26 +27,34 @@ def _result(resp, chosen):
 
 def test_prefers_provider_reported_cost():
     # the provider's own cost wins over any computed estimate
-    out = _executed_cost_usd(_result(
-        {"tokens_in": 1000, "tokens_out": 10, "cost_reported": 0.00012},
-        {"provider_id": "openrouter", "price_in": 5.0, "price_out": 15.0}))
+    out = _executed_cost_usd(
+        _result(
+            {"tokens_in": 1000, "tokens_out": 10, "cost_reported": 0.00012},
+            {"provider_id": "openrouter", "price_in": 5.0, "price_out": 15.0},
+        )
+    )
     assert out == Decimal("0.00012")
 
 
 def test_subscription_is_zero_even_if_priced():
-    out = _executed_cost_usd(_result(
-        {"tokens_in": 1000, "tokens_out": 10, "cost_reported": 0.5},
-        {"provider_id": "codex"}),
-        subscription_providers=frozenset(["codex"]))
+    out = _executed_cost_usd(
+        _result(
+            {"tokens_in": 1000, "tokens_out": 10, "cost_reported": 0.5}, {"provider_id": "codex"}
+        ),
+        subscription_providers=frozenset(["codex"]),
+    )
     assert out == 0.0
 
 
 def test_computed_fallback_discounts_cached_tokens():
     # no reported cost -> compute; the 800 cached input tokens bill at the
     # cache-read fraction, not full input price.
-    out = _executed_cost_usd(_result(
-        {"tokens_in": 1000, "tokens_out": 10, "tokens_cached": 800},
-        {"provider_id": "x", "price_in": 5.0, "price_out": 15.0}))
+    out = _executed_cost_usd(
+        _result(
+            {"tokens_in": 1000, "tokens_out": 10, "tokens_cached": 800},
+            {"provider_id": "x", "price_in": 5.0, "price_out": 15.0},
+        )
+    )
     expected = Decimal("0.00155")
     assert out == expected
     # and it is strictly cheaper than charging the cached tokens at full price
@@ -54,9 +63,12 @@ def test_computed_fallback_discounts_cached_tokens():
 
 
 def test_negative_price_never_bills_negative():
-    out = _executed_cost_usd(_result(
-        {"tokens_in": 1000, "tokens_out": 10},
-        {"provider_id": "x", "price_in": -5.0, "price_out": -1.0}))
+    out = _executed_cost_usd(
+        _result(
+            {"tokens_in": 1000, "tokens_out": 10},
+            {"provider_id": "x", "price_in": -5.0, "price_out": -1.0},
+        )
+    )
     assert out == 0.0
 
 
@@ -74,14 +86,15 @@ def test_session_owner_binds_first_writer_wins(host_store_clean):
     # second consumer reusing the same opaque sid must NOT steal ownership.
     from conftest import seed_call
     import host_store
-    assert host_store.session_owner("sidA") is None         # unknown -> None
+
+    assert host_store.session_owner("sidA") is None  # unknown -> None
     seed_call(session="sidA", caller="keyA", tokens_in=10, cost_usd=0.001, ts=100)
     assert host_store.session_owner("sidA") == "keyA"
     # B reuses the same sid later: data is the same session, but the owner is the
     # first writer (earliest call).
     seed_call(session="sidA", caller="keyB", ts=200)
     assert host_store.session_owner("sidA") == "keyA"
-    assert host_store.session_owner(None) is None           # no session -> None, never raises
+    assert host_store.session_owner(None) is None  # no session -> None, never raises
 
 
 def test_error_rows_attribute_to_requested_model_not_unknown(host_store_clean):
@@ -92,17 +105,39 @@ def test_error_rows_attribute_to_requested_model_not_unknown(host_store_clean):
     import auth_proxy
     import host_store
 
-    common = dict(caller="keyF", method="POST", path="/v1/chat/completions",
-                  requested_model="gpt-5.5", key_sha256="cd" * 32)
+    common = dict(
+        caller="keyF",
+        method="POST",
+        path="/v1/chat/completions",
+        requested_model="gpt-5.5",
+        key_sha256="cd" * 32,
+    )
     # a served success (family present) + a failure (family absent)
-    auth_proxy._record_request(status=200, latency_ms=1.0, provider="openai",
-                               model_family="gpt-5.5", served_model_id="m",
-                               tokens_in=3, tokens_out=1, tokens_total=4,
-                               cost_usd=0.001, **common)
-    auth_proxy._record_request(status=500, latency_ms=2.0, provider=None,
-                               model_family=None, served_model_id=None,
-                               tokens_in=0, tokens_out=0, tokens_total=0,
-                               cost_usd=None, error_type="upstream", **common)
+    auth_proxy._record_request(
+        status=200,
+        latency_ms=1.0,
+        provider="openai",
+        model_family="gpt-5.5",
+        served_model_id="m",
+        tokens_in=3,
+        tokens_out=1,
+        tokens_total=4,
+        cost_usd=0.001,
+        **common,
+    )
+    auth_proxy._record_request(
+        status=500,
+        latency_ms=2.0,
+        provider=None,
+        model_family=None,
+        served_model_id=None,
+        tokens_in=0,
+        tokens_out=0,
+        tokens_total=0,
+        cost_usd=None,
+        error_type="upstream",
+        **common,
+    )
 
     fam = host_store.usage_aggregate()["by_model_family"]
     assert "unknown" not in fam, "error row leaked into the opaque bucket"
@@ -120,11 +155,24 @@ def test_ingress_record_carries_session_to_the_ledger(host_store_clean):
     import host_store
 
     auth_proxy._record_request(
-        caller="keyZ", method="POST", path="/v1/chat/completions", status=200,
-        latency_ms=1.0, session="sid-ledger", provider="p", model_family="f",
-        served_model_id="m", served_by="p", requested_model=None,
-        tokens_in=5, tokens_out=2, tokens_total=7, tokens_cached=0,
-        cost_usd=0.001, key_sha256="ab" * 32)
+        caller="keyZ",
+        method="POST",
+        path="/v1/chat/completions",
+        status=200,
+        latency_ms=1.0,
+        session="sid-ledger",
+        provider="p",
+        model_family="f",
+        served_model_id="m",
+        served_by="p",
+        requested_model=None,
+        tokens_in=5,
+        tokens_out=2,
+        tokens_total=7,
+        tokens_cached=0,
+        cost_usd=0.001,
+        key_sha256="ab" * 32,
+    )
 
     assert host_store.session_owner("sid-ledger") == "keyZ"
     totals = host_store.session_totals("sid-ledger")
@@ -136,8 +184,11 @@ def test_ingress_record_carries_session_to_the_ledger(host_store_clean):
 def test_total_rounds_once_after_multiplier_and_decision():
     from shim import _build_x_router
 
-    result = {"chosen": {"price_in": 0.0000015, "price_multiplier": 3},
-              "response": {"tokens_in": 1}, "trace": {"automatic": {"cost_usd": 1.5e-12}}}
+    result = {
+        "chosen": {"price_in": 0.0000015, "price_multiplier": 3},
+        "response": {"tokens_in": 1},
+        "trace": {"automatic": {"cost_usd": 1.5e-12}},
+    }
     meta = _build_x_router(result)
     assert meta["winning_inference_cost_usd_exact"] == "0.000000000000"
     assert meta["decision_cost_usd_exact"] == "0.000000000002"

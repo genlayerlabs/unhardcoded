@@ -53,26 +53,36 @@ async function dailySpend(rpc, { buyer, channels, chainId }, start) {
   let total = 0n;
   for (let first = from; first < to; first += LOG_BATCH_BLOCKS) {
     const last = Math.min(first + LOG_BATCH_BLOCKS, to) - 1;
-    const logs = await rpc('eth_getLogs', [{
-      address: channels, topics: [SETTLED_TOPIC, null, buyerTopic],
-      fromBlock: hex(first), toBlock: hex(last),
-    }]);
+    const logs = await rpc('eth_getLogs', [
+      {
+        address: channels,
+        topics: [SETTLED_TOPIC, null, buyerTopic],
+        fromBlock: hex(first),
+        toBlock: hex(last),
+      },
+    ]);
     if (!Array.isArray(logs)) throw new Error('invalid settlement logs');
     const seen = new Set();
     for (const log of logs) {
       const block = quantity(log.blockNumber);
       const position = block + '/' + quantity(log.logIndex);
-      if (log.removed || block < first || block > last ||
-          log.address?.toLowerCase() !== channels.toLowerCase() ||
-          log.topics?.[0] !== SETTLED_TOPIC || log.topics?.[2] !== buyerTopic ||
-          typeof log.data !== 'string' || !/^0x(?:[0-9a-f]{64}){6,}$/i.test(log.data)) {
+      if (
+        log.removed ||
+        block < first ||
+        block > last ||
+        log.address?.toLowerCase() !== channels.toLowerCase() ||
+        log.topics?.[0] !== SETTLED_TOPIC ||
+        log.topics?.[2] !== buyerTopic ||
+        typeof log.data !== 'string' ||
+        !/^0x(?:[0-9a-f]{64}){6,}$/i.test(log.data)
+      ) {
         throw new Error('invalid settlement event');
       }
       if (seen.has(position)) continue;
       seen.add(position);
       // ABI word 1 is the newly charged delta. The other amount words are cumulative.
       const delta = BigInt('0x' + log.data.slice(66, 130));
-      if (delta <= 0n || delta >= (1n << 128n)) throw new Error('invalid settlement delta');
+      if (delta <= 0n || delta >= 1n << 128n) throw new Error('invalid settlement delta');
       total += delta;
     }
   }
@@ -101,8 +111,11 @@ function createSpendServer({ token, rpcUrl, buyer, channels, chainId, clock = Da
     const date = url.searchParams.get('date');
     const start = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? Date.parse(date) / 1000 : NaN;
     const today = Math.floor(clock() / 1000 / DAY_SECONDS) * DAY_SECONDS;
-    if (!Number.isFinite(start) || new Date(start * 1000).toISOString().slice(0, 10) !== date ||
-        start > today) {
+    if (
+      !Number.isFinite(start) ||
+      new Date(start * 1000).toISOString().slice(0, 10) !== date ||
+      start > today
+    ) {
       return send(400, { error: 'date must be a UTC date (YYYY-MM-DD) no later than today' });
     }
     if (busy) return send(429, { error: 'settlement read in progress' });
@@ -110,9 +123,20 @@ function createSpendServer({ token, rpcUrl, buyer, channels, chainId, clock = Da
     const scan = new AbortController();
     try {
       const signal = AbortSignal.any([scan.signal, AbortSignal.timeout(20000)]);
-      const result = await dailySpend(rpcClient(rpcUrl, signal), { buyer, channels, chainId }, start);
-      return send(200, { buyer, channels, chain_id: chainId, date, basis: 'settlement',
-        ...result, observed_at: new Date(clock()).toISOString() });
+      const result = await dailySpend(
+        rpcClient(rpcUrl, signal),
+        { buyer, channels, chainId },
+        start,
+      );
+      return send(200, {
+        buyer,
+        channels,
+        chain_id: chainId,
+        date,
+        basis: 'settlement',
+        ...result,
+        observed_at: new Date(clock()).toISOString(),
+      });
     } catch {
       return send(502, { error: 'settlement data unavailable' });
     } finally {
@@ -125,7 +149,10 @@ function createSpendServer({ token, rpcUrl, buyer, channels, chainId, clock = Da
 function rpcClient(url, signal) {
   return async (method, params) => {
     const response = await fetch(url, {
-      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, signal,
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json' },
+      signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     if (!response.ok) throw new Error('settlement RPC request failed');
@@ -151,10 +178,16 @@ if (require.main === module && process.env.ANTSEED_SPEND_TOKEN) {
   const buyer = env.ANTSEED_SPEND_BUYER || '';
   const channels = env.ANTSEED_SPEND_CHANNELS || BASE_CHANNELS;
   const chainId = Number(env.ANTSEED_SPEND_CHAIN_ID || 8453);
-  if (token.length < 32 || [env.ANTSEED_CONTROL_TOKEN, env.ANTSEED_PROXY_TOKEN,
-    env.ANTSEED_BYO_TOKEN].includes(token) || !ADDRESS.test(buyer) || !ADDRESS.test(channels) ||
-      !Number.isSafeInteger(chainId) || chainId <= 0 ||
-      (chainId !== 8453 && !env.ANTSEED_SPEND_CHANNELS) || !env.ANTSEED_SPEND_RPC_URL) {
+  if (
+    token.length < 32 ||
+    [env.ANTSEED_CONTROL_TOKEN, env.ANTSEED_PROXY_TOKEN, env.ANTSEED_BYO_TOKEN].includes(token) ||
+    !ADDRESS.test(buyer) ||
+    !ADDRESS.test(channels) ||
+    !Number.isSafeInteger(chainId) ||
+    chainId <= 0 ||
+    (chainId !== 8453 && !env.ANTSEED_SPEND_CHANNELS) ||
+    !env.ANTSEED_SPEND_RPC_URL
+  ) {
     throw new Error('invalid AntSeed spend feed configuration');
   }
   if (!URL.canParse(env.ANTSEED_SPEND_RPC_URL)) throw new Error('invalid AntSeed spend RPC URL');
@@ -162,8 +195,10 @@ if (require.main === module && process.env.ANTSEED_SPEND_TOKEN) {
   if (!['http:', 'https:'].includes(rpcUrl.protocol) || rpcUrl.username || rpcUrl.password) {
     throw new Error('invalid AntSeed spend RPC URL');
   }
-  createSpendServer({ token, rpcUrl, buyer, channels, chainId })
-    .listen(Number(env.ANTSEED_SPEND_PORT || 8381), listenHost(env, 'ANTSEED_SPEND_HOST'));
+  createSpendServer({ token, rpcUrl, buyer, channels, chainId }).listen(
+    Number(env.ANTSEED_SPEND_PORT || 8381),
+    listenHost(env, 'ANTSEED_SPEND_HOST'),
+  );
 }
 
 module.exports = { createSpendServer, SETTLED_TOPIC };

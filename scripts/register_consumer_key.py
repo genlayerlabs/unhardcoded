@@ -4,6 +4,7 @@
 Stores SHA-256(token) -> caller mappings in CALLER_KEYS_SHA256_JSON inside
 .env.secrets by default. The raw token is printed once and is never stored.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -51,7 +52,9 @@ def _load_json_obj(raw: str | None) -> dict[str, str]:
     if not raw:
         return {}
     data = json.loads(raw)
-    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+    if not isinstance(data, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+    ):
         raise SystemExit("caller map must be a JSON object of string -> string")
     return data
 
@@ -64,8 +67,14 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Register a per-consumer llm-router API token")
     p.add_argument("consumer", help="stable consumer name, e.g. crm, subastas, wingston")
     p.add_argument("--env", default=".env.secrets", help="env file to update")
-    p.add_argument("--token", default=None, help="optional pre-generated token; otherwise one is generated")
-    p.add_argument("--plaintext", action="store_true", help="store token in legacy CALLER_KEYS_JSON instead of SHA-256 map")
+    p.add_argument(
+        "--token", default=None, help="optional pre-generated token; otherwise one is generated"
+    )
+    p.add_argument(
+        "--plaintext",
+        action="store_true",
+        help="store token in legacy CALLER_KEYS_JSON instead of SHA-256 map",
+    )
     args = p.parse_args()
 
     env_path = Path(args.env)
@@ -77,13 +86,19 @@ def main() -> None:
     if args.plaintext:
         mapping = _load_json_obj(vals.get("CALLER_KEYS_JSON"))
         mapping[token] = args.consumer
-        _set_env(env_path, "CALLER_KEYS_JSON", json.dumps(mapping, sort_keys=True, separators=(",", ":")))
+        _set_env(
+            env_path, "CALLER_KEYS_JSON", json.dumps(mapping, sort_keys=True, separators=(",", ":"))
+        )
         storage = "CALLER_KEYS_JSON"
     else:
         mapping = _load_json_obj(vals.get("CALLER_KEYS_SHA256_JSON"))
         digest = hashlib.sha256(token.encode()).hexdigest()
         mapping[digest] = args.consumer
-        _set_env(env_path, "CALLER_KEYS_SHA256_JSON", json.dumps(mapping, sort_keys=True, separators=(",", ":")))
+        _set_env(
+            env_path,
+            "CALLER_KEYS_SHA256_JSON",
+            json.dumps(mapping, sort_keys=True, separators=(",", ":")),
+        )
         storage = "CALLER_KEYS_SHA256_JSON"
 
     print(json.dumps({"consumer": args.consumer, "storage": storage, "api_key": token}, indent=2))

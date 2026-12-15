@@ -1,4 +1,5 @@
 """Amazon Bedrock Runtime provider adapter."""
+
 from __future__ import annotations
 
 import asyncio
@@ -44,8 +45,8 @@ _SERVER_CODES = {
 
 
 def _aws_region(request: dict, env_get: Callable[[str], str | None]) -> str:
-    if env_get('SAAS_TENANT_SCOPE'):
-        return env_get('BEDROCK_REGION') or 'us-east-1'
+    if env_get("SAAS_TENANT_SCOPE"):
+        return env_get("BEDROCK_REGION") or "us-east-1"
     return (
         request.get("region")
         or request.get("aws_region")
@@ -57,8 +58,7 @@ def _aws_region(request: dict, env_get: Callable[[str], str | None]) -> str:
 
 
 def _bedrock_model_id(request: dict) -> str:
-    return str((request.get("offer") or {}).get("wire_model_id")
-               or request["served_model_id"])
+    return str((request.get("offer") or {}).get("wire_model_id") or request["served_model_id"])
 
 
 def _openai_messages_to_bedrock(
@@ -79,15 +79,19 @@ def _openai_messages_to_bedrock(
             tool_use_id = msg.get("tool_call_id") or msg.get("id")
             if not tool_use_id:
                 continue
-            out.append({
-                "role": "user",
-                "content": [{
-                    "toolResult": {
-                        "toolUseId": tool_use_id,
-                        "content": [{"text": text or ""}],
-                    },
-                }],
-            })
+            out.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "toolResult": {
+                                "toolUseId": tool_use_id,
+                                "content": [{"text": text or ""}],
+                            },
+                        }
+                    ],
+                }
+            )
             continue
 
         if role == "assistant":
@@ -99,13 +103,15 @@ def _openai_messages_to_bedrock(
                 name = fn.get("name")
                 if not name:
                     continue
-                content.append({
-                    "toolUse": {
-                        "toolUseId": tc.get("id") or name,
-                        "name": name,
-                        "input": json_args(fn.get("arguments")),
-                    },
-                })
+                content.append(
+                    {
+                        "toolUse": {
+                            "toolUseId": tc.get("id") or name,
+                            "name": name,
+                            "input": json_args(fn.get("arguments")),
+                        },
+                    }
+                )
             if content:
                 out.append({"role": "assistant", "content": content})
             continue
@@ -124,21 +130,22 @@ def _openai_tools_to_bedrock(tools: list[dict] | None) -> dict | None:
         name = fn.get("name")
         if not name:
             continue
-        specs.append({
-            "toolSpec": {
-                "name": name,
-                "description": fn.get("description") or "",
-                "inputSchema": {
-                    "json": fn.get("parameters")
-                    or {"type": "object", "properties": {}},
+        specs.append(
+            {
+                "toolSpec": {
+                    "name": name,
+                    "description": fn.get("description") or "",
+                    "inputSchema": {
+                        "json": fn.get("parameters") or {"type": "object", "properties": {}},
+                    },
                 },
-            },
-        })
+            }
+        )
     return {"tools": specs} if specs else None
 
 
 def _parse_bedrock_response(data: dict, latency: int) -> dict:
-    message = ((data.get("output") or {}).get("message") or {})
+    message = (data.get("output") or {}).get("message") or {}
     text_parts: list[str] = []
     tool_calls: list[dict] = []
     for block in message.get("content") or []:
@@ -146,14 +153,16 @@ def _parse_bedrock_response(data: dict, latency: int) -> dict:
             text_parts.append(block["text"])
         tool = block.get("toolUse")
         if isinstance(tool, dict):
-            tool_calls.append({
-                "id": tool.get("toolUseId"),
-                "type": "function",
-                "function": {
-                    "name": tool.get("name") or "",
-                    "arguments": json.dumps(tool.get("input") or {}),
-                },
-            })
+            tool_calls.append(
+                {
+                    "id": tool.get("toolUseId"),
+                    "type": "function",
+                    "function": {
+                        "name": tool.get("name") or "",
+                        "arguments": json.dumps(tool.get("input") or {}),
+                    },
+                }
+            )
 
     text = "".join(text_parts)
     if not text.strip() and not tool_calls:
@@ -219,8 +228,7 @@ def _classify_bedrock_error(exc: Exception) -> str:
         return "server_error"
     if code == "ValidationException":
         msg = str(exc).lower()
-        if "isn’t supported" in msg or "isn't supported" in msg \
-                or "inference profile" in msg:
+        if "isn’t supported" in msg or "isn't supported" in msg or "inference profile" in msg:
             return "model_unavailable"
         if "context" in msg and ("length" in msg or "window" in msg):
             return "context_overflow"
@@ -240,8 +248,11 @@ def _next_stream_event(events):
 def _bedrock_client(region: str, timeout_s: float, env_get=os.environ.get):
     from provider_adapters.aws_credentials import client
     from botocore.config import Config
+
     return client(
-        "bedrock-runtime", region, env_get,
+        "bedrock-runtime",
+        region,
+        env_get,
         config=Config(read_timeout=timeout_s, connect_timeout=min(timeout_s, 10)),
     )
 
@@ -258,13 +269,15 @@ async def stream_bedrock(
     """Native Bedrock ConverseStream backend for api_kind='bedrock'."""
     api_kind = request.get("api_kind")
     if api_kind != "bedrock":
-        return _err("unsupported_api_kind", 0, 0,
-                    f"api_kind={api_kind!r} not supported by Bedrock backend")
+        return _err(
+            "unsupported_api_kind", 0, 0, f"api_kind={api_kind!r} not supported by Bedrock backend"
+        )
 
     _env_get = env_get or os.environ.get
     region = _aws_region(request, _env_get)
-    bedrock = client or (client_factory(region) if client_factory
-                         else _bedrock_client(region, timeout_s, _env_get))
+    bedrock = client or (
+        client_factory(region) if client_factory else _bedrock_client(region, timeout_s, _env_get)
+    )
     body = _bedrock_request(request)
     t0 = time.monotonic()
     saw_output = False
@@ -285,25 +298,28 @@ async def stream_bedrock(
         return first_token_timeout_err(first_timeout_s, _latency())
 
     def _tool_call(idx: int) -> dict:
-        return tool_calls_acc.setdefault(idx, {
-            "id": None,
-            "type": "function",
-            "function": {"name": "", "arguments": ""},
-        })
+        return tool_calls_acc.setdefault(
+            idx,
+            {
+                "id": None,
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            },
+        )
 
     try:
         try:
             data = await before_first_output(
-                asyncio.to_thread(bedrock.converse_stream, **body),
-                first_timeout_s, t0, _saw_output)
+                asyncio.to_thread(bedrock.converse_stream, **body), first_timeout_s, t0, _saw_output
+            )
         except (asyncio.TimeoutError, TimeoutError):
             return _timeout_err()
         events = iter((data or {}).get("stream") or [])
         while True:
             try:
                 event = await before_first_output(
-                    asyncio.to_thread(_next_stream_event, events),
-                    first_timeout_s, t0, _saw_output)
+                    asyncio.to_thread(_next_stream_event, events), first_timeout_s, t0, _saw_output
+                )
             except (asyncio.TimeoutError, TimeoutError):
                 if not saw_output:
                     return _timeout_err()
@@ -311,8 +327,7 @@ async def stream_bedrock(
             if event is None:
                 break
             if "messageStop" in event:
-                finish_reason = (event["messageStop"] or {}).get("stopReason") \
-                    or finish_reason
+                finish_reason = (event["messageStop"] or {}).get("stopReason") or finish_reason
                 continue
             if "metadata" in event:
                 usage = (event["metadata"] or {}).get("usage") or usage
@@ -356,13 +371,16 @@ async def stream_bedrock(
                 continue
             error_key = next((k for k in event if k.endswith("Exception")), None)
             if error_key:
-                return _err("server_error", 0, _latency(),
-                            str(event.get(error_key) or event)[:500])
+                return _err("server_error", 0, _latency(), str(event.get(error_key) or event)[:500])
     except Exception as exc:  # noqa: BLE001
         if emitted:
             partial = "".join(text_parts)
-            return _err("stream_interrupted", 0, _latency(),
-                        f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
+            return _err(
+                "stream_interrupted",
+                0,
+                _latency(),
+                f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})",
+            )
         return _err(_classify_bedrock_error(exc), 0, _latency(), str(exc)[:500])
 
     tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)] or None
@@ -404,12 +422,21 @@ def make_bedrock_async_call_provider(
     async def call(request: dict) -> dict:
         api_kind = request.get("api_kind")
         if api_kind != "bedrock":
-            return _err("unsupported_api_kind", 0, 0,
-                        f"api_kind={api_kind!r} not supported by Bedrock backend")
+            return _err(
+                "unsupported_api_kind",
+                0,
+                0,
+                f"api_kind={api_kind!r} not supported by Bedrock backend",
+            )
         if request.get("first_token_timeout_ms") is not None:
             return await stream_bedrock(
-                request, ignore_delta, env_get=_env_get, timeout_s=timeout_s,
-                client=client, client_factory=client_factory)
+                request,
+                ignore_delta,
+                env_get=_env_get,
+                timeout_s=timeout_s,
+                client=client,
+                client_factory=client_factory,
+            )
 
         body = _bedrock_request(request)
 
@@ -419,8 +446,7 @@ def make_bedrock_async_call_provider(
         try:
             data = await asyncio.to_thread(bedrock.converse, **body)
         except Exception as exc:  # noqa: BLE001
-            return _err(_classify_bedrock_error(exc), 0, _elapsed_ms(t0),
-                        str(exc)[:500])
+            return _err(_classify_bedrock_error(exc), 0, _elapsed_ms(t0), str(exc)[:500])
         return _parse_bedrock_response(data, _elapsed_ms(t0))
 
     return call

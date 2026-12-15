@@ -1,0 +1,7 @@
+ignored:
+  # Debian slim tracks current security updates and retires older apt versions.
+  - DL3008
+  # The plugin setup changes directory within one RUN to avoid another layer.
+  - DL3003
+  # Keep symlink creation and script permissions separate across COPY steps.
+  - DL3059

@@ -44,7 +44,12 @@ const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
 // EIP-712 for AntseedDeposits.setOperator — mirrors @antseed/node's
 // makeDepositsDomain + SET_OPERATOR_TYPES (contract-level constants).
 const DEPOSITS_DOMAIN_NAME = 'AntseedDeposits';
-const SET_OPERATOR_TYPES = { SetOperator: [{ name: 'operator', type: 'address' }, { name: 'nonce', type: 'uint256' }] };
+const SET_OPERATOR_TYPES = {
+  SetOperator: [
+    { name: 'operator', type: 'address' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
 
 // ids.js is CommonJS and dependency-free (so it can be unit-tested outside the
 // sidecar image); this file is ESM because @antseed/cli's dist is.
@@ -61,8 +66,16 @@ const DATA_DIR = process.env.ANTSEED_DATA_DIR || '/data';
 // config), so payments.crypto resolves exactly as it does for those commands.
 const CONFIG_PATH = process.env.ANTSEED_CONFIG || '~/.antseed/config.json';
 
-function out(obj) { process.stdout.write(JSON.stringify(obj)); }
-function big(x) { try { return BigInt(x ?? '0'); } catch { return 0n; } }
+function out(obj) {
+  process.stdout.write(JSON.stringify(obj));
+}
+function big(x) {
+  try {
+    return BigInt(x ?? '0');
+  } catch {
+    return 0n;
+  }
+}
 
 async function main() {
   if (!['list', 'set-operator', 'request-close', 'withdraw'].includes(PHASE)) {
@@ -80,7 +93,11 @@ async function main() {
   // Current operator (the party authorized to requestClose/withdraw on the
   // buyer's behalf). Unset (zero) → reclaim is blocked until set-operator runs.
   let operator = ZERO_ADDR;
-  try { operator = await deposits.getOperator(address); } catch { /* read best-effort */ }
+  try {
+    operator = await deposits.getOperator(address);
+  } catch {
+    /* read best-effort */
+  }
   const operatorIsSelf = String(operator).toLowerCase() === address.toLowerCase();
   const operatorSet = String(operator).toLowerCase() !== ZERO_ADDR.toLowerCase();
 
@@ -88,14 +105,38 @@ async function main() {
     // Assign the buyer wallet as its own operator: sign the EIP-712 auth, then
     // submit setOperator. Grants the reclaim role; moves no funds.
     if (operatorIsSelf) {
-      out({ ok: true, phase: PHASE, address, operator, operatorIsSelf, action: 'skip', reason: 'already self' });
+      out({
+        ok: true,
+        phase: PHASE,
+        address,
+        operator,
+        operatorIsSelf,
+        action: 'skip',
+        reason: 'already self',
+      });
       return;
     }
     const nonce = await deposits.getOperatorNonce(address);
-    const domain = { name: DEPOSITS_DOMAIN_NAME, version: '1', chainId: crypto.evmChainId, verifyingContract: crypto.depositsContractAddress };
-    const buyerSig = await wallet.signTypedData(domain, SET_OPERATOR_TYPES, { operator: address, nonce });
+    const domain = {
+      name: DEPOSITS_DOMAIN_NAME,
+      version: '1',
+      chainId: crypto.evmChainId,
+      verifyingContract: crypto.depositsContractAddress,
+    };
+    const buyerSig = await wallet.signTypedData(domain, SET_OPERATOR_TYPES, {
+      operator: address,
+      nonce,
+    });
     const tx = await deposits.setOperator(wallet, address, address, nonce, buyerSig);
-    out({ ok: true, phase: PHASE, address, operator: address, operatorIsSelf: true, action: 'setOperator', tx });
+    out({
+      ok: true,
+      phase: PHASE,
+      address,
+      operator: address,
+      operatorIsSelf: true,
+      action: 'setOperator',
+      tx,
+    });
     return;
   }
 
@@ -124,7 +165,7 @@ async function main() {
     try {
       info = await client.getSession(id);
     } catch (e) {
-      rec.error = 'getSession: ' + (e && e.message || e);
+      rec.error = 'getSession: ' + ((e && e.message) || e);
       channels.push(rec);
       continue;
     }
@@ -172,7 +213,7 @@ async function main() {
           rec.action = 'requestClose';
         } catch (e) {
           rec.action = 'error';
-          rec.error = 'requestClose: ' + (e && e.message || e);
+          rec.error = 'requestClose: ' + ((e && e.message) || e);
         }
       }
     } else if (PHASE === 'withdraw') {
@@ -186,7 +227,7 @@ async function main() {
         } catch (e) {
           // Most common revert here: the ~15-min challenge window hasn't elapsed.
           rec.action = 'error';
-          rec.error = 'withdraw: ' + (e && e.message || e);
+          rec.error = 'withdraw: ' + ((e && e.message) || e);
         }
       }
     }
@@ -198,9 +239,9 @@ async function main() {
     ok: true,
     phase: PHASE,
     address,
-    operator,           // current on-chain operator (zero = unset)
-    operatorSet,        // any operator assigned?
-    operatorIsSelf,     // is the buyer wallet its own operator? (reclaim ready)
+    operator, // current on-chain operator (zero = unset)
+    operatorSet, // any operator assigned?
+    operatorIsSelf, // is the buyer wallet its own operator? (reclaim ready)
     reclaimableTotal: formatUsdc(reclaimableTotal),
     count: channels.length,
     skipped, // settled/timeout channels: already returned funds, not reclaimable
@@ -213,6 +254,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  out({ ok: false, phase: PHASE, error: String(e && e.message || e) });
+  out({ ok: false, phase: PHASE, error: String((e && e.message) || e) });
   process.exit(1);
 });

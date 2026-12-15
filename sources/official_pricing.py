@@ -14,6 +14,7 @@ the parser, pricing() COASTS on the last-known rows from the table — a broken 
 degrades coverage, it never zeroes a price back to +inf. Cache-read prices are
 stored for effective-cost work (C/D); the core ranks on in/out only.
 """
+
 from __future__ import annotations
 
 import logging
@@ -66,6 +67,7 @@ def _plausible(p: Any) -> bool:
 
 # ---- Markdown parser (OpenAI & Anthropic .md twins) ----------------------------
 
+
 def _md_cells(line: str) -> list[str]:
     line = line.strip()
     if line.startswith("|"):
@@ -82,8 +84,8 @@ def _is_separator(cells: list[str]) -> bool:
 def _strip_md(cell: str) -> str:
     """A model-name cell minus markdown links and trailing parentheticals:
     "Claude Opus 4.1 ([deprecated](/x))" -> "Claude Opus 4.1"."""
-    cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)   # [text](url) -> text
-    cell = re.sub(r"\([^)]*\)", "", cell)                   # drop (notes)
+    cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)  # [text](url) -> text
+    cell = re.sub(r"\([^)]*\)", "", cell)  # drop (notes)
     return cell.replace("*", "").strip()
 
 
@@ -96,8 +98,11 @@ def _price_columns(header: list[str]) -> dict[str, "int | None"]:
         hl = h.lower()
         if "output" in hl and cols["out"] is None:
             cols["out"] = idx
-        elif "cache" in hl and any(k in hl for k in ("hit", "read", "cached", "refresh")) \
-                and cols["cached"] is None:
+        elif (
+            "cache" in hl
+            and any(k in hl for k in ("hit", "read", "cached", "refresh"))
+            and cols["cached"] is None
+        ):
             cols["cached"] = idx
         elif "input" in hl and "cache" not in hl and cols["in"] is None:
             cols["in"] = idx
@@ -139,12 +144,14 @@ def parse_markdown_pricing(text: str) -> list[dict]:
             if not name or pin is None or pout is None:
                 continue
             cached = _money(cells[cols["cached"]]) if cols["cached"] is not None else None
-            out.append({"family_hint": name, "price_in": pin,
-                        "price_out": pout, "price_cached_in": cached})
+            out.append(
+                {"family_hint": name, "price_in": pin, "price_out": pout, "price_cached_in": cached}
+            )
     return out
 
 
 # ---- OpenAI JSX parser (developers.openai.com .md embeds a component) ----------
+
 
 def parse_openai_jsx(text: str) -> list[dict]:
     """OpenAI's `.md` is MDX: the pricing lives in a `<TextTokenPricingTables>`
@@ -162,20 +169,22 @@ def parse_openai_jsx(text: str) -> list[dict]:
             except (TypeError, ValueError):
                 return None
 
-        if len(parts) == 2:                       # [name, input, output]
+        if len(parts) == 2:  # [name, input, output]
             pin, cached, pout = _num(parts[0]), None, _num(parts[1])
-        elif len(parts) >= 3:                     # [name, input, cached, output]
+        elif len(parts) >= 3:  # [name, input, cached, output]
             pin, cached, pout = _num(parts[0]), _num(parts[1]), _num(parts[-1])
         else:
             continue
         if not name or pin is None or pout is None:
             continue
-        out.append({"family_hint": name, "price_in": pin,
-                    "price_out": pout, "price_cached_in": cached})
+        out.append(
+            {"family_hint": name, "price_in": pin, "price_out": pout, "price_cached_in": cached}
+        )
     return out
 
 
 # ---- Gemini HTML parser (Google devsite) ---------------------------------------
+
 
 class _GeminiPriceParser(HTMLParser):
     """Pulls the STANDARD-tier Input / Output / Context-caching prices out of the
@@ -188,7 +197,7 @@ class _GeminiPriceParser(HTMLParser):
         self.records: dict[str, dict] = {}
         self._model: "str | None" = None
         self._tier: "str | None" = None
-        self._cap = False            # accumulating a heading/cell's text
+        self._cap = False  # accumulating a heading/cell's text
         self._buf = ""
         self._row: list[str] = []
         self._in_cell = False
@@ -232,9 +241,15 @@ class _GeminiPriceParser(HTMLParser):
             return
         label = self._row[0].lower()
         values = self._row[1:]
-        rec = self.records.setdefault(self._model, {
-            "family_hint": self._model, "price_in": None,
-            "price_out": None, "price_cached_in": None})
+        rec = self.records.setdefault(
+            self._model,
+            {
+                "family_hint": self._model,
+                "price_in": None,
+                "price_out": None,
+                "price_cached_in": None,
+            },
+        )
         if "input price" in label:
             rec["price_in"] = _first_money(values)
         elif "output price" in label:
@@ -256,8 +271,9 @@ def _first_money(cells: list[str]) -> "float | None":
 def parse_gemini_html(html: str) -> list[dict]:
     p = _GeminiPriceParser()
     p.feed(html)
-    return [r for r in p.records.values()
-            if r["price_in"] is not None and r["price_out"] is not None]
+    return [
+        r for r in p.records.values() if r["price_in"] is not None and r["price_out"] is not None
+    ]
 
 
 _PARSERS = {
@@ -269,11 +285,19 @@ _PARSERS = {
 
 # ---- the source ----------------------------------------------------------------
 
-class OfficialPriceSource:
-    poll_interval_s = 3600          # provider pages move ~hourly at most
 
-    def __init__(self, catalog: dict, provider_id: str, env_get=os.environ.get,
-                 client: Any = None, url: "str | None" = None, fmt: "str | None" = None):
+class OfficialPriceSource:
+    poll_interval_s = 3600  # provider pages move ~hourly at most
+
+    def __init__(
+        self,
+        catalog: dict,
+        provider_id: str,
+        env_get=os.environ.get,
+        client: Any = None,
+        url: "str | None" = None,
+        fmt: "str | None" = None,
+    ):
         self.provider_id = provider_id
         self.name = f"{provider_id}_pricing"
         self.provider_ids = [provider_id]
@@ -281,7 +305,7 @@ class OfficialPriceSource:
         self._url = url or default_url
         self._fmt = fmt or default_fmt
         self._env_get = env_get
-        self._client = client          # injected in tests; lazy httpx otherwise
+        self._client = client  # injected in tests; lazy httpx otherwise
         # slug -> catalog family, scoped to the families THIS provider serves (and
         # their wire ids). push_prices also filters, but resolving here keeps junk
         # page rows out of the durable table.
@@ -298,6 +322,7 @@ class OfficialPriceSource:
     async def _fetch_text(self, url: str) -> str:
         if self._client is None:
             import httpx
+
             self._client = httpx.AsyncClient(timeout=20.0, follow_redirects=True)
         resp = await self._client.get(url)
         if resp.status_code != 200:
@@ -313,8 +338,13 @@ class OfficialPriceSource:
             if not fam or fam in rows:
                 continue
             if not (_plausible(r.get("price_in")) and _plausible(r.get("price_out"))):
-                _log.warning("%s dropped implausible price for %s: in=%r out=%r",
-                             self.name, fam, r.get("price_in"), r.get("price_out"))
+                _log.warning(
+                    "%s dropped implausible price for %s: in=%r out=%r",
+                    self.name,
+                    fam,
+                    r.get("price_in"),
+                    r.get("price_out"),
+                )
                 continue
             # cache-read is nullable and not yet ranked; null it (rather than drop
             # the whole good in/out row) when implausible OR not strictly cheaper
@@ -333,13 +363,15 @@ class OfficialPriceSource:
             # re-served either (the invariant holds on read as well as write).
             if not (_plausible(r.get("price_in")) and _plausible(r.get("price_out"))):
                 continue
-            prices.append({
-                "provider_id": self.provider_id,
-                "served_model_id": fam,
-                "model_family": fam,
-                "price_in_usd_per_mtok": float(r["price_in"]),
-                "price_out_usd_per_mtok": float(r["price_out"]),
-            })
+            prices.append(
+                {
+                    "provider_id": self.provider_id,
+                    "served_model_id": fam,
+                    "model_family": fam,
+                    "price_in_usd_per_mtok": float(r["price_in"]),
+                    "price_out_usd_per_mtok": float(r["price_out"]),
+                }
+            )
         return prices
 
     async def pricing(self) -> list[Price]:
@@ -348,11 +380,18 @@ class OfficialPriceSource:
             records = _PARSERS[self._fmt](text)
             rows = self._resolve(records)
             if rows:
-                host_store.set_provider_prices([
-                    {"provider_id": self.provider_id, "model_family": fam,
-                     "price_in": r["price_in"], "price_out": r["price_out"],
-                     "price_cached_in": r.get("price_cached_in")}
-                    for fam, r in rows.items()])
+                host_store.set_provider_prices(
+                    [
+                        {
+                            "provider_id": self.provider_id,
+                            "model_family": fam,
+                            "price_in": r["price_in"],
+                            "price_out": r["price_out"],
+                            "price_cached_in": r.get("price_cached_in"),
+                        }
+                        for fam, r in rows.items()
+                    ]
+                )
                 return self._prices(rows.items())
             _log.warning("%s parsed no catalog-served prices; coasting", self.name)
         except Exception as exc:  # noqa: BLE001 — scrape is best-effort, never raises

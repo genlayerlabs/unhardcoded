@@ -1,4 +1,5 @@
 """Amazon Bedrock source: native AWS discovery plus public price ingestion."""
+
 from __future__ import annotations
 
 import asyncio
@@ -114,7 +115,8 @@ class BedrockSource:
         self._bedrock_client_factory = bedrock_client_factory
         self._models = catalog.get("models") or {}
         self._providers = {
-            pid: p for pid, p in (catalog.get("providers") or {}).items()
+            pid: p
+            for pid, p in (catalog.get("providers") or {}).items()
             if isinstance(p, dict)
             and (p.get("source") == "bedrock" or str(pid).startswith("bedrock"))
         }
@@ -139,6 +141,7 @@ class BedrockSource:
     async def _get_json(self, url: str, headers: dict | None = None) -> dict:
         if self._client is None:
             import httpx
+
             self._client = httpx.AsyncClient(timeout=20.0)
         resp = await self._client.get(url, headers=headers)
         if resp.status_code != 200:
@@ -152,8 +155,13 @@ class BedrockSource:
             return self._bedrock_client_factory(region)
         from provider_adapters.aws_credentials import client
         from botocore.config import Config
-        return client("bedrock", region, self._env_get,
-                      config=Config(connect_timeout=5, read_timeout=10, retries={'max_attempts': 1}))
+
+        return client(
+            "bedrock",
+            region,
+            self._env_get,
+            config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 1}),
+        )
 
     async def _bedrock_catalog(self, region: str) -> list[dict]:
         client = self._aws_client(region)
@@ -167,8 +175,11 @@ class BedrockSource:
         )
         availability = await self._availability_by_model(
             client,
-            [str(m.get("modelId")) for m in models_resp.get("modelSummaries") or []
-             if isinstance(m, dict) and m.get("modelId")],
+            [
+                str(m.get("modelId"))
+                for m in models_resp.get("modelSummaries") or []
+                if isinstance(m, dict) and m.get("modelId")
+            ],
         )
         out = []
         for model in models_resp.get("modelSummaries") or []:
@@ -178,13 +189,15 @@ class BedrockSource:
             if raw_id in availability and not _is_available(availability[raw_id]):
                 continue
             invoke_id = profiles_by_model.get(raw_id) or raw_id
-            out.append({
-                **model,
-                "id": invoke_id,
-                "modelId": raw_id,
-                "invocationModelId": invoke_id,
-                "inferenceProfileId": profiles_by_model.get(raw_id),
-            })
+            out.append(
+                {
+                    **model,
+                    "id": invoke_id,
+                    "modelId": raw_id,
+                    "invocationModelId": invoke_id,
+                    "inferenceProfileId": profiles_by_model.get(raw_id),
+                }
+            )
         return out
 
     async def _availability_by_model(self, client: Any, model_ids: list[str]) -> dict[str, dict]:
@@ -219,6 +232,7 @@ class BedrockSource:
         preferred_prefix = region.split("-", 1)[0] if "-" in region else region
         out = {}
         for mid, ids in choices.items():
+
             def rank(pid: str) -> tuple[int, str]:
                 if pid.startswith(region + "."):
                     return (0, pid)
@@ -227,12 +241,14 @@ class BedrockSource:
                 if pid.startswith("global."):
                     return (2, pid)
                 return (3, pid)
+
             out[mid] = sorted(ids, key=rank)[0]
         return out
 
     async def _price_region_url(self, offer_code: str, region: str) -> str:
         idx = await self._get_json(
-            f"{self._pricing_base}/offers/v1.0/aws/{offer_code}/current/region_index.json")
+            f"{self._pricing_base}/offers/v1.0/aws/{offer_code}/current/region_index.json"
+        )
         region_row = (idx.get("regions") or {}).get(region)
         if not region_row or not region_row.get("currentVersionUrl"):
             raise RuntimeError(f"Bedrock price region {region!r} not found for {offer_code}")
@@ -240,14 +256,17 @@ class BedrockSource:
 
     @staticmethod
     def _dimension_kind(attrs: dict, description: str) -> str | None:
-        text = " ".join(str(x or "") for x in (
-            attrs.get("usagetype"),
-            attrs.get("inferenceType"),
-            attrs.get("tokenType"),
-            attrs.get("feature"),
-            attrs.get("service_tier"),
-            description,
-        )).lower()
+        text = " ".join(
+            str(x or "")
+            for x in (
+                attrs.get("usagetype"),
+                attrs.get("inferenceType"),
+                attrs.get("tokenType"),
+                attrs.get("feature"),
+                attrs.get("service_tier"),
+                description,
+            )
+        ).lower()
         if any(x in text for x in _PRICE_EXCLUDE):
             return None
         if "input" in text and "token" in text:
@@ -270,11 +289,16 @@ class BedrockSource:
 
     @staticmethod
     def _price_family(attrs: dict) -> str | None:
-        return _family_from_text(" ".join(str(x or "") for x in (
-            attrs.get("model"),
-            attrs.get("servicename"),
-            attrs.get("usagetype"),
-        )))
+        return _family_from_text(
+            " ".join(
+                str(x or "")
+                for x in (
+                    attrs.get("model"),
+                    attrs.get("servicename"),
+                    attrs.get("usagetype"),
+                )
+            )
+        )
 
     async def _prices_by_family(self, region: str) -> dict[str, dict[str, float]]:
         out: dict[str, dict[str, float]] = {}
@@ -302,7 +326,9 @@ class BedrockSource:
             if p.get("input") is not None and p.get("output") is not None
         }
 
-    def _family_for_model(self, provider_id: str, model_id: str, model: dict | None = None) -> str | None:
+    def _family_for_model(
+        self, provider_id: str, model_id: str, model: dict | None = None
+    ) -> str | None:
         model_id = str(model_id)
         if (provider_id, model_id) in self._static_family_by_id:
             return self._static_family_by_id[(provider_id, model_id)]
@@ -315,12 +341,17 @@ class BedrockSource:
         raw_low = raw_id.lower()
         if raw_low in self._aliases:
             return self._aliases[raw_low]
-        return _family_from_text(" ".join(str(x or "") for x in (
-            model_id,
-            raw_id,
-            (model or {}).get("modelName"),
-            (model or {}).get("providerName"),
-        )))
+        return _family_from_text(
+            " ".join(
+                str(x or "")
+                for x in (
+                    model_id,
+                    raw_id,
+                    (model or {}).get("modelName"),
+                    (model or {}).get("providerName"),
+                )
+            )
+        )
 
     def _capabilities_for(self, family: str, model: dict) -> dict:
         caps = dict((self._models.get(family) or {}).get("capabilities") or {})
@@ -363,15 +394,19 @@ class BedrockSource:
                 }
                 rows.append(row)
                 if cfg.get("discovery") == "marketplace":
-                    provider_offers.append({
-                        "model_family": family,
-                        "wire_model_id": mid,
-                        "seller_endpoint": "bedrock:" + region,
-                        "price_in_usd_per_mtok": price["input"],
-                        "price_out_usd_per_mtok": price["output"],
-                        "capabilities": self._capabilities_for(family, model),
-                        "quality_hint": (self._models.get(family) or {}).get("static_quality_hint"),
-                    })
+                    provider_offers.append(
+                        {
+                            "model_family": family,
+                            "wire_model_id": mid,
+                            "seller_endpoint": "bedrock:" + region,
+                            "price_in_usd_per_mtok": price["input"],
+                            "price_out_usd_per_mtok": price["output"],
+                            "capabilities": self._capabilities_for(family, model),
+                            "quality_hint": (self._models.get(family) or {}).get(
+                                "static_quality_hint"
+                            ),
+                        }
+                    )
             offers_by_provider[pid] = provider_offers
         self._offers_by_provider = offers_by_provider
         return rows
@@ -385,17 +420,19 @@ class BedrockSource:
         for provider, offers in self._offers_by_provider.items():
             for o in offers:
                 fam = o["model_family"]
-                rows.append({
-                    "model_family": fam,
-                    "source": "bedrock",
-                    "seller": provider,
-                    "wire_model_id": o.get("wire_model_id"),
-                    "price_in": o.get("price_in_usd_per_mtok"),
-                    "price_out": o.get("price_out_usd_per_mtok"),
-                    "context": (o.get("capabilities") or {}).get("context"),
-                    "tradable": True,
-                    "via": provider,
-                })
+                rows.append(
+                    {
+                        "model_family": fam,
+                        "source": "bedrock",
+                        "seller": provider,
+                        "wire_model_id": o.get("wire_model_id"),
+                        "price_in": o.get("price_in_usd_per_mtok"),
+                        "price_out": o.get("price_out_usd_per_mtok"),
+                        "context": (o.get("capabilities") or {}).get("context"),
+                        "tradable": True,
+                        "via": provider,
+                    }
+                )
                 families[fam] = {"sellers_total": families.get(fam, {}).get("sellers_total", 0) + 1}
         return {"rows": rows, "families": families, "fetched_at": int(time.time())}
 

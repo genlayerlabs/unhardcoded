@@ -8,10 +8,10 @@
       "providers": ["openai"],
       "providerPricing": {
         "openai": {
-          "defaults": {"inputUsdPerMillion": 10, "outputUsdPerMillion": 10},
+          "defaults": { "inputUsdPerMillion": 10, "outputUsdPerMillion": 10 },
           "services": {
-            "claude-opus-4-8": {"inputUsdPerMillion": 1, "outputUsdPerMillion": 5},
-            "claude-sonnet-4-6": {"inputUsdPerMillion": 0.6, "outputUsdPerMillion": 3}
+            "claude-opus-4-8": { "inputUsdPerMillion": 1, "outputUsdPerMillion": 5 },
+            "claude-sonnet-4-6": { "inputUsdPerMillion": 0.6, "outputUsdPerMillion": 3 }
           }
         }
       }
@@ -22,11 +22,11 @@
       "providers": ["openai"],
       "providerPricing": {
         "openai": {
-          "defaults": {"inputUsdPerMillion": 5, "outputUsdPerMillion": 5},
+          "defaults": { "inputUsdPerMillion": 5, "outputUsdPerMillion": 5 },
           "services": {
-            "qwen3-235b-instruct": {"inputUsdPerMillion": 0, "outputUsdPerMillion": 0},
-            "claude-sonnet-4-6": {"inputUsdPerMillion": 0.5, "outputUsdPerMillion": 2.5},
-            "chainscout": {"inputUsdPerMillion": 4, "outputUsdPerMillion": 24}
+            "qwen3-235b-instruct": { "inputUsdPerMillion": 0, "outputUsdPerMillion": 0 },
+            "claude-sonnet-4-6": { "inputUsdPerMillion": 0.5, "outputUsdPerMillion": 2.5 },
+            "chainscout": { "inputUsdPerMillion": 4, "outputUsdPerMillion": 24 }
           }
         }
       }

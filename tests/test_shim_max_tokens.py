@@ -5,6 +5,7 @@ pin the behaviour that the OpenAI-compat shim supplies a default `max_tokens`
 when the client omits it, so spec-compliant clients (which may leave the
 optional field out) don't get rejected by upstreams/policies that require it.
 """
+
 import sys
 from pathlib import Path
 

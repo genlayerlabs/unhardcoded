@@ -27,8 +27,8 @@ def test_load_env_secrets_overrides_existing_environment(monkeypatch, tmp_path):
 
     loaded = load_env_secrets(env_file)
 
-    assert os.environ["HEURIST_API_KEY"] == "sk-heurist-real"   # overrode CHANGE_ME
-    assert os.environ["IONET_API_KEY"] == "sk-ionet-real"       # newly set
+    assert os.environ["HEURIST_API_KEY"] == "sk-heurist-real"  # overrode CHANGE_ME
+    assert os.environ["IONET_API_KEY"] == "sk-ionet-real"  # newly set
     assert os.environ["CALLER_KEYS_SHA256_JSON"] == '{"abc":"crm"}'
     assert set(loaded) == {"HEURIST_API_KEY", "IONET_API_KEY", "CALLER_KEYS_SHA256_JSON"}
     assert "MALFORMED_LINE_NO_EQUALS" not in os.environ

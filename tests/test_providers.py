@@ -1,6 +1,7 @@
 """The modular provider registry: every provider composes its aspects (source /
 adapter / knobs / enabled) in ONE place, and build_source_registry, the api_kind
 dispatcher handlers, and settings.SCHEMA all derive from it."""
+
 from __future__ import annotations
 
 import sys
@@ -25,7 +26,7 @@ def test_knob_schema_is_namespaced_and_grouped():
     for key, spec in sch.items():
         pid, dot, knob = key.partition(".")
         assert dot and knob, key
-        assert spec["provider"] == pid          # grouped by the owning provider
+        assert spec["provider"] == pid  # grouped by the owning provider
     # a sample of the providers that own knobs
     assert "antseed.reputation_min" in sch
     assert "codex.imputed_price_in" in sch
@@ -44,19 +45,19 @@ def test_priced_providers_get_an_effective_multiplier_knob():
     sch = providers.provider_knob_schema()
     for p in providers.PROVIDERS:
         key = f"{p.id}.price_multiplier"
-        if p.source is not None:                 # only providers that push a price
+        if p.source is not None:  # only providers that push a price
             # default is a neutral 1.0 (no nudge); a routing preference is set
             # from the UI and persisted, never hardcoded here.
-            assert key in sch and sch[key]["default"] == 1.0 \
-                and sch[key]["type"] == "float"
+            assert key in sch and sch[key]["default"] == 1.0 and sch[key]["type"] == "float"
         else:
-            assert key not in sch                # no dead knob where it can't apply
+            assert key not in sch  # no dead knob where it can't apply
 
 
 def test_enabled_predicates_gate_on_the_catalog():
     antseed = next(p for p in providers.PROVIDERS if p.id == "antseed")
     assert antseed.enabled(
-        {"providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}}})
+        {"providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}}}
+    )
     assert not antseed.enabled({"providers": {"openrouter": {"discovery": "static"}}})
     bedrock = next(p for p in providers.PROVIDERS if p.id == "bedrock")
     assert bedrock.enabled({"providers": {"bedrock_market": {"source": "bedrock"}}})
@@ -81,6 +82,7 @@ def test_native_streaming_handlers_bind_the_real_backends():
     # api_kind must reach its REAL stream backend, not the old
     # stream_unsupported_api_kind fallback (#63).
     from provider_adapters import anthropic, bedrock, google
+
     handlers = providers.native_streaming_adapter_handlers(timeout_s=1)
     assert handlers["anthropic"].func is anthropic.stream_anthropic
     assert handlers["google"].func is google.stream_google
@@ -106,8 +108,7 @@ def test_streaming_dispatcher_routes_by_api_kind():
     async def _emit(_d):
         return None
 
-    dispatch = make_streaming_dispatcher(default=_default,
-                                         handlers={"anthropic": _anthropic})
+    dispatch = make_streaming_dispatcher(default=_default, handlers={"anthropic": _anthropic})
     asyncio.run(dispatch({"api_kind": "anthropic"}, _emit))
     assert seen["h"] == "anthropic"
     asyncio.run(dispatch({"api_kind": "openai_compatible"}, _emit))

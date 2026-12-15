@@ -25,6 +25,7 @@ queue concurrent /v1/chat/completions calls behind the single LuaRuntime.
 Fine for one or a handful of concurrent clients; for hundreds-to-thousands
 of concurrent callers, use a luerl-based host instead.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -61,14 +62,20 @@ _PROVIDER_RELAY_REFRESH_S = 5
 
 
 def _valid_relay_url(value: Any) -> bool:
-    if (not isinstance(value, str) or not 0 < len(value) <= 2048
-            or re.search(r"[\s\x00-\x1f\x7f\\?#]", value)):
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= 2048
+        or re.search(r"[\s\x00-\x1f\x7f\\?#]", value)
+    ):
         return False
     try:
         url = urlsplit(value)
-        return (url.scheme in {"http", "https"} and bool(url.hostname)
-                and not any(c in url.netloc for c in "@%")
-                and (url.port is None or url.port > 0))
+        return (
+            url.scheme in {"http", "https"}
+            and bool(url.hostname)
+            and not any(c in url.netloc for c in "@%")
+            and (url.port is None or url.port > 0)
+        )
     except ValueError:
         return False
 
@@ -98,6 +105,7 @@ class ChatRequest(BaseModel):
     Unknown fields are kept (`extra="allow"`) so future OpenAI fields don't
     require shim edits; the shim only forwards the fields the router knows.
     """
+
     model_config = ConfigDict(extra="allow")
 
     model: str = ""
@@ -159,10 +167,11 @@ class ResponsesRequest(BaseModel):
     (extra="allow") so Responses params the shim does not read (
     include, store, parallel_tool_calls, prompt_cache_key, text,
     previous_response_id, …) never break the request."""
+
     model_config = ConfigDict(extra="allow")
 
     model: str = ""
-    input: Any = None             # str | list[item]
+    input: Any = None  # str | list[item]
     instructions: str | None = None
     tools: list[dict] | None = None
     tool_choice: Any = None
@@ -180,6 +189,7 @@ class ResponsesRequest(BaseModel):
 
 class PolicyRankRequest(BaseModel):
     """Body of POST /x/rank — dry-run a per-call policy term."""
+
     policy_ir: list
     context: int = 32000
     requirements: dict | None = None
@@ -194,8 +204,9 @@ class CompactRequest(BaseModel):
     returns the spliced array. The host holds NO conversation state — the agent
     stays sovereign over its context (the cache_hot peer also stays hot because
     the frozen prefix is never rewritten)."""
+
     messages: list[dict]
-    keep_recent: int = 6          # verbatim tail kept after the seal
+    keep_recent: int = 6  # verbatim tail kept after the seal
     policy_ir: list | None = None  # cheap routing for the summarizer
     max_tokens: int | None = 512
     decision_policy_ir: list | None = None  # opt-in fragment triage
@@ -205,12 +216,14 @@ class CompactRequest(BaseModel):
 
 class FlowNormalizeRequest(BaseModel):
     """Body of POST /x/flow/normalize — admit + identify a Σ_flow term."""
+
     flow_ir: list
 
 
 class PolicyBuildRequest(BaseModel):
     """Body of POST /x/policy/build — the declarative surface the dashboard
     builder collects; lowered by the core's elaborate, never host-side."""
+
     weights: dict | None = None
     filter: list | dict | str | None = None
     selector: str | None = None
@@ -223,17 +236,19 @@ def _rank_rows(ranked: list) -> list[dict]:
     rows = []
     for r in ranked:
         c = r.get("candidate") or {}
-        rows.append({
-            "provider": c.get("provider_id"),
-            "model_family": c.get("model_family"),
-            "served_model_id": c.get("served_model_id"),
-            "tier": c.get("tier"),
-            "discovery": c.get("discovery"),
-            "price_in": c.get("price_in"),
-            "price_out": c.get("price_out"),
-            "quality": c.get("quality_hint"),
-            "score": r.get("score"),
-        })
+        rows.append(
+            {
+                "provider": c.get("provider_id"),
+                "model_family": c.get("model_family"),
+                "served_model_id": c.get("served_model_id"),
+                "tier": c.get("tier"),
+                "discovery": c.get("discovery"),
+                "price_in": c.get("price_in"),
+                "price_out": c.get("price_out"),
+                "quality": c.get("quality_hint"),
+                "score": r.get("score"),
+            }
+        )
     return rows
 
 
@@ -241,7 +256,8 @@ def _rank_rows(ranked: list) -> list[dict]:
 
 _SEAL_SYSTEM = (
     "Summarize the conversation below, preserving decisions, open threads, file "
-    "paths, and key identifiers. Be dense and concrete.")
+    "paths, and key identifiers. Be dense and concrete."
+)
 _SEAL_PREFIX = "[Earlier conversation, sealed summary]\n"
 
 # Cheapest healthy route — a seal is auxiliary work, never the main model.
@@ -249,7 +265,9 @@ _DEFAULT_COMPACT_POLICY = [
     "policy",
     ["and", ["meets_req"], ["not", ["is", "disabled"]]],
     ["neg", ["normalize", ["field", "price_in"]]],
-    ["argmax"], ["id"], ["always", {"action": "next_candidate"}],
+    ["argmax"],
+    ["id"],
+    ["always", {"action": "next_candidate"}],
 ]
 
 
@@ -258,8 +276,7 @@ def _render_messages(msgs: list[dict]) -> str:
     for m in msgs:
         content = m.get("content")
         if isinstance(content, list):  # multimodal parts -> text only
-            content = " ".join(p.get("text", "") for p in content
-                               if isinstance(p, dict))
+            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
         out.append(f"{m.get('role', '?')}: {content}")
     return "\n".join(out)
 
@@ -270,6 +287,7 @@ def _compact_suggested(resp: dict) -> bool:
     knows to POST /v1/compact — it owns the threshold decision, not the agent.
     Measured on the real prompt_tokens the call reported, so it costs nothing."""
     import settings as _settings
+
     n = resp.get("tokens_in")
     if not n:
         return False
@@ -279,13 +297,15 @@ def _compact_suggested(resp: dict) -> bool:
         return False
 
 
-def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
-               streaming_call=None,
-               default_max_tokens: int | None = DEFAULT_MAX_TOKENS_FALLBACK,
-               codex_store=None,
-               shared_cost_http=None,
-               request_deadline_ms: int | None = None,
-               ) -> FastAPI:
+def create_app(
+    host,
+    default_profile: str = DEFAULT_PROFILE_FALLBACK,
+    streaming_call=None,
+    default_max_tokens: int | None = DEFAULT_MAX_TOKENS_FALLBACK,
+    codex_store=None,
+    shared_cost_http=None,
+    request_deadline_ms: int | None = None,
+) -> FastAPI:
     """Build a FastAPI app wired to a pre-initialized LLMRouterHost.
 
     The host must already have `init()` called and `host.call_provider`
@@ -308,8 +328,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     shared_cost_limits = shared_cost.load_limits()
 
     if request_deadline_ms is None:
-        request_deadline_ms = env_int(
-            "ROUTER_REQUEST_DEADLINE_MS", DEFAULT_REQUEST_DEADLINE_MS)
+        request_deadline_ms = env_int("ROUTER_REQUEST_DEADLINE_MS", DEFAULT_REQUEST_DEADLINE_MS)
     if request_deadline_ms <= 0:
         raise ValueError("request_deadline_ms must be greater than zero")
     request_deadline_s = request_deadline_ms / 1000.0
@@ -355,7 +374,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     async def refresh_provider_relays():
         try:
-            relays = await asyncio.to_thread(host_store.get_provider_relays, host.relay_provider_ids())
+            relays = await asyncio.to_thread(
+                host_store.get_provider_relays, host.relay_provider_ids()
+            )
         except Exception as exc:
             _log.warning("provider relay refresh failed (%s)", type(exc).__name__)
             return
@@ -379,8 +400,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    app = FastAPI(title="llm-router shim", docs_url=None, redoc_url=None,
-                  openapi_url=None, lifespan=lifespan)
+    app = FastAPI(
+        title="llm-router shim", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
     install_connection_check(app, host.base)
     if facts is not None:
         app.state.provider_facts = facts
@@ -394,16 +416,25 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         # ingress may call them, unless ROUTER_ADMIN_ALLOW_UNAUTHENTICATED=1.
         path = re.sub(r"/{2,}", "/", request.scope.get("path") or "")
         if path.startswith(_ROUTER_ADMIN_PATHS) and not _router_admin_ok(request):
-            return JSONResponse(status_code=403, content={"error": {
-                "message": "router admin endpoint requires x-internal-secret",
-                "type": "auth_error", "code": "router_admin_forbidden"}})
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "message": "router admin endpoint requires x-internal-secret",
+                        "type": "auth_error",
+                        "code": "router_admin_forbidden",
+                    }
+                },
+            )
         return await call_next(request)
 
     # subscription backends (codex) are billed $0 per request — their ranking
     # price is a scarcity shadow price, not a cost
     subscription_providers = frozenset(
-        pid for pid, p in ((host.catalog() or {}).get("providers") or {}).items()
-        if isinstance(p, dict) and p.get("api_kind") == "openai_codex")
+        pid
+        for pid, p in ((host.catalog() or {}).get("providers") or {}).items()
+        if isinstance(p, dict) and p.get("api_kind") == "openai_codex"
+    )
 
     @app.post("/x/codex/reload")
     def reload_codex_accounts():
@@ -411,9 +442,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         from the dashboard go live without a router restart. Internal — /x/* is
         hidden from consumers."""
         if codex_store is None:
-            return JSONResponse(status_code=404, content={"error": {
-                "message": "codex multi-account store not configured",
-                "type": "not_found", "code": "codex_store_absent"}})
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": {
+                        "message": "codex multi-account store not configured",
+                        "type": "not_found",
+                        "code": "codex_store_absent",
+                    }
+                },
+            )
         names = codex_store.reload()
         return {"ok": True, "accounts": names}
 
@@ -427,6 +465,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         TTL. Price multipliers are applied live at candidate assembly time.
         Internal — /x/* is hidden from consumers."""
         import settings as _settings
+
         overrides = _settings.reload()
         for provider in (host.catalog().get("providers") or {}).values():
             if isinstance(provider, dict) and provider.get("discovery") == "marketplace":
@@ -455,9 +494,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if caller:
             owner = host_store.session_owner(sid)
             if owner is None or owner != caller:
-                return JSONResponse(status_code=404, content={"error": {
-                    "message": "session not found", "type": "not_found",
-                    "code": "session_not_found"}})
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "error": {
+                            "message": "session not found",
+                            "type": "not_found",
+                            "code": "session_not_found",
+                        }
+                    },
+                )
         acc = host_store.session_totals(sid, caller or None)
         return {**acc, "warm": host_store.session_warm(sid, caller or None)}
 
@@ -471,8 +517,11 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         """Recent rows from the host-store call ledger (operator view /
         verification of the emerging source of truth). Read-only."""
         import host_store
-        return {"calls": host_store.recent_calls(min(max(int(limit), 1), 1000)),
-                "total": host_store.count()}
+
+        return {
+            "calls": host_store.recent_calls(min(max(int(limit), 1), 1000)),
+            "total": host_store.count(),
+        }
 
     # ---- AntSeed buyer hot-wallet control (dashboard self-service) -----------
     # Proxy deposit/withdraw/refresh to the sidecar control server, then refresh
@@ -490,21 +539,27 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     def _antseed_wallet_view():
         import sources as _sources
-        for pid, bal in ((_sources.SOURCE_STATE.get("antseed") or {})
-                         .get("balances") or {}).items():
+
+        for pid, bal in (
+            (_sources.SOURCE_STATE.get("antseed") or {}).get("balances") or {}
+        ).items():
             det = bal.get("detail") or {}
-            return {"provider": pid, "address": det.get("wallet"),
-                    "deposits_available": bal.get("value"),
-                    "deposits_reserved": det.get("reserved"),
-                    "wallet_usdc": det.get("wallet_usdc"),
-                    "wallet_eth": det.get("wallet_eth"),
-                    "connection": det.get("connection"),
-                    "fetched_at": bal.get("fetched_at")}
+            return {
+                "provider": pid,
+                "address": det.get("wallet"),
+                "deposits_available": bal.get("value"),
+                "deposits_reserved": det.get("reserved"),
+                "wallet_usdc": det.get("wallet_usdc"),
+                "wallet_eth": det.get("wallet_eth"),
+                "connection": det.get("connection"),
+                "fetched_at": bal.get("fetched_at"),
+            }
         return None
 
     async def _refresh_antseed_wallet():
         import sources as _sources
         from sources.antseed import AntSeedSource
+
         try:
             await _sources.refresh_once(host, host.catalog(), AntSeedSource(host.catalog()))
         except Exception:  # noqa: BLE001 — refresh is best-effort
@@ -515,6 +570,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         """The buyer proxy these dashboard ops act on — the ledger key. Matches
         the sidecar's ANTSEED_BUYER_PID default when the catalog has none."""
         import wallet_keeper as _wk
+
         pids = _wk.antseed_provider_ids(host.catalog())
         return pids[0] if pids else "antseed"
 
@@ -531,45 +587,80 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         keeper's daily cap (two actors, two budgets, one wallet)."""
         url, token = _wallet_control()
         if not url:
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "antseed wallet control not configured",
-                "type": "wallet_error", "code": "wallet_control_unavailable"}})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "antseed wallet control not configured",
+                        "type": "wallet_error",
+                        "code": "wallet_control_unavailable",
+                    }
+                },
+            )
         amount = str((body or {}).get("amount", "")).strip()
         if not _AMOUNT_RE.match(amount) or Decimal(amount) <= 0:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "amount must be a positive USDC value (<=6 decimals)",
-                "type": "invalid_request", "code": "wallet_amount"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "amount must be a positive USDC value (<=6 decimals)",
+                        "type": "invalid_request",
+                        "code": "wallet_amount",
+                    }
+                },
+            )
         import wallet_keeper as _wk
+
         pid = _antseed_pid()
         op_id = host_store.wallet_op_begin(
-            pid, f"{op}_manual", amount_usdc=Decimal(amount),
-            reason=f"dashboard-initiated {op}")
+            pid, f"{op}_manual", amount_usdc=Decimal(amount), reason=f"dashboard-initiated {op}"
+        )
         import httpx
+
         try:
             async with httpx.AsyncClient() as c:
                 # The client budget must strictly EXCEED the sidecar's own worst
                 # case for this endpoint, or the timeout is a lie: the control
                 # server goes on executing a request this side has written off.
-                r = await c.post(f"{url}/{op}", json={"amount": amount},
-                                 headers={"x-antseed-control-token": token},
-                                 timeout=_wk.DEPOSIT_TIMEOUT_S)
+                r = await c.post(
+                    f"{url}/{op}",
+                    json={"amount": amount},
+                    headers={"x-antseed-control-token": token},
+                    timeout=_wk.DEPOSIT_TIMEOUT_S,
+                )
         except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
             if op_id is not None:
                 host_store.wallet_op_finish(op_id, "failed", detail=str(e)[:2000])
-            return JSONResponse(status_code=502, content={"error": {
-                "message": f"wallet control misconfigured: {e}",
-                "type": "wallet_error", "code": "wallet_control_unreachable"}})
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": f"wallet control misconfigured: {e}",
+                        "type": "wallet_error",
+                        "code": "wallet_control_unreachable",
+                    }
+                },
+            )
         except Exception as e:  # noqa: BLE001 — timeout, reset, DNS, TLS, ...
             # The request reached the wire, so the CLI may have broadcast a Base
             # mainnet transaction. `unknown`, never `failed`.
             if op_id is not None:
                 host_store.wallet_op_finish(
-                    op_id, "unknown",
-                    detail=f"{type(e).__name__}: {e} (the transaction may have landed)")
-            return JSONResponse(status_code=502, content={"error": {
-                "message": f"wallet control unreachable: {e} — the {op} may still "
-                           "have executed; check the wallet ops ledger before retrying",
-                "type": "wallet_error", "code": "wallet_control_unreachable"}})
+                    op_id,
+                    "unknown",
+                    detail=f"{type(e).__name__}: {e} (the transaction may have landed)",
+                )
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": f"wallet control unreachable: {e} — the {op} may still "
+                        "have executed; check the wallet ops ledger before retrying",
+                        "type": "wallet_error",
+                        "code": "wallet_control_unreachable",
+                    }
+                },
+            )
         if r.status_code != 200:
             try:
                 payload = r.json() or {}
@@ -581,16 +672,34 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 attempted = r.status_code not in _wk.NOT_ATTEMPTED_STATUSES
             if op_id is not None:
                 host_store.wallet_op_finish(
-                    op_id, "unknown" if attempted else "failed",
-                    detail=str(detail)[:2000])
-            return JSONResponse(status_code=502, content={"error": {
-                "message": str(detail), "type": "wallet_error", "code": "wallet_op_failed"}})
+                    op_id, "unknown" if attempted else "failed", detail=str(detail)[:2000]
+                )
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": str(detail),
+                        "type": "wallet_error",
+                        "code": "wallet_op_failed",
+                    }
+                },
+            )
         if op_id is not None:
-            host_store.wallet_op_finish(op_id, "ok", detail=str(
-                (r.json() or {}).get("stdout") if r.headers.get("content-type", "")
-                .startswith("application/json") else "")[:2000])
-        return {"ok": True, "action": op, "amount": amount,
-                "wallet": await _refresh_antseed_wallet()}
+            host_store.wallet_op_finish(
+                op_id,
+                "ok",
+                detail=str(
+                    (r.json() or {}).get("stdout")
+                    if r.headers.get("content-type", "").startswith("application/json")
+                    else ""
+                )[:2000],
+            )
+        return {
+            "ok": True,
+            "action": op,
+            "amount": amount,
+            "wallet": await _refresh_antseed_wallet(),
+        }
 
     @app.get("/x/wallet")
     async def wallet_view():
@@ -614,10 +723,12 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         url, token = _wallet_control()
         if url:
             import httpx
+
             try:
                 async with httpx.AsyncClient() as c:
-                    await c.post(f"{url}/status",
-                                 headers={"x-antseed-control-token": token}, timeout=35.0)
+                    await c.post(
+                        f"{url}/status", headers={"x-antseed-control-token": token}, timeout=35.0
+                    )
             except httpx.HTTPError:
                 pass
         return {"ok": True, "wallet": await _refresh_antseed_wallet()}
@@ -629,26 +740,52 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         #   withdraw      pull funds from channels whose window has elapsed
         url, token = _wallet_control()
         if not url:
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "antseed wallet control not configured",
-                "type": "wallet_error", "code": "wallet_control_unavailable"}})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "antseed wallet control not configured",
+                        "type": "wallet_error",
+                        "code": "wallet_control_unavailable",
+                    }
+                },
+            )
         import httpx
+
         try:
             async with httpx.AsyncClient() as c:
-                r = await c.post(f"{url}/reclaim/{op}",
-                                 headers={"x-antseed-control-token": token}, timeout=timeout)
+                r = await c.post(
+                    f"{url}/reclaim/{op}",
+                    headers={"x-antseed-control-token": token},
+                    timeout=timeout,
+                )
         except httpx.HTTPError as e:
-            return JSONResponse(status_code=502, content={"error": {
-                "message": f"wallet control unreachable: {e}",
-                "type": "wallet_error", "code": "wallet_control_unreachable"}})
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": f"wallet control unreachable: {e}",
+                        "type": "wallet_error",
+                        "code": "wallet_control_unreachable",
+                    }
+                },
+            )
         try:
             payload = r.json() or {}
         except Exception:  # noqa: BLE001
             payload = {}
         if r.status_code != 200:
             detail = payload.get("error") or (r.text or "")[:300]
-            return JSONResponse(status_code=502, content={"error": {
-                "message": str(detail), "type": "wallet_error", "code": "reclaim_failed"}})
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": str(detail),
+                        "type": "wallet_error",
+                        "code": "reclaim_failed",
+                    }
+                },
+            )
         if with_wallet:
             payload["wallet"] = await _refresh_antseed_wallet()
         return payload
@@ -660,28 +797,28 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     @app.post("/x/wallet/reclaim/scan")
     async def wallet_reclaim_scan():
         import wallet_keeper as _wk
-        return await _wallet_reclaim("scan", _wk.RECLAIM_SCAN_TIMEOUT_S,
-                                     with_wallet=False)
+
+        return await _wallet_reclaim("scan", _wk.RECLAIM_SCAN_TIMEOUT_S, with_wallet=False)
 
     @app.post("/x/wallet/reclaim/set-operator")
     async def wallet_reclaim_set_operator():
         # One-time: assign the buyer wallet as its own deposits operator so
         # requestClose/withdraw stop reverting NotAuthorized(). Moves no funds.
         import wallet_keeper as _wk
-        return await _wallet_reclaim("set-operator", _wk.RECLAIM_TX_TIMEOUT_S,
-                                     with_wallet=False)
+
+        return await _wallet_reclaim("set-operator", _wk.RECLAIM_TX_TIMEOUT_S, with_wallet=False)
 
     @app.post("/x/wallet/reclaim/request-close")
     async def wallet_reclaim_request_close():
         import wallet_keeper as _wk
-        return await _wallet_reclaim("request-close", _wk.RECLAIM_TX_TIMEOUT_S,
-                                     with_wallet=False)
+
+        return await _wallet_reclaim("request-close", _wk.RECLAIM_TX_TIMEOUT_S, with_wallet=False)
 
     @app.post("/x/wallet/reclaim/withdraw")
     async def wallet_reclaim_withdraw():
         import wallet_keeper as _wk
-        return await _wallet_reclaim("withdraw", _wk.RECLAIM_TX_TIMEOUT_S,
-                                     with_wallet=True)
+
+        return await _wallet_reclaim("withdraw", _wk.RECLAIM_TX_TIMEOUT_S, with_wallet=True)
 
     # ---- keeper hard halts: the operator's way back ----------------------
     # Both breakers are sticky and deliberately not self-clearing, and the docs
@@ -692,29 +829,55 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     @app.get("/x/wallet/halts")
     async def wallet_halts():
         pid = _antseed_pid()
-        return {"ok": True, "provider": pid, "halts": {
-            kind: {
-                "halted": host_store.wallet_halted(pid, kind),
-                "rows": [r for r in host_store.wallet_ops_recent(pid, limit=100)
-                         if r["op"] == f"halt:{kind}"],
-            } for kind in ("topup", "reclaim")}}
+        return {
+            "ok": True,
+            "provider": pid,
+            "halts": {
+                kind: {
+                    "halted": host_store.wallet_halted(pid, kind),
+                    "rows": [
+                        r
+                        for r in host_store.wallet_ops_recent(pid, limit=100)
+                        if r["op"] == f"halt:{kind}"
+                    ],
+                }
+                for kind in ("topup", "reclaim")
+            },
+        }
 
     @app.post("/x/wallet/clear-halt")
     async def wallet_clear_halt(body: dict):
         kind = str((body or {}).get("kind", "")).strip()
         if kind not in ("topup", "reclaim"):
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "kind must be 'topup' or 'reclaim'",
-                "type": "invalid_request", "code": "wallet_halt_kind"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "kind must be 'topup' or 'reclaim'",
+                        "type": "invalid_request",
+                        "code": "wallet_halt_kind",
+                    }
+                },
+            )
         pid = _antseed_pid()
         if not host_store.wallet_clear_halt(pid, kind):
-            return JSONResponse(status_code=502, content={"error": {
-                "message": "could not clear the halt (store unavailable)",
-                "type": "wallet_error", "code": "wallet_halt_clear_failed"}})
-        _log.warning("wallet keeper: %s halt CLEARED for %s by an operator",
-                     kind, pid)
-        return {"ok": True, "provider": pid, "kind": kind,
-                "halted": host_store.wallet_halted(pid, kind)}
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": {
+                        "message": "could not clear the halt (store unavailable)",
+                        "type": "wallet_error",
+                        "code": "wallet_halt_clear_failed",
+                    }
+                },
+            )
+        _log.warning("wallet keeper: %s halt CLEARED for %s by an operator", kind, pid)
+        return {
+            "ok": True,
+            "provider": pid,
+            "kind": kind,
+            "halted": host_store.wallet_halted(pid, kind),
+        }
 
     @app.get("/healthz")
     def healthz():
@@ -725,8 +888,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     def list_models(type: str | None = None):
         import sources as _sources
         from decision_protocol import known_decision_model
-        if type not in (None, 'all', 'text', 'decision', 'decisions'):
-            return _openai_error('Unknown model category', 'invalid_request_error', 400)
+
+        if type not in (None, "all", "text", "decision", "decisions"):
+            return _openai_error("Unknown model category", "invalid_request_error", 400)
         info = host.info()
         ids = [f"profile:{p}" for p in (info.get("profile_names") or [])]
         seen = set(info.get("models_loaded") or [])
@@ -739,20 +903,38 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 if fam and fam not in seen:
                     seen.add(fam)
                     ids.append(f"family:{fam}")
-        decision_families = {f for f, m in (host.catalog().get('models') or {}).items()
-                             if m.get('protocol') == 'decisions'}
+        decision_families = {
+            f
+            for f, m in (host.catalog().get("models") or {}).items()
+            if m.get("protocol") == "decisions"
+        }
         for sstate in _sources.SOURCE_STATE.values():
-            for row in (sstate.get('book') or {}).get('rows', []):
-                if row.get('category') == 'decision':
-                    decision_families.add(row['model_family'])
+            for row in (sstate.get("book") or {}).get("rows", []):
+                if row.get("category") == "decision":
+                    decision_families.add(row["model_family"])
         data = []
         for model_id in ids:
-            family = model_id.removeprefix('family:')
-            category = 'decision' if family in decision_families or known_decision_model(family) else 'text'
-            if type in ('decision', 'decisions') and category != 'decision' or type == 'text' and category != 'text':
+            family = model_id.removeprefix("family:")
+            category = (
+                "decision"
+                if family in decision_families or known_decision_model(family)
+                else "text"
+            )
+            if (
+                type in ("decision", "decisions")
+                and category != "decision"
+                or type == "text"
+                and category != "text"
+            ):
                 continue
-            data.append({'id': model_id, 'object': 'model', 'type': category,
-                         'category': 'Decision models' if category == 'decision' else 'Text models'})
+            data.append(
+                {
+                    "id": model_id,
+                    "object": "model",
+                    "type": category,
+                    "category": "Decision models" if category == "decision" else "Text models",
+                }
+            )
         return {"object": "list", "data": data}
 
     @app.get("/x/runtime")
@@ -764,9 +946,11 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         import host_store as _host_store
         import sources as _sources
         import wallet_keeper as _wallet_keeper
+
         state = host.dump_state() or {}
         exhausted = {}
         import funding
+
         readings = _host_store.provider_funding()
         providers = host.catalog().get("providers") or {}
         accounts = host.base.funding_accounts(providers)
@@ -779,8 +963,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             balances.update(s.get("balances") or {})
             # `stats` rides along here (offers kept/suppressed, wallet_health);
             # only the bulky per-row views are stripped.
-            sources_view[name] = {k: v for k, v in s.items()
-                                  if k not in ("balances", "book")}
+            sources_view[name] = {k: v for k, v in s.items() if k not in ("balances", "book")}
         return {
             "ts": int(time.time()),
             "circuit_breakers": state.get("circuit_breakers") or {},
@@ -789,8 +972,12 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             "balances": balances,
             "payment_required_at": exhausted,
             "funding_accounts": funding.statuses(
-                providers, accounts, readings, _host_store.get_overrides(),
-                _host_store.operator_spend_today(providers)),
+                providers,
+                accounts,
+                readings,
+                _host_store.get_overrides(),
+                _host_store.operator_spend_today(providers),
+            ),
             "sources": sources_view,
             # The autonomous funding loop's last decision per buyer proxy, plus
             # its recent wallet ops — the audit trail for money the router moved
@@ -808,14 +995,17 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         fetches this server-side; /x/* is hidden from consumers."""
         import sources as _sources
         import host_store
+
         catalog = host.catalog() or {}
         models = catalog.get("models") or {}
         state = host.dump_state() or {}
-        ema = state.get("ema_metrics") or {}   # still carries seeded price + credits
+        ema = state.get("ema_metrics") or {}  # still carries seeded price + credits
         disabled = state.get("disabled_providers") or {}
         marketplace_pids = {
-            pid for pid, p in (catalog.get("providers") or {}).items()
-            if isinstance(p, dict) and p.get("discovery") == "marketplace"}
+            pid
+            for pid, p in (catalog.get("providers") or {}).items()
+            if isinstance(p, dict) and p.get("discovery") == "marketplace"
+        }
 
         # Live perf is host-owned now (#15): the engine folds no EMA, so build it
         # from the host's per-route measurements — DERIVED on the fly from
@@ -835,9 +1025,11 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             lt_calls = sum(r["count"] for r in lt_rows)
             sr = sum(r["success_rate"] * r["count"] for r in sr_rows)
             lt = sum(r["latency_ms"] * r["count"] for r in lt_rows)
-            return {"success_rate": (sr / sr_calls) if sr_calls else None,
-                    "latency_ms": round(lt / lt_calls) if lt_calls else None,
-                    "calls": total}
+            return {
+                "success_rate": (sr / sr_calls) if sr_calls else None,
+                "latency_ms": round(lt / lt_calls) if lt_calls else None,
+                "calls": total,
+            }
 
         def _antseed_row(r, family, book):
             via = (r.get("tradable_via") or [None])[0]
@@ -877,53 +1069,69 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                     continue
                 if m.get("price_in") is None and m.get("price_out") is None:
                     continue
-                rows.append({
-                    "source": provider,
-                    "seller": provider,
-                    "wire_model_id": None,
-                    "price_in": m.get("price_in"),
-                    "price_out": m.get("price_out"),
-                    "price_refreshed_at": m.get("price_refreshed_at"),
-                    "pinned": None,
-                    "tradable": provider not in disabled,
-                    "via": provider,
-                    "perf": _perf(provider, family),
-                })
+                rows.append(
+                    {
+                        "source": provider,
+                        "seller": provider,
+                        "wire_model_id": None,
+                        "price_in": m.get("price_in"),
+                        "price_out": m.get("price_out"),
+                        "price_refreshed_at": m.get("price_refreshed_at"),
+                        "pinned": None,
+                        "tradable": provider not in disabled,
+                        "via": provider,
+                        "perf": _perf(provider, family),
+                    }
+                )
             for r in book_rows.get(family) or []:
                 rows.append(_antseed_row(r, family, book))
-            rows.sort(key=lambda r: (r.get("price_in") is None,
-                                     r.get("price_in") or 0,
-                                     r.get("price_out") or 0))
+            rows.sort(
+                key=lambda r: (
+                    r.get("price_in") is None,
+                    r.get("price_in") or 0,
+                    r.get("price_out") or 0,
+                )
+            )
             direct = len([r for r in rows if r["source"] != "antseed"])
             market_total = ((book.get("families") or {}).get(family) or {}).get(
-                "sellers_total", len([r for r in rows if r["source"] == "antseed"]))
-            families.append({
-                "family": family,
-                "quality": model.get("static_quality_hint"),
-                "sellers_total": direct + market_total,
-                "meta": meta.get(family) or {},
-                "rows": rows,
-            })
+                "sellers_total", len([r for r in rows if r["source"] == "antseed"])
+            )
+            families.append(
+                {
+                    "family": family,
+                    "quality": model.get("static_quality_hint"),
+                    "sellers_total": direct + market_total,
+                    "meta": meta.get(family) or {},
+                    "rows": rows,
+                }
+            )
         # uncurated marketplace services: routable but absent from the curated
         # catalog (no benchmark). Surface them too so the dashboard shows the
         # WHOLE market, flagged uncurated and sorted after the curated families.
         for family, brows in book_rows.items():
             if family in models:
                 continue
-            rows = sorted((_antseed_row(r, family, book) for r in brows),
-                          key=lambda r: (r.get("price_in") is None,
-                                         r.get("price_in") or 0,
-                                         r.get("price_out") or 0))
+            rows = sorted(
+                (_antseed_row(r, family, book) for r in brows),
+                key=lambda r: (
+                    r.get("price_in") is None,
+                    r.get("price_in") or 0,
+                    r.get("price_out") or 0,
+                ),
+            )
             market_total = ((book.get("families") or {}).get(family) or {}).get(
-                "sellers_total", len(rows))
-            families.append({
-                "family": family,
-                "quality": None,
-                "uncurated": True,
-                "sellers_total": market_total,
-                "meta": {},
-                "rows": rows,
-            })
+                "sellers_total", len(rows)
+            )
+            families.append(
+                {
+                    "family": family,
+                    "quality": None,
+                    "uncurated": True,
+                    "sellers_total": market_total,
+                    "meta": {},
+                    "rows": rows,
+                }
+            )
         # Other marketplace sources that expose a book (e.g. live OpenRouter
         # discovery). Their rows are already source-tagged; surface the uncurated
         # families the same way antseed's are, so the Catalog shows the whole
@@ -938,54 +1146,76 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             for family, brows in srows.items():
                 if family in models:
                     continue  # curated families already shown above
-                rows = sorted(({
-                    "source": r.get("source") or sname,
-                    "seller": r.get("seller") or sname,
-                    "wire_model_id": r.get("wire_model_id"),
-                    "price_in": r.get("price_in"),
-                    "price_out": r.get("price_out"),
-                    "price_refreshed_at": sbook.get("fetched_at"),
-                    "pinned": None,
-                    "tradable": bool(r.get("tradable", True)),
-                    "via": r.get("via"),
-                    "perf": _perf(r.get("via"), family) if r.get("via") else None,
-                } for r in brows), key=lambda r: (r.get("price_in") is None,
-                                                  r.get("price_in") or 0,
-                                                  r.get("price_out") or 0))
+                rows = sorted(
+                    (
+                        {
+                            "source": r.get("source") or sname,
+                            "seller": r.get("seller") or sname,
+                            "wire_model_id": r.get("wire_model_id"),
+                            "price_in": r.get("price_in"),
+                            "price_out": r.get("price_out"),
+                            "price_refreshed_at": sbook.get("fetched_at"),
+                            "pinned": None,
+                            "tradable": bool(r.get("tradable", True)),
+                            "via": r.get("via"),
+                            "perf": _perf(r.get("via"), family) if r.get("via") else None,
+                        }
+                        for r in brows
+                    ),
+                    key=lambda r: (
+                        r.get("price_in") is None,
+                        r.get("price_in") or 0,
+                        r.get("price_out") or 0,
+                    ),
+                )
                 fam_info = (sbook.get("families") or {}).get(family) or {}
                 market_total = fam_info.get("sellers_total", len(rows))
-                families.append({
-                    # discovered, but first-class: full live benchmarks/modalities
-                    # in `meta`, same shape the curated families expose.
-                    "family": family, "quality": None, "discovered": True,
-                    "sellers_total": market_total, "meta": fam_info.get("meta") or {},
-                    "rows": rows,
-                })
+                families.append(
+                    {
+                        # discovered, but first-class: full live benchmarks/modalities
+                        # in `meta`, same shape the curated families expose.
+                        "family": family,
+                        "quality": None,
+                        "discovered": True,
+                        "sellers_total": market_total,
+                        "meta": fam_info.get("meta") or {},
+                        "rows": rows,
+                    }
+                )
+
         def _family_sort_key(f):
             # curated first, then discovered/uncurated; within a group sort by
             # quality hint or, for discovered families, their live benchmark.
             grp = 1 if (f.get("uncurated") or f.get("discovered")) else 0
-            q = f["quality"] if f["quality"] is not None \
+            q = (
+                f["quality"]
+                if f["quality"] is not None
                 else (f.get("meta") or {}).get("bench_intelligence")
+            )
             return (grp, -(q if q is not None else -1), f["family"])
+
         families.sort(key=_family_sort_key)
         from decision_protocol import known_decision_model
-        decision_families = {f for f, m in models.items() if m.get('protocol') == 'decisions'}
+
+        decision_families = {f for f, m in models.items() if m.get("protocol") == "decisions"}
         for sstate in _sources.SOURCE_STATE.values():
-            for row in (sstate.get('book') or {}).get('rows', []):
-                if row.get('category') == 'decision':
-                    decision_families.add(row['model_family'])
+            for row in (sstate.get("book") or {}).get("rows", []):
+                if row.get("category") == "decision":
+                    decision_families.add(row["model_family"])
         for family in families:
-            is_decision = family['family'] in decision_families or known_decision_model(family['family'])
-            family['type'] = 'decision' if is_decision else 'text'
-            family['category'] = 'Decision models' if is_decision else 'Text models'
+            is_decision = family["family"] in decision_families or known_decision_model(
+                family["family"]
+            )
+            family["type"] = "decision" if is_decision else "text"
+            family["category"] = "Decision models" if is_decision else "Text models"
         # AntSeed buyer hot-wallet: address (where to top up), deposits and
         # connection, read live from the source's balances() — so the address
         # always reflects the CURRENT identity (if the data volume regenerates
         # it, the new address shows here automatically). One buyer -> one wallet.
         wallet = None
-        for pid, bal in ((_sources.SOURCE_STATE.get("antseed") or {})
-                         .get("balances") or {}).items():
+        for pid, bal in (
+            (_sources.SOURCE_STATE.get("antseed") or {}).get("balances") or {}
+        ).items():
             det = bal.get("detail") or {}
             wallet = {
                 "provider": pid,
@@ -1018,31 +1248,58 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     def provider_daily_spend(provider_id, override=None):
         limit = host.base.provider_spend_limit(provider_id)
         if limit is None:
-            return JSONResponse(status_code=404, content={"error": "Provider spend ceiling is not configured"})
+            return JSONResponse(
+                status_code=404, content={"error": "Provider spend ceiling is not configured"}
+            )
         try:
             return host_store.provider_spend_state(provider_id, *limit, override=override)
         except Exception as exc:
             _log.warning("Provider spend state unavailable (%s)", type(exc).__name__)
-            return JSONResponse(status_code=503, content={"error": "Provider spend state is unavailable"})
+            return JSONResponse(
+                status_code=503, content={"error": "Provider spend state is unavailable"}
+            )
 
     @app.put("/x/providers/{provider_id}/relay")
     def set_provider_relay(provider_id: str, body: dict):
         """Persist an operator endpoint override for all router replicas."""
         if provider_id not in host.relay_provider_ids():
-            return JSONResponse(status_code=404, content={"error": {
-                "message": "Provider does not support a runtime relay endpoint",
-                "type": "not_found", "code": "provider_relay_unsupported"}})
-        if set(body) != {"base_url"} or (body["base_url"] is not None and not _valid_relay_url(body["base_url"])):
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "base_url must be an HTTP(S) origin and optional API prefix, or null",
-                "type": "invalid_request", "code": "provider_relay_invalid"}})
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": {
+                        "message": "Provider does not support a runtime relay endpoint",
+                        "type": "not_found",
+                        "code": "provider_relay_unsupported",
+                    }
+                },
+            )
+        if set(body) != {"base_url"} or (
+            body["base_url"] is not None and not _valid_relay_url(body["base_url"])
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "base_url must be an HTTP(S) origin and optional API prefix, or null",
+                        "type": "invalid_request",
+                        "code": "provider_relay_invalid",
+                    }
+                },
+            )
         try:
             host_store.set_provider_relay(provider_id, body["base_url"])
         except Exception as exc:
             _log.warning("provider relay update failed (%s)", type(exc).__name__)
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "Provider relay settings are unavailable",
-                "type": "unavailable", "code": "provider_relay_store_unavailable"}})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "Provider relay settings are unavailable",
+                        "type": "unavailable",
+                        "code": "provider_relay_store_unavailable",
+                    }
+                },
+            )
         return {"ok": True, "provider": provider_id, "overridden": body["base_url"] is not None}
 
     @app.post("/x/providers")
@@ -1056,6 +1313,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         import os
 
         from provider_overlay import apply_to_host, validate_entry
+
         pid = str(body.get("id") or "").strip()
         entry = {
             "base_url": body.get("base_url"),
@@ -1066,13 +1324,27 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         }
         errors = validate_entry(pid, entry, host.catalog(), key_supplied=bool(body.get("key")))
         if any("already exists" in e for e in errors):
-            return JSONResponse(status_code=409, content={"error": {
-                "message": f"provider {pid!r} already exists",
-                "type": "conflict", "code": "provider_exists"}})
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "message": f"provider {pid!r} already exists",
+                        "type": "conflict",
+                        "code": "provider_exists",
+                    }
+                },
+            )
         if errors:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "; ".join(errors), "type": "invalid_request",
-                "code": "provider_invalid"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "; ".join(errors),
+                        "type": "invalid_request",
+                        "code": "provider_invalid",
+                    }
+                },
+            )
         key = body.get("key")
         if key:
             os.environ[str(entry["auth_env"])] = str(key)
@@ -1081,8 +1353,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         applied = apply_to_host(host, {"providers": {pid: entry}})
         host.init()
         host.restore_state(snapshot)
-        return {"ok": True, "provider": pid, "applied": applied,
-                "key_installed": bool(key)}
+        return {"ok": True, "provider": pid, "applied": applied, "key_installed": bool(key)}
 
     @app.post("/x/provider-key")
     def set_provider_key(body: dict):
@@ -1096,24 +1367,44 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         pid = str(body.get("provider") or body.get("id") or "").strip()
         key = body.get("key")
         if not key:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "key is required", "type": "invalid_request",
-                "code": "provider_key"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "key is required",
+                        "type": "invalid_request",
+                        "code": "provider_key",
+                    }
+                },
+            )
         provider = (host.catalog().get("providers") or {}).get(pid)
         if not isinstance(provider, dict):
-            return JSONResponse(status_code=404, content={"error": {
-                "message": f"provider {pid!r} not found",
-                "type": "not_found", "code": "provider_not_found"}})
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": {
+                        "message": f"provider {pid!r} not found",
+                        "type": "not_found",
+                        "code": "provider_not_found",
+                    }
+                },
+            )
         auth_env = str(provider.get("auth_env") or "").strip()
         if not auth_env:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": f"provider {pid!r} has no auth_env (e.g. oauth/codex); "
-                           "key update not applicable",
-                "type": "invalid_request", "code": "provider_no_auth_env"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": f"provider {pid!r} has no auth_env (e.g. oauth/codex); "
+                        "key update not applicable",
+                        "type": "invalid_request",
+                        "code": "provider_no_auth_env",
+                    }
+                },
+            )
         os.environ[auth_env] = str(key)
         host.set_env(auth_env, str(key))
-        return {"ok": True, "provider": pid, "auth_env": auth_env,
-                "key_installed": True}
+        return {"ok": True, "provider": pid, "auth_env": auth_env, "key_installed": True}
 
     @app.get("/x/rank")
     def rank_profile(profile: str, context: int = 32000):
@@ -1121,14 +1412,19 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         offers included. Internal: the dashboard renders THIS instead of
         rebuilding a seed-priced copy of the router."""
         try:
-            ranked, rejected = host.rank({"profile": profile,
-                                          "requirements": {"context": context}})
+            ranked, rejected = host.rank({"profile": profile, "requirements": {"context": context}})
         except Exception as exc:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": str(exc), "type": "router_error", "code": "rank"}})
-        return {"profile": profile, "rank_source": "router",
-                "ranked": _rank_rows(ranked), "rejected": rejected,
-                "ts": int(time.time())}
+            return JSONResponse(
+                status_code=400,
+                content={"error": {"message": str(exc), "type": "router_error", "code": "rank"}},
+            )
+        return {
+            "profile": profile,
+            "rank_source": "router",
+            "ranked": _rank_rows(ranked),
+            "rejected": rejected,
+            "ts": int(time.time()),
+        }
 
     @app.post("/x/policy/build")
     def policy_build(body: PolicyBuildRequest):
@@ -1144,9 +1440,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             idx = msg.find("elaborate: ")
             if idx == -1 and "lua" not in type(exc).__module__:
                 raise
-            return JSONResponse(status_code=400, content={"error": {
-                "message": msg[idx + 11:] if idx != -1 else msg,
-                "type": "invalid_request_error", "code": "invalid_policy_spec"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": msg[idx + 11 :] if idx != -1 else msg,
+                        "type": "invalid_request_error",
+                        "code": "invalid_policy_spec",
+                    }
+                },
+            )
 
     @app.get("/x/policy/templates")
     def policy_templates():
@@ -1169,11 +1472,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             built = host.normalize_policy(term)
             return {**built, "intent": intent}
         except PolicyTemplateError as exc:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": str(exc),
-                "type": "invalid_request_error",
-                "code": "invalid_policy_template",
-            }})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": str(exc),
+                        "type": "invalid_request_error",
+                        "code": "invalid_policy_template",
+                    }
+                },
+            )
         except Exception as exc:
             admission = _policy_admission_error(exc)
             if admission is not None:
@@ -1198,9 +1506,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             admission = _policy_admission_error(exc)
             if admission is not None:
                 return _invalid_policy_response(admission)
-            return JSONResponse(status_code=400, content={"error": {
-                "message": str(exc), "type": "invalid_request_error",
-                "code": "invalid_policy"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": str(exc),
+                        "type": "invalid_request_error",
+                        "code": "invalid_policy",
+                    }
+                },
+            )
 
     @app.post("/x/flow/normalize")
     def flow_normalize(body: FlowNormalizeRequest):
@@ -1213,18 +1528,27 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             admission = _flow_admission_error(exc)
             if admission is not None:
                 return _invalid_flow_response(admission)
-            return JSONResponse(status_code=400, content={"error": {
-                "message": str(exc), "type": "invalid_request_error",
-                "code": "invalid_flow"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": str(exc),
+                        "type": "invalid_request_error",
+                        "code": "invalid_flow",
+                    }
+                },
+            )
 
     @app.post("/x/rank")
     def rank_policy_ir(body: PolicyRankRequest):
         """Dry-run ranking for a per-call Σ_pol policy term — the policy
         builder's preview. Same admission path as execution: the core checks
         the term and ∧-applies the host envelope; nothing is called."""
-        contract: dict = {"policy_ir": body.policy_ir, "protocol": body.protocol,
-                          "requirements": body.requirements
-                                          or {"context": body.context}}
+        contract: dict = {
+            "policy_ir": body.policy_ir,
+            "protocol": body.protocol,
+            "requirements": body.requirements or {"context": body.context},
+        }
         try:
             ranked, rejected = host.rank(contract)
         except Exception as exc:
@@ -1232,8 +1556,12 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             if admission is None:
                 raise
             return _invalid_policy_response(admission)
-        return {"rank_source": "router", "ranked": _rank_rows(ranked),
-                "rejected": rejected, "ts": int(time.time())}
+        return {
+            "rank_source": "router",
+            "ranked": _rank_rows(ranked),
+            "rejected": rejected,
+            "ts": int(time.time()),
+        }
 
     @app.post("/v1/compact")
     async def compact(req: CompactRequest):
@@ -1254,34 +1582,48 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         keep = max(1, req.keep_recent)
         if req.decision_policy_ir is not None:
             from flow_presets.compaction import prepare, finish
-            if req.pinned_indices is not None and any(i < 0 or i >= len(msgs) for i in req.pinned_indices):
-                return _openai_error('pinned_indices must reference existing messages', 'invalid_request_error', 400)
-            prepared = prepare(msgs, keep_recent=keep, pinned_indices=req.pinned_indices,
-                target_ratio=req.target_ratio, decision_policy=req.decision_policy_ir,
-                summary_policy=req.policy_ir or _DEFAULT_COMPACT_POLICY, max_tokens=req.max_tokens or 512)
+
+            if req.pinned_indices is not None and any(
+                i < 0 or i >= len(msgs) for i in req.pinned_indices
+            ):
+                return _openai_error(
+                    "pinned_indices must reference existing messages", "invalid_request_error", 400
+                )
+            prepared = prepare(
+                msgs,
+                keep_recent=keep,
+                pinned_indices=req.pinned_indices,
+                target_ratio=req.target_ratio,
+                decision_policy=req.decision_policy_ir,
+                summary_policy=req.policy_ir or _DEFAULT_COMPACT_POLICY,
+                max_tokens=req.max_tokens or 512,
+            )
             try:
                 # The same admitted flow executor exposed through flow_ir on chat.
-                res = await _execute_with_deadline(host.execute_flow_async(prepared['flow_ir'],
-                    {'flow_input': prepared['flow_input'], 'messages': []}))
+                res = await _execute_with_deadline(
+                    host.execute_flow_async(
+                        prepared["flow_ir"], {"flow_input": prepared["flow_input"], "messages": []}
+                    )
+                )
             except Exception as exc:
                 admission = _flow_admission_error(exc)
                 if admission is not None:
                     return _invalid_flow_response(admission)
                 raise
             body = finish(prepared, res)
-            if (res.get('trace') or {}).get('flow_nodes'):
-                usage = _openai_usage(res.get('response') or {})
+            if (res.get("trace") or {}).get("flow_nodes"):
+                usage = _openai_usage(res.get("response") or {})
                 if usage:
-                    body['usage'] = usage
-                body['x_router'] = _build_x_router(res, subscription_providers)
+                    body["usage"] = usage
+                body["x_router"] = _build_x_router(res, subscription_providers)
             return body
         # frozen prefix = a leading system message (the skill/tools/rules), if any
         frozen = msgs[:1] if (msgs and msgs[0].get("role") == "system") else []
         head = len(frozen)
-        if len(msgs) - head <= keep:        # nothing worth sealing
+        if len(msgs) - head <= keep:  # nothing worth sealing
             return {"messages": msgs, "compacted": False}
-        recent = msgs[len(msgs) - keep:]
-        aged = msgs[head:len(msgs) - keep]
+        recent = msgs[len(msgs) - keep :]
+        aged = msgs[head : len(msgs) - keep]
         # Anti-orphan (the API-400 trap): a leading `tool` message in `recent`
         # answers an assistant tool_call that lives in `aged` and is about to be
         # dropped. Drop those orphaned tool turns at the seam.
@@ -1290,8 +1632,10 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if not aged:
             return {"messages": msgs, "compacted": False}
         contract = {
-            "messages": [{"role": "system", "content": _SEAL_SYSTEM},
-                         {"role": "user", "content": _render_messages(aged)}],
+            "messages": [
+                {"role": "system", "content": _SEAL_SYSTEM},
+                {"role": "user", "content": _render_messages(aged)},
+            ],
             "policy_ir": req.policy_ir or _DEFAULT_COMPACT_POLICY,
             "max_tokens": req.max_tokens or 512,
         }
@@ -1311,7 +1655,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             return body
 
         summary = ((res.get("response") or {}).get("text") or "").strip()
-        if not summary:                     # seal failed -> never lose content
+        if not summary:  # seal failed -> never lose content
             return _costed({"messages": msgs, "compacted": False})
         sealed = {"role": "system", "content": _SEAL_PREFIX + summary}
         return _costed({"messages": frozen + [sealed] + recent, "compacted": True})
@@ -1347,10 +1691,19 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         deadline = asyncio.get_running_loop().time() + min(remaining, shared_cost.MAX_EXECUTION_S)
         payload = await request.json()
         output_tokens = req.max_tokens if req.max_tokens is not None else default_max_tokens
-        if (not shared_cost.supported_payload(payload) or not output_tokens or output_tokens < 0
-                or len(await request.body()) > shared_cost.MAX_BODY_BYTES or shared_cost_http is None):
-            return _openai_error("A cost bound is unavailable for this request shape",
-                                 "invalid_request_error", 400, code="shared_cost_unbounded")
+        if (
+            not shared_cost.supported_payload(payload)
+            or not output_tokens
+            or output_tokens < 0
+            or len(await request.body()) > shared_cost.MAX_BODY_BYTES
+            or shared_cost_http is None
+        ):
+            return _openai_error(
+                "A cost bound is unavailable for this request shape",
+                "invalid_request_error",
+                400,
+                code="shared_cost_unbounded",
+            )
         allowance = shared_cost.Allowance(ceiling, shared_cost_limits, output_tokens)
 
         tenant_authorized = request.url.path == shared_cost.ORIGIN_PATH
@@ -1359,10 +1712,16 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             from provider_adapters.openai_compatible import call_with_cost_allowance
 
             pid = attempt.get("provider_id")
-            if tenant_authorized and pid in host._tenant_allowed and pid not in host._tenant_managed:
+            if (
+                tenant_authorized
+                and pid in host._tenant_allowed
+                and pid not in host._tenant_managed
+            ):
+
                 async def tenant_call(request):
                     allowance.dispatched = True
                     return await host.call_configured_provider(request)
+
                 return tenant_call
             if pid not in host._tenant_managed or (tenant_authorized and not ceiling):
                 allowance.denial = "shared_cost_unbounded"
@@ -1373,19 +1732,30 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
             async def call(request):
                 return await call_with_cost_allowance(
-                    request, allowance, shared_cost_http, host._env.get, prepared)
+                    request, allowance, shared_cost_http, host._env.get, prepared
+                )
+
             return call
 
         _session_from_header(req, request)
         try:
             async with asyncio.timeout_at(deadline):
-                reply = await _until_disconnect(request, _handle_chat, req, prepare_call=prepare_call,
-                                                shared_allowance=allowance)
+                reply = await _until_disconnect(
+                    request,
+                    _handle_chat,
+                    req,
+                    prepare_call=prepare_call,
+                    shared_allowance=allowance,
+                )
         except TimeoutError:
             return _openai_error("Shared cost execution expired", "server_error", 504)
         if allowance.denial and not allowance.dispatched:
-            reply = _openai_error("No provider attempt fits the shared cost envelope",
-                                  "budget_error", 402, code=allowance.denial)
+            reply = _openai_error(
+                "No provider attempt fits the shared cost envelope",
+                "budget_error",
+                402,
+                code=allowance.denial,
+            )
         if isinstance(reply, dict):
             reply = JSONResponse(reply)
         reply.headers[shared_cost.CHARGE_HEADER] = format(allowance.charge, "f")
@@ -1395,30 +1765,40 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     @app.post("/v1/systemone")
     async def decisions(req: DecisionsRequest, request: Request):
         from decision_protocol import validate_payload, decision_family
+
         try:
-            payload = validate_payload({'state': req.state, 'questions': req.questions})
+            payload = validate_payload({"state": req.state, "questions": req.questions})
             for value in (req.timeout_ms, req.first_token_timeout_ms):
                 if value is not None and not 1 <= value <= 120000:
-                    raise ValueError('Decision timeouts must be between 1 and 120000 ms.')
+                    raise ValueError("Decision timeouts must be between 1 and 120000 ms.")
         except (ValueError, TypeError, RecursionError) as exc:
-            return _openai_error(str(exc), 'invalid_request_error', 400)
+            return _openai_error(str(exc), "invalid_request_error", 400)
         await _activate_tenant(request)
-        chat = ChatRequest(model=req.model, session=req.session,
-                           timeout_ms=req.timeout_ms, first_token_timeout_ms=req.first_token_timeout_ms)
+        chat = ChatRequest(
+            model=req.model,
+            session=req.session,
+            timeout_ms=req.timeout_ms,
+            first_token_timeout_ms=req.first_token_timeout_ms,
+        )
         _session_from_header(chat, request)
         contract = _request_to_contract(chat, default_profile, None)
-        contract.update(protocol='decisions', decision=payload)
-        if req.model and not req.model.startswith(('family:', 'pin:', 'policy:')):
-            contract['requirements'] = {'model_family': decision_family(req.model)}
+        contract.update(protocol="decisions", decision=payload)
+        if req.model and not req.model.startswith(("family:", "pin:", "policy:")):
+            contract["requirements"] = {"model_family": decision_family(req.model)}
         if req.policy_ir is not None:
-            contract['policy_ir'] = req.policy_ir
+            contract["policy_ir"] = req.policy_ir
         else:
             # A bounded, cost/latency policy for the decisions category. The
             # published Jev policy adds an exact family constraint when desired.
-            contract['policy_ir'] = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]],
-                ["neg", ["field", "price_in"]], ["top_k", 4, ["prefer", ["not", ["is", "breaker_open"]], ["argmax"]]],
-                ["id"], ["always", {"action": "next_candidate"}]]
-        contract['timeout_ms'] = req.timeout_ms or 2500
+            contract["policy_ir"] = [
+                "policy",
+                ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+                ["neg", ["field", "price_in"]],
+                ["top_k", 4, ["prefer", ["not", ["is", "breaker_open"]], ["argmax"]]],
+                ["id"],
+                ["always", {"action": "next_candidate"}],
+            ]
+        contract["timeout_ms"] = req.timeout_ms or 2500
         try:
             result = await _execute_with_deadline(host.execute_async(contract))
         except Exception as exc:
@@ -1426,13 +1806,17 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             if admission is None:
                 raise
             return _invalid_policy_response(admission)
-        if not result.get('ok'):
+        if not result.get("ok"):
             return _openai_error_from_router(result)
-        data = (result.get('response') or {}).get('decision')
+        data = (result.get("response") or {}).get("decision")
         if not isinstance(data, dict):
-            return _openai_error('Invalid decision provider response', 'server_error', 502)
-        return {**data, 'x_router': _build_x_router(result, subscription_providers,
-                                                  session=chat.session, owner=chat.caller)}
+            return _openai_error("Invalid decision provider response", "server_error", 502)
+        return {
+            **data,
+            "x_router": _build_x_router(
+                result, subscription_providers, session=chat.session, owner=chat.caller
+            ),
+        }
 
     @app.post("/{profile_name}/v1/chat/completions")
     async def chat_completions_profiled(profile_name: str, req: ChatRequest, request: Request):
@@ -1477,29 +1861,32 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         return await _until_disconnect(request, _handle_responses, req)
 
     @app.post("/{profile_name}/v1/responses")
-    async def responses_profiled(profile_name: str, req: ResponsesRequest,
-                                 request: Request):
+    async def responses_profiled(profile_name: str, req: ResponsesRequest, request: Request):
         _session_from_header(req, request)
         await _activate_tenant(request)
         return await _until_disconnect(request, _handle_responses, req, profile_name=profile_name)
 
-    def _responses_object_with_router(result: dict, req: ResponsesRequest,
-                                      response_id: str | None = None) -> dict:
+    def _responses_object_with_router(
+        result: dict, req: ResponsesRequest, response_id: str | None = None
+    ) -> dict:
         import responses_api as _rapi
-        obj = _rapi.result_to_responses_object(result, req.model or "",
-                                               response_id=response_id)
-        obj["x_router"] = _build_x_router(result, subscription_providers,
-                                          req.session, req.caller)
+
+        obj = _rapi.result_to_responses_object(result, req.model or "", response_id=response_id)
+        obj["x_router"] = _build_x_router(result, subscription_providers, req.session, req.caller)
         return obj
 
     async def _handle_responses(req: ResponsesRequest, profile_name: str | None = None):
         if profile_name is None and (msg := _policy_model_without_ir(req)):
             return _bad_policy_selector_response(msg)
         import responses_api as _rapi
+
         dropped = _rapi.dropped_tool_types(req.tools)
         if dropped:
-            _log.warning("responses: dropped non-function tool types %s "
-                         "(chat providers accept only function tools)", dropped)
+            _log.warning(
+                "responses: dropped non-function tool types %s "
+                "(chat providers accept only function tools)",
+                dropped,
+            )
         chatreq = ChatRequest(
             model=req.model or "",
             messages=_rapi.input_to_messages(req.input, req.instructions),
@@ -1533,8 +1920,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     async def _handle_responses_stream(contract: dict, req: ResponsesRequest):
         import responses_api as _rapi
-        task = asyncio.create_task(
-            _execute_with_deadline(host.execute_async(contract)))
+
+        task = asyncio.create_task(_execute_with_deadline(host.execute_async(contract)))
         done = await _wait_for_stream(task, timeout=_EARLY_FAIL_S)
         if task in done:
             try:
@@ -1552,6 +1939,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 yield _rapi.responses_created_event(obj)
                 for ev in _rapi.responses_sse_events(obj):
                     yield ev
+
             return StreamingResponse(gen_ready(), media_type="text/event-stream")
 
         async def gen_running():
@@ -1568,22 +1956,35 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 # seq=1: continues the stream after response.created (seq=0) so
                 # the Responses sequence_number stays strictly increasing.
                 yield _rapi.responses_failed_event(
-                    rid, admission or f"responses error: {exc}",
-                    "invalid_policy" if admission else "internal_error", seq=1)
+                    rid,
+                    admission or f"responses error: {exc}",
+                    "invalid_policy" if admission else "internal_error",
+                    seq=1,
+                )
                 return
             if not result.get("ok"):
                 err = str(result.get("error") or "router error")
                 yield _rapi.responses_failed_event(
-                    rid, err, str(result.get("error") or "error"), seq=1,
-                    x_router=_failed_x_router(result.get("trace")))
+                    rid,
+                    err,
+                    str(result.get("error") or "error"),
+                    seq=1,
+                    x_router=_failed_x_router(result.get("trace")),
+                )
                 return
             obj = _responses_object_with_router(result, req, response_id=rid)
             for ev in _rapi.responses_sse_events(obj):
                 yield ev
+
         return _ActiveStreamResponse(gen_running(), task, media_type="text/event-stream")
 
-    async def _handle_chat(req: ChatRequest, profile_name: str | None = None, *,
-                           prepare_call=None, shared_allowance=None):
+    async def _handle_chat(
+        req: ChatRequest,
+        profile_name: str | None = None,
+        *,
+        prepare_call=None,
+        shared_allowance=None,
+    ):
         if profile_name is None and (msg := _policy_model_without_ir(req)):
             return _bad_policy_selector_response(msg)
         contract = _request_to_contract(req, default_profile, default_max_tokens)
@@ -1598,7 +1999,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if req.flow_ir is not None:
             if not req.stream:
                 try:
-                    result = await _execute_with_deadline(host.execute_flow_async(req.flow_ir, contract))
+                    result = await _execute_with_deadline(
+                        host.execute_flow_async(req.flow_ir, contract)
+                    )
                 except Exception as exc:
                     admission = _flow_admission_error(exc)
                     if admission is None:
@@ -1606,16 +2009,17 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                     return _invalid_flow_response(admission)
                 if not result.get("ok"):
                     return _openai_error_from_router(result)
-                return _router_response_to_openai(result, req.model,
-                                                  subscription_providers,
-                                                  session=req.session,
-                                                  owner=req.caller)
+                return _router_response_to_openai(
+                    result, req.model, subscription_providers, session=req.session, owner=req.caller
+                )
             # Streaming flow: run as a task and wait briefly for a fast failure
             # (admission 400, or a node failing instantly) so it stays a clean
             # JSON error. Anything slower commits to SSE and HEARTBEATs while the
             # flow runs (flows have no token stream, so without this they sat
             # silent ~60s and the idle timeout cut them into an empty 200).
-            task = asyncio.create_task(_execute_with_deadline(host.execute_flow_async(req.flow_ir, contract)))
+            task = asyncio.create_task(
+                _execute_with_deadline(host.execute_flow_async(req.flow_ir, contract))
+            )
             done = await _wait_for_stream(task, timeout=_EARLY_FAIL_S)
             if task in done:
                 try:
@@ -1627,18 +2031,24 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                     return _invalid_flow_response(admission)
                 if not result.get("ok"):
                     return _openai_error_from_router(result)
-                return StreamingResponse(_pseudo_stream(result, req),
-                                         media_type="text/event-stream")
-            return _ActiveStreamResponse(_flow_stream(task, req), task,
-                                         media_type="text/event-stream")
+                return StreamingResponse(
+                    _pseudo_stream(result, req), media_type="text/event-stream"
+                )
+            return _ActiveStreamResponse(
+                _flow_stream(task, req), task, media_type="text/event-stream"
+            )
 
         if not req.stream:
             # Async driver: the Lua VM is touched only between awaits, so one
             # shared LuaRuntime overlaps many concurrent requests on one loop.
             try:
-                execute = (host.execute_async(contract, prepare_call=prepare_call,
-                                              shared_allowance=shared_allowance)
-                           if prepare_call is not None else host.execute_async(contract))
+                execute = (
+                    host.execute_async(
+                        contract, prepare_call=prepare_call, shared_allowance=shared_allowance
+                    )
+                    if prepare_call is not None
+                    else host.execute_async(contract)
+                )
                 result = await _execute_with_deadline(execute)
             except Exception as exc:
                 admission = _policy_admission_error(exc)
@@ -1646,10 +2056,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                     raise
                 return _invalid_policy_response(admission)
             if result.get("ok"):
-                return _router_response_to_openai(result, req.model,
-                                                  subscription_providers,
-                                                  session=req.session,
-                                                  owner=req.caller)
+                return _router_response_to_openai(
+                    result, req.model, subscription_providers, session=req.session, owner=req.caller
+                )
             return _openai_error_from_router(result)
         return await _handle_stream(contract, req)
 
@@ -1664,15 +2073,18 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         started = time.perf_counter()
         override = None
         if streaming_call is not None:
+
             async def override(request):
                 async def emit(delta: str) -> None:
                     if not commit.done():
                         commit.set_result((time.perf_counter() - started) * 1000)
                     await queue.put(delta)
+
                 return await streaming_call(request, emit)
 
-        task = asyncio.create_task(_execute_with_deadline(
-            host.execute_async(contract, call_override=override)))
+        task = asyncio.create_task(
+            _execute_with_deadline(host.execute_async(contract, call_override=override))
+        )
 
         # A single-model policy is fast: keep the exact prior behavior — wait for
         # the commit point or completion; a pre-delta failure is a clean JSON
@@ -1688,8 +2100,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         # Activity rows). Only a completed-without-commit result is answered
         # synchronously (JSON error, or pseudo-stream of a finished body).
         if commit.done() or task not in done:
-            return _ActiveStreamResponse(_sse_gen(queue, task, req, commit), task,
-                                         media_type="text/event-stream")
+            return _ActiveStreamResponse(
+                _sse_gen(queue, task, req, commit), task, media_type="text/event-stream"
+            )
         try:
             result = task.result()
         except Exception as exc:
@@ -1699,11 +2112,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             return _invalid_policy_response(admission)
         if not result.get("ok"):
             return _openai_error_from_router(result)
-        return StreamingResponse(_pseudo_stream(result, req),
-                                 media_type="text/event-stream")
+        return StreamingResponse(_pseudo_stream(result, req), media_type="text/event-stream")
 
-    def _final_chunk_parts(result: dict, session: str | None = None,
-                           owner: str | None = None):
+    def _final_chunk_parts(result: dict, session: str | None = None, owner: str | None = None):
         resp = result.get("response") or {}
         usage = _openai_usage(resp)
         # x_router + the per-session fold are shared with the unary path; the
@@ -1719,8 +2130,9 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         yield _streaming.encode_role_chunk(stream_id, model)
         if resp.get("text"):
             yield _streaming.encode_text_chunk(stream_id, model, resp["text"])
-        yield _streaming.encode_final_chunk(stream_id, model, resp.get("finish_reason"),
-                                            resp.get("tool_calls"), usage, x_router)
+        yield _streaming.encode_final_chunk(
+            stream_id, model, resp.get("finish_reason"), resp.get("tool_calls"), usage, x_router
+        )
         yield _streaming.DONE_EVENT
 
     async def _flow_stream(task: "asyncio.Task", req: ChatRequest):
@@ -1743,8 +2155,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         except Exception as exc:
             admission = _flow_admission_error(exc)
             yield _streaming.encode_error_event(
-                admission or f"flow error: {exc}",
-                "invalid_flow" if admission else "flow_error")
+                admission or f"flow error: {exc}", "invalid_flow" if admission else "flow_error"
+            )
             yield _streaming.DONE_EVENT
             return
         resp, usage, x_router = _final_chunk_parts(result, req.session, req.caller)
@@ -1752,16 +2164,23 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if result.get("ok"):
             if resp.get("text"):
                 yield _streaming.encode_text_chunk(stream_id, fmodel, resp["text"])
-            yield _streaming.encode_final_chunk(stream_id, fmodel, resp.get("finish_reason"),
-                                                resp.get("tool_calls"), usage, x_router)
+            yield _streaming.encode_final_chunk(
+                stream_id,
+                fmodel,
+                resp.get("finish_reason"),
+                resp.get("tool_calls"),
+                usage,
+                x_router,
+            )
         else:
             err = str(result.get("error") or "flow failed")
             yield _streaming.encode_final_chunk(stream_id, fmodel, "error", None, usage, x_router)
             yield _streaming.encode_error_event(err, err)
         yield _streaming.DONE_EVENT
 
-    async def _sse_gen(queue: "asyncio.Queue", task: "asyncio.Task", req: ChatRequest,
-                       commit: asyncio.Future):
+    async def _sse_gen(
+        queue: "asyncio.Queue", task: "asyncio.Task", req: ChatRequest, commit: asyncio.Future
+    ):
         stream_id = _streaming.new_stream_id()
         model = req.model or ""
         streamed_any = False
@@ -1789,9 +2208,14 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             # streamed) still owes the client its text before the final chunk.
             if not streamed_any and resp.get("text"):
                 yield _streaming.encode_text_chunk(stream_id, fmodel, resp["text"])
-            yield _streaming.encode_final_chunk(stream_id, fmodel,
-                                                resp.get("finish_reason"),
-                                                resp.get("tool_calls"), usage, x_router)
+            yield _streaming.encode_final_chunk(
+                stream_id,
+                fmodel,
+                resp.get("finish_reason"),
+                resp.get("tool_calls"),
+                usage,
+                x_router,
+            )
         else:
             # A failed flow/call still carries its decision_trace (which node
             # failed, the error kind). Emit it as the final chunk so the failure
@@ -1799,8 +2223,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             # empty 200 with no trace, THEN surface the error to the client so
             # opencode sees a reason rather than silently nothing.
             err = str(result.get("error") or "stream failed")
-            yield _streaming.encode_final_chunk(stream_id, model, "error", None,
-                                                usage, x_router)
+            yield _streaming.encode_final_chunk(stream_id, model, "error", None, usage, x_router)
             yield _streaming.encode_error_event(err, err)
         yield _streaming.DONE_EVENT
 
@@ -1816,19 +2239,19 @@ def _request_to_contract(
     model = (req.model or "").strip()
     contract: dict = {"messages": req.messages or []}
     if req.flow_input is not None:
-        contract['flow_input'] = req.flow_input
+        contract["flow_input"] = req.flow_input
 
     if not model:
         contract["profile"] = default_profile
     elif model.startswith("profile:"):
-        contract["profile"] = model[len("profile:"):] or default_profile
+        contract["profile"] = model[len("profile:") :] or default_profile
     elif model.startswith("family:"):
-        family = model[len("family:"):]
+        family = model[len("family:") :]
         contract["profile"] = default_profile
         if family:
             contract["requirements"] = {"model_family": family}
     elif model.startswith("pin:"):
-        rest = model[len("pin:"):]
+        rest = model[len("pin:") :]
         contract["profile"] = default_profile
         if "/" in rest:
             provider, family = rest.split("/", 1)
@@ -1879,8 +2302,16 @@ def _request_to_contract(
     return contract
 
 
-_ROUTER_ADMIN_PATHS = ("/x/wallet", "/x/providers", "/x/provider-key", "/x/config/",
-                       "/x/codex/", "/x/calls", "/x/sessions", "/x/session/")
+_ROUTER_ADMIN_PATHS = (
+    "/x/wallet",
+    "/x/providers",
+    "/x/provider-key",
+    "/x/config/",
+    "/x/codex/",
+    "/x/calls",
+    "/x/sessions",
+    "/x/session/",
+)
 
 
 def _router_admin_ok(request: Request) -> bool:
@@ -1895,11 +2326,16 @@ def _router_admin_ok(request: Request) -> bool:
 
 
 def _invalid_policy_response(message: str) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"error": {
-        "message": f"policy_ir rejected at admission: {message}",
-        "type": "invalid_request_error",
-        "code": "invalid_policy",
-    }})
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": f"policy_ir rejected at admission: {message}",
+                "type": "invalid_request_error",
+                "code": "invalid_policy",
+            }
+        },
+    )
 
 
 def _policy_model_without_ir(req) -> "str | None":
@@ -1911,23 +2347,31 @@ def _policy_model_without_ir(req) -> "str | None":
     or None when the request is fine. (Skip on the profiled endpoints — there the
     URL profile is authoritative and `model` is genuinely irrelevant.)"""
     model = (getattr(req, "model", "") or "").strip()
-    if (model.startswith("policy:")
-            and getattr(req, "policy_ir", None) is None
-            and getattr(req, "flow_ir", None) is None):
+    if (
+        model.startswith("policy:")
+        and getattr(req, "policy_ir", None) is None
+        and getattr(req, "flow_ir", None) is None
+    ):
         return (
             f"model {model!r} is not a policy selector. A per-call policy must be "
             f"sent as a `policy_ir` term in the request body (or a `flow_ir`); the "
             f"`model` field does not select a policy. Recognized `model` prefixes "
-            f"are `profile:`, `family:` and `pin:`.")
+            f"are `profile:`, `family:` and `pin:`."
+        )
     return None
 
 
 def _bad_policy_selector_response(message: str) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"error": {
-        "message": message,
-        "type": "invalid_request_error",
-        "code": "policy_in_model_field",
-    }})
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "code": "policy_in_model_field",
+            }
+        },
+    )
 
 
 def _policy_admission_error(exc: Exception) -> str | None:
@@ -1940,16 +2384,21 @@ def _policy_admission_error(exc: Exception) -> str | None:
     for prefix in ("ir: ", "ir.constrain: "):
         idx = msg.find(prefix)
         if idx != -1:
-            return msg[idx + len(prefix):]
+            return msg[idx + len(prefix) :]
     return None
 
 
 def _invalid_flow_response(message: str) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"error": {
-        "message": f"flow_ir rejected at admission: {message}",
-        "type": "invalid_request_error",
-        "code": "invalid_flow",
-    }})
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": f"flow_ir rejected at admission: {message}",
+                "type": "invalid_request_error",
+                "code": "invalid_flow",
+            }
+        },
+    )
 
 
 def _flow_admission_error(exc: Exception) -> str | None:
@@ -1961,7 +2410,7 @@ def _flow_admission_error(exc: Exception) -> str | None:
     for prefix in ("flow: ", "ir: "):
         idx = msg.find(prefix)
         if idx != -1:
-            return msg[idx + len(prefix):]
+            return msg[idx + len(prefix) :]
     return None
 
 
@@ -1997,8 +2446,9 @@ async def _race_disconnect(receive, work):
 
 async def _wait_for_stream(task, *signals, timeout=None):
     try:
-        done, _ = await asyncio.wait({task, *signals}, timeout=timeout,
-                                     return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            {task, *signals}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
         return done
     except asyncio.CancelledError:
         task.cancel()
@@ -2026,16 +2476,16 @@ class _ActiveStreamResponse(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-async def _await_delta_or_beat(getter: "asyncio.Task", task: "asyncio.Task",
-                               timeout: float) -> tuple:
+async def _await_delta_or_beat(
+    getter: "asyncio.Task", task: "asyncio.Task", timeout: float
+) -> tuple:
     """One step of the streaming loop: wait for the next delta, the task to
     finish, or a heartbeat tick (`timeout`). Returns ('delta', text), ('done',
     None), or ('beat', None). A 'beat' means the task is still running and no
     delta arrived in `timeout`s — the caller emits a keepalive so an idle hop
     (the 60s ALB) can't cut a slow flow mid-run."""
     try:
-        await asyncio.wait({getter, task}, timeout=timeout,
-                           return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({getter, task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         if getter.done():
             return ("delta", getter.result())
     finally:
@@ -2056,8 +2506,7 @@ def _cap_ranked(trace):
         return trace
     ranked = trace.get("ranked")
     if isinstance(ranked, list) and len(ranked) > _TRACE_RANKED_TOP_N:
-        trace = {**trace, "ranked": ranked[:_TRACE_RANKED_TOP_N],
-                 "ranked_total": len(ranked)}
+        trace = {**trace, "ranked": ranked[:_TRACE_RANKED_TOP_N], "ranked_total": len(ranked)}
     rejected = trace.get("rejected")
     if isinstance(rejected, list) and len(rejected) > _TRACE_RANKED_TOP_N:
         reasons = {}
@@ -2065,8 +2514,12 @@ def _cap_ranked(trace):
             reason = row.get("reason") if isinstance(row, dict) else None
             reason = reason if isinstance(reason, str) else "unknown"
             reasons[reason] = reasons.get(reason, 0) + 1
-        trace = {**trace, "rejected": rejected[:_TRACE_RANKED_TOP_N],
-                 "rejected_total": len(rejected), "rejected_reasons": reasons}
+        trace = {
+            **trace,
+            "rejected": rejected[:_TRACE_RANKED_TOP_N],
+            "rejected_total": len(rejected),
+            "rejected_reasons": reasons,
+        }
     return trace
 
 
@@ -2082,10 +2535,12 @@ def _trim_trace(trace):
     out = _cap_ranked(trace)
     nodes = out.get("flow_nodes")
     if isinstance(nodes, list) and nodes:
-        trimmed = [{**n, "decision_trace": _trim_trace(n["decision_trace"])}
-                   if isinstance(n, dict) and isinstance(n.get("decision_trace"), dict)
-                   else n
-                   for n in nodes]
+        trimmed = [
+            {**n, "decision_trace": _trim_trace(n["decision_trace"])}
+            if isinstance(n, dict) and isinstance(n.get("decision_trace"), dict)
+            else n
+            for n in nodes
+        ]
         out = {**out, "flow_nodes": trimmed}
     return out
 
@@ -2110,15 +2565,21 @@ def _cost_basis(result: dict, subscription_providers=frozenset()) -> "str | None
 
 def _computed_token_rates(chosen: dict):
     mult = chosen.get("price_multiplier")
-    if type(mult) not in (int, float) and chosen.get("raw_price_in") is None and chosen.get("raw_price_out") is None:
+    if (
+        type(mult) not in (int, float)
+        and chosen.get("raw_price_in") is None
+        and chosen.get("raw_price_out") is None
+    ):
         import settings
+
         key = f"{chosen.get('provider_id')}.price_multiplier"
         mult = settings.get(key) if key in settings.SCHEMA else 1
     return token_rates(chosen, mult)
 
 
-def _executed_cost_usd(result: dict, subscription_providers=frozenset(), *,
-                       computed_rates=None) -> Decimal | None:
+def _executed_cost_usd(
+    result: dict, subscription_providers=frozenset(), *, computed_rates=None
+) -> Decimal | None:
     """Dollars actually spent on THIS request, accurate across providers, tiered by
     _cost_basis: (1) subscription backends (codex) cost $0; (2) the provider's OWN
     reported cost (e.g. OpenRouter `usage.cost`) — authoritative, net of prompt-cache
@@ -2146,9 +2607,11 @@ def _openai_usage(response: dict) -> dict:
     Empty dict when the provider reported no token counts (caller omits the
     key, per the additive wire contract)."""
     usage: dict = dict(response.get("provider_usage") or {})
-    for src_key, dst_key in (("tokens_in", "prompt_tokens"),
-                             ("tokens_out", "completion_tokens"),
-                             ("tokens_total", "total_tokens")):
+    for src_key, dst_key in (
+        ("tokens_in", "prompt_tokens"),
+        ("tokens_out", "completion_tokens"),
+        ("tokens_total", "total_tokens"),
+    ):
         if response.get(src_key) is not None:
             usage[dst_key] = response[src_key]
     # Standard OpenAI cache field so clients (opencode, etc.) parse cache reads
@@ -2156,9 +2619,15 @@ def _openai_usage(response: dict) -> dict:
     # explicit tokens_cached: 0 means caching was evaluated with no hits, and
     # x_router already passes that 0 through — the OpenAI block must agree.
     if response.get("tokens_cached") is not None:
-        usage["prompt_tokens_details"] = {**(usage.get("prompt_tokens_details") or {}), "cached_tokens": response["tokens_cached"]}
+        usage["prompt_tokens_details"] = {
+            **(usage.get("prompt_tokens_details") or {}),
+            "cached_tokens": response["tokens_cached"],
+        }
     if response.get("tokens_reasoning") is not None:
-        usage["completion_tokens_details"] = {**(usage.get("completion_tokens_details") or {}), "reasoning_tokens": response["tokens_reasoning"]}
+        usage["completion_tokens_details"] = {
+            **(usage.get("completion_tokens_details") or {}),
+            "reasoning_tokens": response["tokens_reasoning"],
+        }
     return usage
 
 
@@ -2181,8 +2650,12 @@ def _failed_x_router(trace):
     return metadata
 
 
-def _build_x_router(result: dict, subscription_providers=frozenset(),
-                    session: str | None = None, owner: str | None = None) -> dict:
+def _build_x_router(
+    result: dict,
+    subscription_providers=frozenset(),
+    session: str | None = None,
+    owner: str | None = None,
+) -> dict:
     """The `x_router` metadata block shared by every response surface (chat
     unary, chat streaming final chunk, /v1/responses) plus the per-session meter
     fold. Single source so the fields and the fold stay identical across
@@ -2192,7 +2665,9 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     chosen = result.get("chosen") or {}
     basis = _cost_basis(result, subscription_providers)
     computed_rates = _computed_token_rates(chosen) if basis == "computed" else None
-    inference_cost = _executed_cost_usd(result, subscription_providers, computed_rates=computed_rates)
+    inference_cost = _executed_cost_usd(
+        result, subscription_providers, computed_rates=computed_rates
+    )
     x_router = {
         "provider": chosen.get("provider_id"),
         "model_family": chosen.get("model_family"),
@@ -2226,14 +2701,22 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         decision_cost = decimal_amount(automatic.get("cost_usd"))
         # Failed attempts may still be charged; their usage is not reported by
         # the engine. Do not present only the winning attempt as a full total.
-        if any(step.get("event") == "attempted" and step.get("error_kind")
-               for step in (result.get("trace") or {}).get("decision_path", []) if isinstance(step, dict)):
+        if any(
+            step.get("event") == "attempted" and step.get("error_kind")
+            for step in (result.get("trace") or {}).get("decision_path", [])
+            if isinstance(step, dict)
+        ):
             inference_cost = None
-        x_router["inference_cost_usd"] = x_router["cost_usd"] if inference_cost is not None else None
+        x_router["inference_cost_usd"] = (
+            x_router["cost_usd"] if inference_cost is not None else None
+        )
         with localcontext() as ctx:
             ctx.prec = 40
-            total = (inference_cost + decision_cost
-                     if inference_cost is not None and decision_cost is not None else None)
+            total = (
+                inference_cost + decision_cost
+                if inference_cost is not None and decision_cost is not None
+                else None
+            )
         x_router.update(_cost_fields("cost_usd", total))
         if x_router["cost_usd"] is None:
             x_router["cost_basis"] = "unknown_total"
@@ -2252,10 +2735,13 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     return x_router
 
 
-def _router_response_to_openai(result: dict, requested_model: str,
-                               subscription_providers=frozenset(),
-                               session: str | None = None,
-                               owner: str | None = None) -> dict:
+def _router_response_to_openai(
+    result: dict,
+    requested_model: str,
+    subscription_providers=frozenset(),
+    session: str | None = None,
+    owner: str | None = None,
+) -> dict:
     response = result.get("response") or {}
     chosen = result.get("chosen") or {}
 
@@ -2269,16 +2755,15 @@ def _router_response_to_openai(result: dict, requested_model: str,
         "object": "chat.completion",
         "created": int(time.time()),
         "model": (
-            response.get("raw_model")
-            or chosen.get("served_model_id")
-            or requested_model
-            or ""
+            response.get("raw_model") or chosen.get("served_model_id") or requested_model or ""
         ),
-        "choices": [{
-            "index": 0,
-            "message": message,
-            "finish_reason": response.get("finish_reason") or "stop",
-        }],
+        "choices": [
+            {
+                "index": 0,
+                "message": message,
+                "finish_reason": response.get("finish_reason") or "stop",
+            }
+        ],
     }
 
     if response.get("reasoning_items"):
@@ -2323,7 +2808,7 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
     # context_overflow; or no_candidates) or "exhausted: <kind>" when it tried
     # candidates. Normalize to the bare kind before mapping so both forms map
     # the same way (e.g. an aborting bad_request → 400, not 502).
-    kind = error_kind[len("exhausted: "):] if error_kind.startswith("exhausted: ") else error_kind
+    kind = error_kind[len("exhausted: ") :] if error_kind.startswith("exhausted: ") else error_kind
 
     if "not initialized" in error_kind:
         status = 500

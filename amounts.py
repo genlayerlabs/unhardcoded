@@ -1,4 +1,5 @@
 """Exact amounts at the router's USD and USDC boundaries."""
+
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 
 USD_STEP = Decimal("1e-12")
@@ -58,7 +59,9 @@ def token_cost(response: dict, rates) -> Decimal:
     uncached = max(0, (response.get("tokens_in") or 0) - cached)
     with localcontext() as ctx:
         ctx.prec = 40
-        cost = ((Decimal(uncached) + Decimal(cached) * CACHE_READ_FACTOR) * (pin or 0)
-                + Decimal(response.get("tokens_out") or 0) * (pout or 0)) / 1_000_000
+        cost = (
+            (Decimal(uncached) + Decimal(cached) * CACHE_READ_FACTOR) * (pin or 0)
+            + Decimal(response.get("tokens_out") or 0) * (pout or 0)
+        ) / 1_000_000
     # Negative shadow prices must never turn into negative spend.
     return max(Decimal(0), cost)

@@ -1,4 +1,5 @@
 """Differential checks against the pinned engine and the host's live vocabulary."""
+
 import json
 from pathlib import Path
 
@@ -31,7 +32,8 @@ def validator(host):
 def test_committed_schema(host):
     Draft202012Validator.check_schema(policy_schema(host))
     assert (ROOT / "policy.schema.json").read_text() == render(host), (
-        "Run python policy_schema.py > policy.schema.json")
+        "Run python policy_schema.py > policy.schema.json"
+    )
 
 
 def policy(slot, value):
@@ -64,19 +66,37 @@ def test_golden_and_shipped_policies(host, validator):
         validator.validate(normalized["policy_ir"])
 
 
-@pytest.mark.parametrize("slot,value", [
-    (1, ["is", "fact:review.v2-ok"]), (1, ["is", "cache_hot"]),
-    (2, ["clamp", 3, -1, ["lit", -2.5]]), (3, ["sample", -0.5]),
-    (3, ["chain", [{"provider_id": "p", "model_family": "m"}]]),
-    (3, ["chain", [{"provider": "p", "provider_id": 1, "model": "m"}]]),
-    (3, ["chain", {}]), (3, ["chain", {"ignored": 1}]),
-    (5, ["always", {"action": "abort", "backoff_ms": {"first": 1}}]),
-    (3, ["chain", []]), (4, ["filter_text", ["step", {"x": -1}]]),
-    (4, ["set_param", "seed", False]),
-    (5, ["always", {"action": "abort", "attempts": 0, "backoff_ms": 1.5,
-                    "open_breaker_ms": -1, "extra": 0.1}]),
-    (5, ["always", {"action": "retry_same", "attempts": 10, "backoff_ms": [0, 60000]}]),
-])
+@pytest.mark.parametrize(
+    "slot,value",
+    [
+        (1, ["is", "fact:review.v2-ok"]),
+        (1, ["is", "cache_hot"]),
+        (2, ["clamp", 3, -1, ["lit", -2.5]]),
+        (3, ["sample", -0.5]),
+        (3, ["chain", [{"provider_id": "p", "model_family": "m"}]]),
+        (3, ["chain", [{"provider": "p", "provider_id": 1, "model": "m"}]]),
+        (3, ["chain", {}]),
+        (3, ["chain", {"ignored": 1}]),
+        (5, ["always", {"action": "abort", "backoff_ms": {"first": 1}}]),
+        (3, ["chain", []]),
+        (4, ["filter_text", ["step", {"x": -1}]]),
+        (4, ["set_param", "seed", False]),
+        (
+            5,
+            [
+                "always",
+                {
+                    "action": "abort",
+                    "attempts": 0,
+                    "backoff_ms": 1.5,
+                    "open_breaker_ms": -1,
+                    "extra": 0.1,
+                },
+            ],
+        ),
+        (5, ["always", {"action": "retry_same", "attempts": 10, "backoff_ms": [0, 60000]}]),
+    ],
+)
 def test_admitted(host, validator, slot, value):
     term = policy(slot, value)
     normalized = host.normalize_policy(term, admit=True)
@@ -84,23 +104,49 @@ def test_admitted(host, validator, slot, value):
     validator.validate(normalized["policy_ir"])
 
 
-@pytest.mark.parametrize("slot,value", [
-    (0, "unknown"), (1, ["zero"]), (1, ["top", True]), (1, ["and"]),
-    (1, ["not"]), (1, ["or", ["top"], ["zero"]]), (1, ["is", "missing"]),
-    (1, ["is", "fact:-bad"]), (1, ["is", "price_in"]), (1, ["tier_eq", "missing"]),
-    (1, ["cmp", "context", "=", 1]), (1, ["cmp", "context", "eq", True]),
-    (2, ["field", "disabled"]), (2, ["field", "unknown"]), (2, ["lit", "1"]),
-    (3, ["top_k", 0, ["ordered"]]), (3, ["top_k", 1.5, ["ordered"]]),
-    (3, ["chain", [{"provider": "p"}]]),
-    (3, ["chain", [{"provider": "p", "model": "m", "extra": 1}]]),
-    (4, ["inject_seed", "unknown"]), (4, ["set_param", "seed", []]),
-    (4, ["filter_image", [{"nested": {}}]]), (4, ["filter_text", ["x"] * 65]),
-    (5, ["always", {}]), (5, ["always", {"action": "unknown"}]),
-    *((5, ["always", {"action": "abort", key: value}]) for key, value in [
-        ("extra", True), ("then_action", "unknown"), ("attempts", -1), ("attempts", 11),
-        ("attempts", 0.5), ("backoff_ms", -1), ("backoff_ms", [60001]), ("backoff_ms", [0] * 17),
-    ]),
-])
+@pytest.mark.parametrize(
+    "slot,value",
+    [
+        (0, "unknown"),
+        (1, ["zero"]),
+        (1, ["top", True]),
+        (1, ["and"]),
+        (1, ["not"]),
+        (1, ["or", ["top"], ["zero"]]),
+        (1, ["is", "missing"]),
+        (1, ["is", "fact:-bad"]),
+        (1, ["is", "price_in"]),
+        (1, ["tier_eq", "missing"]),
+        (1, ["cmp", "context", "=", 1]),
+        (1, ["cmp", "context", "eq", True]),
+        (2, ["field", "disabled"]),
+        (2, ["field", "unknown"]),
+        (2, ["lit", "1"]),
+        (3, ["top_k", 0, ["ordered"]]),
+        (3, ["top_k", 1.5, ["ordered"]]),
+        (3, ["chain", [{"provider": "p"}]]),
+        (3, ["chain", [{"provider": "p", "model": "m", "extra": 1}]]),
+        (4, ["inject_seed", "unknown"]),
+        (4, ["set_param", "seed", []]),
+        (4, ["filter_image", [{"nested": {}}]]),
+        (4, ["filter_text", ["x"] * 65]),
+        (5, ["always", {}]),
+        (5, ["always", {"action": "unknown"}]),
+        *(
+            (5, ["always", {"action": "abort", key: value}])
+            for key, value in [
+                ("extra", True),
+                ("then_action", "unknown"),
+                ("attempts", -1),
+                ("attempts", 11),
+                ("attempts", 0.5),
+                ("backoff_ms", -1),
+                ("backoff_ms", [60001]),
+                ("backoff_ms", [0] * 17),
+            ]
+        ),
+    ],
+)
 def test_rejected(host, validator, slot, value):
     term = policy(slot, value)
     with pytest.raises(LuaError):
@@ -126,9 +172,11 @@ def test_engine_only_limits(host, validator):
 
 def test_endpoint_uses_authenticated_router_config(monkeypatch, tmp_path):
     cfg = tmp_path / "custom.lua"
-    cfg.write_text(f'local c = dofile("{ROOT}/tests/fixtures/saas.lua")\n'
-                   'c.fields.special = {sort="Bool", default=false}\n'
-                   'c.tier_order = {"local"}\nreturn c')
+    cfg.write_text(
+        f'local c = dofile("{ROOT}/tests/fixtures/saas.lua")\n'
+        'c.fields.special = {sort="Bool", default=false}\n'
+        'c.tier_order = {"local"}\nreturn c'
+    )
     host = LLMRouterHost(ROOT / "core/router.lua", cfg, env={})
     host.init()
     monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "http://unused.test")

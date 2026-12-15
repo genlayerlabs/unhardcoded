@@ -10,6 +10,7 @@ The guide can never hand an assistant a term this host would reject at
 admission. Template holes (`<field>`, `<scorer>`, the `base` metavariable) are
 coerced to a literal so the op at position 0 is still gated; the op is never a
 hole, so coercing the holes neither hides nor invents one."""
+
 from __future__ import annotations
 
 import json
@@ -59,7 +60,7 @@ def _json_blocks(md: str) -> list:
       `test_skill_md_gate_covers_reference_table_and_prose_ops`."""
     blocks = []
     for raw in re.findall(r"```json\n(.*?)```", md, flags=re.S):
-        blocks.append(json.loads(_coerce_template(raw)))   # strict
+        blocks.append(json.loads(_coerce_template(raw)))  # strict
     for span in re.findall(r"`(\[[^`]*\])`", md):
         try:
             blocks.append(json.loads(_coerce_template(span)))
@@ -104,8 +105,7 @@ def test_skill_md_examples_use_only_real_sigma_pol_ops(skill):
 
     ops = _sig_ops()
     unknown = seen - ops
-    assert not unknown, (
-        f"SKILL.md uses ops absent from sigma-pol/v2 (sig.lua): {sorted(unknown)}")
+    assert not unknown, f"SKILL.md uses ops absent from sigma-pol/v2 (sig.lua): {sorted(unknown)}"
 
 
 def test_skill_md_gate_covers_reference_table_and_prose_ops():
@@ -117,7 +117,13 @@ def test_skill_md_gate_covers_reference_table_and_prose_ops():
     for b in _json_blocks(SKILL.read_text()):
         _ops_in_block(b, seen)
     table_and_prose_only = {
-        "family_eq", "min_tier", "or", "gate", "neg", "zero", "sample",
+        "family_eq",
+        "min_tier",
+        "or",
+        "gate",
+        "neg",
+        "zero",
+        "sample",
     }
     missing = table_and_prose_only - seen
     assert not missing, f"inline gate regressed — not extracted: {sorted(missing)}"
@@ -127,8 +133,7 @@ def test_skill_md_gate_covers_reference_table_and_prose_ops():
 
 @pytest.fixture(scope="module")
 def skill_host():
-    host = LLMRouterHost(router_path=ROOT / "core/router.lua",
-                         config_path=ROOT / "config.live.lua")
+    host = LLMRouterHost(router_path=ROOT / "core/router.lua", config_path=ROOT / "config.live.lua")
     host.set_discover_hook(lambda _: {"ok": True, "offers": []})
     host.init()
     return host

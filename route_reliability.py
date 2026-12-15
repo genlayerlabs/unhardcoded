@@ -13,6 +13,7 @@ the offer-stamp sites, and matches the key
 `route_stats` aggregates on. It stays entirely host-internal; the algebra never
 sees it.
 """
+
 from __future__ import annotations
 
 

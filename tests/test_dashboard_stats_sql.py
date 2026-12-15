@@ -8,6 +8,7 @@ These tests pin the equivalence: the SQL path must produce EXACTLY what the
 reference Python aggregation produces over the same rows — totals, every group-by,
 the daily buckets, the recent page, filters, and the empty shapes.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -54,29 +55,32 @@ def _seed(n: int = 300) -> None:
     costs, plus NULL/0 tokens_total and missing group keys."""
     rng = random.Random(42)
     for i in range(n):
-        prov, fam = rng.choice([("prov-x", "fam-a"), ("prov-y", "fam-b"),
-                                ("prov-z", "fam-c"), (None, None), ("", "")])
+        prov, fam = rng.choice(
+            [("prov-x", "fam-a"), ("prov-y", "fam-b"), ("prov-z", "fam-c"), (None, None), ("", "")]
+        )
         caller = rng.choice(["acme", "crm", "wing", None])
         kind = rng.choice(["stamped", "stamped", "neg", "none", "none", "none"])
-        cost = {"stamped": round(rng.uniform(0.0, 0.01), 6),
-                "neg": -1.0, "none": None}[kind]
+        cost = {"stamped": round(rng.uniform(0.0, 0.01), 6), "neg": -1.0, "none": None}[kind]
         tin, tout = rng.randrange(0, 5000), rng.randrange(0, 3000)
-        host_store.insert_call({
-            "ts": BASE_TS + i * 3517,  # ~12 days of spread
-            "usage_event_id": f"ev-{i}",
-            "caller": caller,
-            "provider": prov,
-            "model_family": fam,
-            "served_model_id": f"{fam}-served" if fam else None,
-            "requested_model": rng.choice(["profile:edge", "profile:medium", None]),
-            "status": rng.choice([200, 200, 200, 200, 400, 500, 429]),
-            "latency_ms": rng.uniform(1, 250),
-            "tokens_in": tin, "tokens_out": tout,
-            "tokens_total": rng.choice([tin + tout, 0, None]),
-            "key_sha256": SHA[caller] if caller else None,
-            "cost_usd": cost,
-            "cost_basis": "reported" if kind == "stamped" else None,
-        })
+        host_store.insert_call(
+            {
+                "ts": BASE_TS + i * 3517,  # ~12 days of spread
+                "usage_event_id": f"ev-{i}",
+                "caller": caller,
+                "provider": prov,
+                "model_family": fam,
+                "served_model_id": f"{fam}-served" if fam else None,
+                "requested_model": rng.choice(["profile:edge", "profile:medium", None]),
+                "status": rng.choice([200, 200, 200, 200, 400, 500, 429]),
+                "latency_ms": rng.uniform(1, 250),
+                "tokens_in": tin,
+                "tokens_out": tout,
+                "tokens_total": rng.choice([tin + tout, 0, None]),
+                "key_sha256": SHA[caller] if caller else None,
+                "cost_usd": cost,
+                "cost_basis": "reported" if kind == "stamped" else None,
+            }
+        )
 
 
 def _expected(all_rows, *, selected=None, key_filter=None, provider=None, model=None):
@@ -85,7 +89,9 @@ def _expected(all_rows, *, selected=None, key_filter=None, provider=None, model=
     provider/model."""
     rows = sorted(all_rows, key=lambda r: int(r.get("ts") or 0), reverse=True)
     if key_filter:
-        frows = [r for r in rows if r.get("caller") == selected and r.get("key_sha256") == key_filter]
+        frows = [
+            r for r in rows if r.get("caller") == selected and r.get("key_sha256") == key_filter
+        ]
         table_rows = frows
     else:
         frows = [r for r in rows if r.get("caller") == selected] if selected else rows
@@ -99,8 +105,10 @@ def _expected(all_rows, *, selected=None, key_filter=None, provider=None, model=
     return {
         "agg": agg,
         "keys_by_caller": table_agg["by_caller_all"],
-        "filter_options": {"providers": sorted(table_agg["by_provider"].keys()),
-                           "models": sorted(table_agg["by_model_family"].keys())},
+        "filter_options": {
+            "providers": sorted(table_agg["by_provider"].keys()),
+            "models": sorted(table_agg["by_model_family"].keys()),
+        },
         "daily_totals": auth_proxy._period_totals(frows, monthly=False),
         "history_events": len(frows),
         "history_events_all": len(rows),
@@ -118,8 +126,14 @@ def _assert_counters_equal(got, exp, label=""):
 
 def _assert_bundle_equal(got, exp):
     _assert_counters_equal(got["agg"]["totals"], exp["agg"]["totals"], "totals")
-    for bucket in ("by_caller", "by_caller_all", "by_provider", "by_model_family",
-                   "by_route", "by_served_model"):
+    for bucket in (
+        "by_caller",
+        "by_caller_all",
+        "by_provider",
+        "by_model_family",
+        "by_route",
+        "by_served_model",
+    ):
         g, e = got["agg"][bucket], exp["agg"][bucket]
         assert list(g.keys()) == list(e.keys()), (bucket, list(g), list(e))
         for key in e:
@@ -127,7 +141,9 @@ def _assert_bundle_equal(got, exp):
     assert got["agg"]["by_status"] == exp["agg"]["by_status"]
     # The backfill stamps costs and changes their source from none to estimated.
     g_recent, e_recent = got["agg"]["recent"], exp["agg"]["recent"]
-    assert [r.get("usage_event_id") for r in g_recent] == [r.get("usage_event_id") for r in e_recent]
+    assert [r.get("usage_event_id") for r in g_recent] == [
+        r.get("usage_event_id") for r in e_recent
+    ]
     for g, e in zip(g_recent, e_recent):
         assert set(g) == set(e)
         for k in e:
@@ -141,7 +157,9 @@ def _assert_bundle_equal(got, exp):
         _assert_counters_equal(g, e, f"daily[{e['date']}]")
     assert list(got["keys_by_caller"].keys()) == list(exp["keys_by_caller"].keys())
     for key in exp["keys_by_caller"]:
-        _assert_counters_equal(got["keys_by_caller"][key], exp["keys_by_caller"][key], f"keys[{key}]")
+        _assert_counters_equal(
+            got["keys_by_caller"][key], exp["keys_by_caller"][key], f"keys[{key}]"
+        )
     assert got["filter_options"] == exp["filter_options"]
     assert got["history_events"] == exp["history_events"]
     assert got["history_events_all"] == exp["history_events_all"]
@@ -158,35 +176,49 @@ def test_sql_stats_bundle_matches_python_aggregation(host_store_clean, monkeypat
     assert stamped > 0
     mid_ts = BASE_TS + 150 * 3517
     cases = [
-        {},                                                          # all history
-        {"since": mid_ts},                                           # timeframe floor
-        {"selected": "acme"},                                        # consumer filter
+        {},  # all history
+        {"since": mid_ts},  # timeframe floor
+        {"selected": "acme"},  # consumer filter
         {"selected": "acme", "provider": "prov-x", "model": "fam-a"},  # analytics filters
-        {"provider": "prov-x"},                                      # provider only, all consumers
-        {"selected": "crm", "key_filter": SHA["crm"]},               # per-key dashboard login
+        {"provider": "prov-x"},  # provider only, all consumers
+        {"selected": "crm", "key_filter": SHA["crm"]},  # per-key dashboard login
     ]
     for case in cases:
         since = case.pop("since", None)
         window = [r for r in rows if since is None or int(r["ts"]) >= since]
-        exp = _expected(window, selected=case.get("selected"),
-                        key_filter=case.get("key_filter"),
-                        provider=case.get("provider"), model=case.get("model"))
-        got = auth_proxy._stats_history_bundle(
-            since=since, selected=case.get("selected"),
+        exp = _expected(
+            window,
+            selected=case.get("selected"),
             key_filter=case.get("key_filter"),
-            provider=case.get("provider"), model=case.get("model"))
+            provider=case.get("provider"),
+            model=case.get("model"),
+        )
+        got = auth_proxy._stats_history_bundle(
+            since=since,
+            selected=case.get("selected"),
+            key_filter=case.get("key_filter"),
+            provider=case.get("provider"),
+            model=case.get("model"),
+        )
         _assert_bundle_equal(got, exp)
 
 
 def test_sql_stats_bundle_empty_db_matches_python_empty_shapes(host_store_clean):
     exp = _expected([])
-    got = auth_proxy._stats_history_bundle(since=None, selected=None,
-                                           key_filter=None, provider=None, model=None)
+    got = auth_proxy._stats_history_bundle(
+        since=None, selected=None, key_filter=None, provider=None, model=None
+    )
     _assert_bundle_equal(got, exp)
-    assert got["agg"]["totals"] == {"requests": 0, "rejects": 0, "errors": 0,
-                                        "tokens_in": 0, "tokens_out": 0,
-                                        "tokens_total": 0, "tokens_cached": 0,
-                                        "cost_usd": 0.0}
+    assert got["agg"]["totals"] == {
+        "requests": 0,
+        "rejects": 0,
+        "errors": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "tokens_total": 0,
+        "tokens_cached": 0,
+        "cost_usd": 0.0,
+    }
     assert got["daily_totals"] == []
     assert got["agg"]["recent"] == []
 
@@ -205,13 +237,18 @@ def test_provider_and_connection_rollups_match_python_fold(host_store_clean, mon
         c = exp_counters.setdefault(provider, auth_proxy._counter())
         cost, _ = auth_proxy._cost_for_event(row, prices)
         auth_proxy._add_counter(c, row, cost)
-        if provider not in exp_last or int(row.get("ts") or 0) >= int(exp_last[provider].get("ts") or 0):
+        if provider not in exp_last or int(row.get("ts") or 0) >= int(
+            exp_last[provider].get("ts") or 0
+        ):
             exp_last[provider] = row
     got = host_store.usage_provider_stats()
     assert set(got) == set(exp_counters)
     for name, c in exp_counters.items():
-        _assert_counters_equal(auth_proxy._counter_snapshot(auth_proxy._counter_from_sql(got[name])),
-                               auth_proxy._counter_snapshot(c), f"provider[{name}]")
+        _assert_counters_equal(
+            auth_proxy._counter_snapshot(auth_proxy._counter_from_sql(got[name])),
+            auth_proxy._counter_snapshot(c),
+            f"provider[{name}]",
+        )
         assert got[name]["last_ts"] == exp_last[name]["ts"]
         assert got[name]["last_status"] == exp_last[name]["status"]
         assert got[name]["last_route"] == exp_last[name]["requested_model"]
@@ -221,18 +258,32 @@ def test_provider_and_connection_rollups_match_python_fold(host_store_clean, mon
     for row in rows:
         caller = str(row.get("caller") or "unknown")
         prefix = str(row.get("key_sha256_prefix") or "").strip() or "unknown"
-        item = exp_grouped.setdefault((caller, prefix), {
-            "requests": 0, "errors": 0, "first_seen": None, "last_seen": None,
-            "last_status": None, "last_route": None, "last_provider": None})
+        item = exp_grouped.setdefault(
+            (caller, prefix),
+            {
+                "requests": 0,
+                "errors": 0,
+                "first_seen": None,
+                "last_seen": None,
+                "last_status": None,
+                "last_route": None,
+                "last_provider": None,
+            },
+        )
         ts = int(row.get("ts") or 0)
         item["requests"] += 1
         if int(row.get("status") or 0) >= 400:
             item["errors"] += 1
         item["first_seen"] = ts if not item["first_seen"] else min(item["first_seen"], ts)
         if not item["last_seen"] or ts >= item["last_seen"]:
-            item.update({"last_seen": ts, "last_status": row.get("status"),
-                         "last_route": row.get("requested_model"),
-                         "last_provider": row.get("provider")})
+            item.update(
+                {
+                    "last_seen": ts,
+                    "last_status": row.get("status"),
+                    "last_route": row.get("requested_model"),
+                    "last_provider": row.get("provider"),
+                }
+            )
     got_conns = {(c["caller"], c["prefix"]): c for c in host_store.usage_connections()}
     assert set(got_conns) == set(exp_grouped)
     for key, e in exp_grouped.items():
@@ -243,35 +294,59 @@ def test_provider_and_connection_rollups_match_python_fold(host_store_clean, mon
 
 def test_cost_backfill_is_idempotent_and_scoped_to_null_rows(host_store_clean):
     prices = {("fam-a", "prov-x"): {"input": 2.0, "output": 10.0}}
-    mk = lambda i, **kw: host_store.insert_call({  # noqa: E731
-        "ts": BASE_TS + i, "usage_event_id": f"bf-{i}", "caller": "acme",
-        "provider": kw.get("provider", "prov-x"), "model_family": kw.get("family", "fam-a"),
-        "status": 200, "tokens_in": 1_000_000, "tokens_out": 100_000,
-        "tokens_total": 1_100_000, "key_sha256": SHA["acme"],
-        "cost_usd": kw.get("cost"), "cost_basis": kw.get("basis")})
-    mk(0)                                        # NULL + priceable
-    mk(1)                                        # NULL + priceable
-    mk(2, provider="prov-z", family="fam-c")     # NULL + no price entry
-    mk(3, cost=0.5, basis="reported")            # already stamped — untouched
-    mk(4, basis="unknown_total")           # missing decision cost cannot be inferred
+
+    def mk(i, **kw):
+        return host_store.insert_call(
+            {
+                "ts": BASE_TS + i,
+                "usage_event_id": f"bf-{i}",
+                "caller": "acme",
+                "provider": kw.get("provider", "prov-x"),
+                "model_family": kw.get("family", "fam-a"),
+                "status": 200,
+                "tokens_in": 1_000_000,
+                "tokens_out": 100_000,
+                "tokens_total": 1_100_000,
+                "key_sha256": SHA["acme"],
+                "cost_usd": kw.get("cost"),
+                "cost_basis": kw.get("basis"),
+            }
+        )
+
+    mk(0)  # NULL + priceable
+    mk(1)  # NULL + priceable
+    mk(2, provider="prov-z", family="fam-c")  # NULL + no price entry
+    mk(3, cost=0.5, basis="reported")  # already stamped — untouched
+    mk(4, basis="unknown_total")  # missing decision cost cannot be inferred
     assert host_store.backfill_call_costs(prices) == 2
     assert host_store.backfill_call_costs(prices) == 0  # idempotent
     with host_store._get_pool().connection() as conn:
-        rows = {r[0]: (r[1], r[2]) for r in conn.execute(
-            "SELECT usage_event_id, cost_usd, cost_basis FROM calls").fetchall()}
-    assert rows["bf-0"] == (3.0, "computed")     # $2/M in + $10/M out
+        rows = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(
+                "SELECT usage_event_id, cost_usd, cost_basis FROM calls"
+            ).fetchall()
+        }
+    assert rows["bf-0"] == (3.0, "computed")  # $2/M in + $10/M out
     assert rows["bf-1"] == (3.0, "computed")
-    assert rows["bf-2"] == (None, None)          # unpriceable stays NULL (sums as 0)
+    assert rows["bf-2"] == (None, None)  # unpriceable stays NULL (sums as 0)
     assert rows["bf-4"] == (None, "unknown_total")
-    assert rows["bf-3"] == (0.5, "reported")     # provider-reported stamp preserved
+    assert rows["bf-3"] == (0.5, "reported")  # provider-reported stamp preserved
 
 
-def test_stats_snapshot_ttl_cache_reuses_window_aggregation(host_store_clean, monkeypatch, tmp_path):
+def test_stats_snapshot_ttl_cache_reuses_window_aggregation(
+    host_store_clean, monkeypatch, tmp_path
+):
     _use_prices(monkeypatch, tmp_path)
     _seed(20)
     calls = {"n": 0}
-    for name in ("usage_aggregate", "usage_rows_page", "usage_count",
-                 "usage_provider_stats", "usage_connections"):
+    for name in (
+        "usage_aggregate",
+        "usage_rows_page",
+        "usage_count",
+        "usage_provider_stats",
+        "usage_connections",
+    ):
         real = getattr(host_store, name)
 
         def counting(*a, __real=real, **kw):
@@ -281,18 +356,21 @@ def test_stats_snapshot_ttl_cache_reuses_window_aggregation(host_store_clean, mo
         monkeypatch.setattr(host_store, name, counting)
     monkeypatch.setattr(auth_proxy, "_SNAPSHOT_TTL_S", 60.0)
     auth_proxy._reset_stats_for_tests()  # clears the snapshot cache
-    snap1 = auth_proxy._stats_snapshot(viewer="t", upstream_status=200,
-                                       upstream_health={"ok": True}, timeframe="24h")
+    snap1 = auth_proxy._stats_snapshot(
+        viewer="t", upstream_status=200, upstream_health={"ok": True}, timeframe="24h"
+    )
     first = calls["n"]
     assert first >= 1
-    snap2 = auth_proxy._stats_snapshot(viewer="t", upstream_status=200,
-                                       upstream_health={"ok": True}, timeframe="24h")
+    snap2 = auth_proxy._stats_snapshot(
+        viewer="t", upstream_status=200, upstream_health={"ok": True}, timeframe="24h"
+    )
     assert calls["n"] == first, "second call within the TTL must not re-aggregate"
     assert snap2["totals"] == snap1["totals"]
     assert snap2["daily_totals"] == snap1["daily_totals"]
     # a different query tuple is a different cache entry — it must hit the store
-    auth_proxy._stats_snapshot(viewer="t", upstream_status=200,
-                               upstream_health={"ok": True}, timeframe="7d")
+    auth_proxy._stats_snapshot(
+        viewer="t", upstream_status=200, upstream_health={"ok": True}, timeframe="7d"
+    )
     assert calls["n"] > first
     auth_proxy._reset_stats_for_tests()
 
@@ -316,8 +394,11 @@ def test_recent_dashboard_is_bounded_and_single_flight(host_store_clean, monkeyp
     results = []
 
     def load():
-        results.append(auth_proxy._stats_snapshot(
-            viewer="t", upstream_status=200, upstream_health={"ok": True}))
+        results.append(
+            auth_proxy._stats_snapshot(
+                viewer="t", upstream_status=200, upstream_health={"ok": True}
+            )
+        )
 
     threads = [threading.Thread(target=load) for _ in range(4)]
     for thread in threads:

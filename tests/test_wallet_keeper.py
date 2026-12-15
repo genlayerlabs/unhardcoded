@@ -7,6 +7,7 @@ the keeper *decides* to make. That is the interesting part — the failure mode
 this code has to be trusted against is not a broken HTTP call, it is a correct
 HTTP call that should never have been made.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -36,8 +37,7 @@ def _clean(host_store_clean, monkeypatch):
     settings.reload()
     monkeypatch.setenv("ANTSEED_CONTROL_URL", "http://127.0.0.1:8379")
     monkeypatch.setenv("ANTSEED_CONTROL_TOKEN", "t0ken")
-    wk.KEEPER_STATE.update({"enabled": False, "last_cycle": None,
-                            "providers": {}, "error": None})
+    wk.KEEPER_STATE.update({"enabled": False, "last_cycle": None, "providers": {}, "error": None})
     # A readable hot wallet is a PRECONDITION for depositing, not a bonus (the
     # floor cannot be checked without one), so it is part of the healthy baseline
     # here exactly as a readable buyer_status is. Tests that care about the
@@ -45,6 +45,7 @@ def _clean(host_store_clean, monkeypatch):
     _chain()
     yield
     import sources as _sources
+
     _sources.SOURCE_STATE.clear()
 
 
@@ -52,36 +53,49 @@ def _chain(usdc=500.0, eth=0.05, pid=PID, age_s=0.0):
     """Seed the untrusted public-RPC reading the source publishes. `age_s` ages
     the reading — the keeper bounds it, so a stale one is no reading at all."""
     import sources as _sources
+
     detail = {}
     if usdc is not None:
         detail["wallet_usdc"] = usdc
     if eth is not None:
         detail["wallet_eth"] = eth
     _sources.SOURCE_STATE.setdefault("antseed", {}).setdefault("balances", {})[pid] = {
-        "kind": "deposits_usdc", "value": 0.5, "detail": detail,
-        "fetched_at": int(time.time() - age_s)}
+        "kind": "deposits_usdc",
+        "value": 0.5,
+        "detail": detail,
+        "fetched_at": int(time.time() - age_s),
+    }
 
 
 def _no_chain(pid=PID):
     """No usable hot-wallet reading at all (RPC down, cold start, or disabled)."""
     import sources as _sources
+
     _sources.SOURCE_STATE.clear()
 
 
 def _age_status(pid, age_s):
     """Backdate the sidecar's write stamp on a buyer_status row."""
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
-                     (int((time.time() - age_s) * 1000), pid))
+        conn.execute(
+            "UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
+            (int((time.time() - age_s) * 1000), pid),
+        )
 
 
 def _knobs(**over):
     """The default knob set with overrides — bypasses settings so a test can pin
     exactly one relation without persisting an override."""
-    base = dict(enabled=True, min_available_usdc=1.1, topup_trigger_usdc=2.0,
-                topup_amount_usdc=5.0, topup_wallet_floor_usdc=1.0,
-                topup_daily_cap_usdc=10.0, topup_cooldown_s=900,
-                reclaim_min_usdc=3.0)
+    base = dict(
+        enabled=True,
+        min_available_usdc=1.1,
+        topup_trigger_usdc=2.0,
+        topup_amount_usdc=5.0,
+        topup_wallet_floor_usdc=1.0,
+        topup_daily_cap_usdc=10.0,
+        topup_cooldown_s=900,
+        reclaim_min_usdc=3.0,
+    )
     base.update(over)
     for key in list(base):
         if key.startswith("topup_") and key.endswith("_usdc"):
@@ -129,6 +143,7 @@ def _run(coro):
 
 # ---- kill switch -------------------------------------------------------------
 
+
 def test_keeper_ships_dark_and_the_kill_switch_is_off_by_default():
     # The whole loop is gated on one knob whose default is 0. A funding robot
     # that arms itself on deploy is not a funding robot anyone should merge.
@@ -156,12 +171,17 @@ def test_kill_switch_is_re_read_every_cycle(monkeypatch):
 
 # ---- knob cross-validation ---------------------------------------------------
 
+
 def test_knobs_cross_validated_trigger_must_exceed_the_tourniquet():
     # A trigger at or below the offer tourniquet means funding never reacts
     # before routing goes dark — an automation that is a silent no-op.
-    settings.validate_and_write({"antseed.keeper_enabled": 1,
-                                 "antseed.topup_trigger_usdc": 1.0,
-                                 "antseed.min_available_usdc": 1.1})
+    settings.validate_and_write(
+        {
+            "antseed.keeper_enabled": 1,
+            "antseed.topup_trigger_usdc": 1.0,
+            "antseed.min_available_usdc": 1.1,
+        }
+    )
     with pytest.raises(wk.KnobError, match="must be ABOVE"):
         wk.load_knobs()
     # ...and the loop stands down instead of acting on it.
@@ -172,8 +192,9 @@ def test_knobs_cross_validated_trigger_must_exceed_the_tourniquet():
 
 
 def test_knobs_cross_validated_amount_must_fit_the_daily_cap():
-    settings.validate_and_write({"antseed.topup_amount_usdc": 20,
-                                 "antseed.topup_daily_cap_usdc": 10})
+    settings.validate_and_write(
+        {"antseed.topup_amount_usdc": 20, "antseed.topup_daily_cap_usdc": 10}
+    )
     with pytest.raises(wk.KnobError, match="daily_cap"):
         wk.load_knobs()
 
@@ -183,10 +204,12 @@ def test_a_non_knoberror_from_the_knobs_still_updates_the_reported_state(monkeyp
     knob that would not coerce) propagated straight out of `cycle()` — leaving
     KEEPER_STATE holding the LAST SUCCESSFUL cycle. /x/runtime then went on
     describing a healthy keeper that had not run since."""
-    monkeypatch.setattr(wk, "load_knobs",
-                        lambda: (_ for _ in ()).throw(RuntimeError("settings down")))
-    wk.KEEPER_STATE.update({"enabled": True, "last_cycle": 1,
-                            "providers": {PID: {"decision": "acted"}}, "error": None})
+    monkeypatch.setattr(
+        wk, "load_knobs", lambda: (_ for _ in ()).throw(RuntimeError("settings down"))
+    )
+    wk.KEEPER_STATE.update(
+        {"enabled": True, "last_cycle": 1, "providers": {PID: {"decision": "acted"}}, "error": None}
+    )
     state = _run(_FakeControl().cycle())
     assert state["enabled"] is False
     assert "settings down" in state["error"]
@@ -201,6 +224,7 @@ def test_topup_amount_knob_cannot_exceed_the_hard_per_deposit_limit():
 
 
 # ---- fail-closed on unreadable state -----------------------------------------
+
 
 def test_keeper_does_nothing_when_buyer_status_is_missing():
     # No status row at all. The keeper FAILS CLOSED (the offer gate fails open):
@@ -245,12 +269,12 @@ def test_a_FUTURE_dated_status_row_is_not_fresh_forever():
     is the exact thing the bound exists to remove. A little skew between two
     containers is still tolerated."""
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="20.0")
-    _age_status(PID, -wk.CLOCK_SKEW_ALLOWANCE_S + 30)          # mild skew: fine
+    _age_status(PID, -wk.CLOCK_SKEW_ALLOWANCE_S + 30)  # mild skew: fine
     k = _FakeControl()
     assert _run(k.cycle_provider(PID, _knobs()))["decision"] == "acted"
 
     before = len(k.calls)
-    _age_status(PID, -(wk.CLOCK_SKEW_ALLOWANCE_S + 3600))      # an hour ahead
+    _age_status(PID, -(wk.CLOCK_SKEW_ALLOWANCE_S + 3600))  # an hour ahead
     assert _run(k.cycle_provider(PID, _knobs()))["decision"] == "status_stale"
     assert len(k.calls) == before, "nothing further reached the control plane"
 
@@ -280,6 +304,7 @@ def test_buyer_status_exposes_its_write_stamp():
 
 # ---- the withdraw prohibition ------------------------------------------------
 
+
 def test_escrow_withdraw_is_not_automatable():
     # `buyer withdraw` moves funds OUT of the system — the exfiltration path if
     # the control token leaks. It must be unreachable from the keeper by
@@ -303,6 +328,7 @@ def test_reclaim_withdraw_is_allowed_and_is_a_different_verb():
 
 
 # ---- top-up: cooldown, daily cap, wallet floor -------------------------------
+
 
 def _fire_one_topup(k, available="0.5", reserved="0.0"):
     seed_buyer_status(PID, deposits_available=available, deposits_reserved=reserved)
@@ -354,8 +380,7 @@ def test_daily_cap_counts_a_deposit_of_unknown_outcome():
     # An intent row the keeper never got an answer for still counts against the
     # cap — the conservative reading, since the transaction may well have landed.
     knobs = _knobs(topup_cooldown_s=0)
-    op_id = host_store.wallet_op_begin(PID, "topup", amount_usdc=9.0,
-                                       pre_available=0.5)
+    op_id = host_store.wallet_op_begin(PID, "topup", amount_usdc=9.0, pre_available=0.5)
     host_store.wallet_op_finish(op_id, "unknown")
     # Age it past the error backoff, so the CAP is what is under test here and
     # not the backoff an `unknown` outcome now also earns.
@@ -411,8 +436,7 @@ def test_topup_never_exceeds_the_hard_per_deposit_limit():
     # handed to the control plane is clamped.
     k = _FakeControl()
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
-    _run(k._maybe_topup(PID, _knobs(topup_amount_usdc=500.0,
-                                    topup_daily_cap_usdc=1000.0), 0.5))
+    _run(k._maybe_topup(PID, _knobs(topup_amount_usdc=500.0, topup_daily_cap_usdc=1000.0), 0.5))
     (_op, body) = k.calls[0]
     assert float(body["amount"]) == wk.MAX_TOPUP_USDC
 
@@ -433,8 +457,9 @@ def test_a_deposit_that_never_reached_the_cli_is_failed_and_costs_nothing():
     mainnet. Now the sidecar says so explicitly (`attempted`), and only that
     answer keeps the cheap outcome. Here: a 400 from the amount validator,
     rejected before the CLI is invoked."""
-    k = _FakeControl(responses={"deposit": {
-        "ok": False, "attempted": False, "error": "amount must be positive"}})
+    k = _FakeControl(
+        responses={"deposit": {"ok": False, "attempted": False, "error": "amount must be positive"}}
+    )
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
     assert _run(k._maybe_topup(PID, _knobs(topup_cooldown_s=0), 0.5)) == "topup_failed"
     (row,) = host_store.wallet_ops_recent(PID)
@@ -457,8 +482,9 @@ def test_a_TIMED_OUT_deposit_is_unknown_and_COUNTS_AS_SPENT(caplog):
     `host_store.wallet_op_spend_since` already reasoned this way for the crash
     path ("a keeper that died mid-deposit must ASSUME the transaction landed");
     the timeout path now agrees."""
-    k = _FakeControl(responses={"deposit": {
-        "ok": False, "attempted": True, "error": "ReadTimeout: timed out"}})
+    k = _FakeControl(
+        responses={"deposit": {"ok": False, "attempted": True, "error": "ReadTimeout: timed out"}}
+    )
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
     with caplog.at_level("ERROR"):
         assert _run(k._maybe_topup(PID, _knobs(topup_cooldown_s=0), 0.5)) == "topup_unknown"
@@ -467,8 +493,7 @@ def test_a_TIMED_OUT_deposit_is_unknown_and_COUNTS_AS_SPENT(caplog):
     (row,) = host_store.wallet_ops_recent(PID)
     assert row["outcome"] == "unknown"
     spend = host_store.wallet_op_spend_since(PID, "topup", 0)
-    assert spend["spent_usdc"] == 5.0, \
-        "a deposit that may have landed must consume the cap"
+    assert spend["spent_usdc"] == 5.0, "a deposit that may have landed must consume the cap"
     assert spend["last_ts"] is not None, "...and start the cooldown"
 
 
@@ -476,17 +501,21 @@ def test_every_inconclusive_transport_failure_counts_as_spent():
     # The full set the reviews named: a read timeout, a reset connection, a 502
     # from a CLI that exited non-zero, a 504 from a CLI killed mid-broadcast.
     # None of them can rule out a broadcast transaction.
-    for error in ("ReadTimeout", "ConnectError: reset by peer",
-                  "cli failed", "timed out after 120000ms and was killed"):
+    for error in (
+        "ReadTimeout",
+        "ConnectError: reset by peer",
+        "cli failed",
+        "timed out after 120000ms and was killed",
+    ):
         host_store.wallet_clear_halt(PID, "topup")
         with host_store._get_pool().connection() as conn:
             conn.execute("DELETE FROM wallet_ops WHERE pid=%s", (PID,))
-        k = _FakeControl(responses={"deposit": {
-            "ok": False, "attempted": True, "error": error}})
+        k = _FakeControl(responses={"deposit": {"ok": False, "attempted": True, "error": error}})
         seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
         assert _run(k._maybe_topup(PID, _knobs(topup_cooldown_s=0), 0.5)) == "topup_unknown"
-        assert host_store.wallet_op_spend_since(PID, "topup", 0)["spent_usdc"] == 5.0, \
+        assert host_store.wallet_op_spend_since(PID, "topup", 0)["spent_usdc"] == 5.0, (
             f"{error!r} must count as spent"
+        )
 
 
 def test_an_unrecognised_failure_defaults_to_unknown_not_failed():
@@ -505,22 +534,27 @@ def test_the_client_timeout_strictly_exceeds_the_sidecars_worst_case():
     numbers here mirror antseed/control.js, which publishes its own budgets on
     /budgets; if that file's constants move, this fails."""
     control_js = (ROOT / "antseed" / "control.js").read_text()
-    for name, expected in (("DEPOSIT_TIMEOUT_MS", wk.CONTROL_DEPOSIT_S),
-                           ("STATUS_TIMEOUT_MS", wk.CONTROL_STATUS_S),
-                           ("DB_TIMEOUT_MS", wk.CONTROL_DB_S),
-                           ("QUEUE_WAIT_BUDGET_MS", wk.CONTROL_QUEUE_WAIT_S),
-                           ("RECLAIM_SCAN_TIMEOUT_MS", wk.CONTROL_RECLAIM_SCAN_S),
-                           ("RECLAIM_TX_TIMEOUT_MS", wk.CONTROL_RECLAIM_TX_S)):
+    for name, expected in (
+        ("DEPOSIT_TIMEOUT_MS", wk.CONTROL_DEPOSIT_S),
+        ("STATUS_TIMEOUT_MS", wk.CONTROL_STATUS_S),
+        ("DB_TIMEOUT_MS", wk.CONTROL_DB_S),
+        ("QUEUE_WAIT_BUDGET_MS", wk.CONTROL_QUEUE_WAIT_S),
+        ("RECLAIM_SCAN_TIMEOUT_MS", wk.CONTROL_RECLAIM_SCAN_S),
+        ("RECLAIM_TX_TIMEOUT_MS", wk.CONTROL_RECLAIM_TX_S),
+    ):
         m = re.search(rf"^const {name} = (\d+);", control_js, re.M)
         assert m, f"{name} not found in antseed/control.js"
-        assert int(m.group(1)) == expected * 1000, \
+        assert int(m.group(1)) == expected * 1000, (
             f"{name} moved in control.js; wallet_keeper's budget is now a lie"
+        )
 
     # deposit: queue wait + CLI + post-op status write + DB, and then some.
-    assert wk.DEPOSIT_TIMEOUT_S > (wk.CONTROL_QUEUE_WAIT_S + wk.CONTROL_DEPOSIT_S
-                                   + wk.CONTROL_STATUS_S + wk.CONTROL_DB_S)
-    assert wk.RECLAIM_TX_TIMEOUT_S > (wk.CONTROL_QUEUE_WAIT_S + wk.CONTROL_RECLAIM_TX_S
-                                      + wk.CONTROL_STATUS_S + wk.CONTROL_DB_S)
+    assert wk.DEPOSIT_TIMEOUT_S > (
+        wk.CONTROL_QUEUE_WAIT_S + wk.CONTROL_DEPOSIT_S + wk.CONTROL_STATUS_S + wk.CONTROL_DB_S
+    )
+    assert wk.RECLAIM_TX_TIMEOUT_S > (
+        wk.CONTROL_QUEUE_WAIT_S + wk.CONTROL_RECLAIM_TX_S + wk.CONTROL_STATUS_S + wk.CONTROL_DB_S
+    )
     assert wk.RECLAIM_SCAN_TIMEOUT_S > wk.CONTROL_RECLAIM_SCAN_S
 
 
@@ -542,6 +576,7 @@ def test_the_deposit_call_actually_uses_that_budget():
 # Everything above rides `_FakeControl`, which replaces `_control_post` wholesale
 # — so the mapping that decides whether real money may have moved is not covered
 # by any of it. These drive the actual method.
+
 
 class _Resp:
     def __init__(self, status_code, payload=None, text=""):
@@ -577,9 +612,14 @@ def test_control_post_marks_a_transport_failure_as_ATTEMPTED(monkeypatch):
     # The C1 core. A read timeout means the request reached the wire and the
     # sidecar may be executing it right now.
     import httpx
+
     k = wk.WalletKeeper([PID])
-    for exc in (httpx.ReadTimeout("timed out"), httpx.ConnectError("reset"),
-                httpx.RemoteProtocolError("boom"), RuntimeError("something else")):
+    for exc in (
+        httpx.ReadTimeout("timed out"),
+        httpx.ConnectError("reset"),
+        httpx.RemoteProtocolError("boom"),
+        RuntimeError("something else"),
+    ):
         _post_returning(monkeypatch, exc)
         resp = _run(k._control_post("deposit", {"amount": "1.0"}, 1.0))
         assert resp["ok"] is False
@@ -591,6 +631,7 @@ def test_control_post_marks_a_pre_flight_failure_as_NOT_attempted(monkeypatch):
     # they used to escape `_control_post` entirely and leave the caller's intent
     # row dangling as `pending` (M-9).
     import httpx
+
     k = wk.WalletKeeper([PID])
     for exc in (httpx.InvalidURL("bad"), httpx.UnsupportedProtocol("nope")):
         _post_returning(monkeypatch, exc)
@@ -611,16 +652,23 @@ def test_control_post_trusts_the_sidecars_own_attempted_flag(monkeypatch):
     _post_returning(monkeypatch, _Resp(504, {"error": "killed", "attempted": True}))
     assert _run(k._control_post("deposit", None, 1.0))["attempted"] is True
 
-    _post_returning(monkeypatch, _Resp(400, {"error": "bad amount",
-                                             "attempted": False}))
+    _post_returning(monkeypatch, _Resp(400, {"error": "bad amount", "attempted": False}))
     assert _run(k._control_post("deposit", None, 1.0))["attempted"] is False
 
 
 def test_control_post_falls_back_to_the_status_code(monkeypatch):
     # An older sidecar, or something in between, that says nothing about it.
     k = wk.WalletKeeper([PID])
-    for status, expected in ((400, False), (401, False), (404, False), (429, False),
-                             (502, True), (500, True), (504, True), (503, True)):
+    for status, expected in (
+        (400, False),
+        (401, False),
+        (404, False),
+        (429, False),
+        (502, True),
+        (500, True),
+        (504, True),
+        (503, True),
+    ):
         _post_returning(monkeypatch, _Resp(status, {"error": "x"}))
         got = _run(k._control_post("deposit", None, 1.0))["attempted"]
         assert got is expected, f"HTTP {status} should be attempted={expected}"
@@ -661,14 +709,14 @@ def test_the_keeper_and_the_sidecar_agree_on_what_a_channel_id_looks_like():
     ids_js = (ROOT / "antseed" / "ids.js").read_text()
     m = re.search(r"const CHANNEL_ID_RE = /\^(.+)\$/;", ids_js)
     assert m, "CHANNEL_ID_RE not found in antseed/ids.js"
-    assert wk.CHANNEL_ID_RE.pattern == f"^{m.group(1)}$", \
+    assert wk.CHANNEL_ID_RE.pattern == f"^{m.group(1)}$", (
         "wallet_keeper and antseed/ids.js disagree on the channel-id shape"
+    )
 
 
 def test_a_channel_id_the_sidecar_would_reject_declines_the_batch():
     _wedge()
-    scan = {**_SCAN_OK, "channels": [
-        {"id": "c 1", "reclaimable": "4.0", "closeRequested": False}]}
+    scan = {**_SCAN_OK, "channels": [{"id": "c 1", "reclaimable": "4.0", "closeRequested": False}]}
     k = _FakeControl(responses={"reclaim/scan": scan})
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "scan_malformed"
     assert k.ops == ["reclaim/scan"], "no doomed request went out"
@@ -680,6 +728,7 @@ def test_the_intent_row_never_dangles_when_the_deposit_call_raises(monkeypatch):
     row was written — leaving it `pending`, later reconciled to `unknown`, i.e.
     burning a cap slot for a request that never left the process.
     `_fire_reclaim_phase` already had this guard; `_maybe_topup` did not."""
+
     class _Boom(_FakeControl):
         async def _control_post(self, op, body, timeout):
             self.calls.append((op, body))
@@ -696,9 +745,11 @@ def test_the_intent_row_never_dangles_when_the_deposit_call_raises(monkeypatch):
 
 # ---- the error breaker (C2): failed/unknown must not re-fire forever ---------
 
+
 def _failing_keeper(error="ReadTimeout", attempted=True):
-    return _FakeControl(responses={"deposit": {
-        "ok": False, "attempted": attempted, "error": error}})
+    return _FakeControl(
+        responses={"deposit": {"ok": False, "attempted": attempted, "error": error}}
+    )
 
 
 def test_repeated_unresolvable_deposits_back_off_instead_of_re_firing():
@@ -725,13 +776,15 @@ def test_the_backoff_throttles_a_FAILED_deposit_too():
     misrouted URL or a 429 from a busy queue retried at the full 60s cycle rate
     and sticky-halted the keeper in three minutes."""
     knobs = _knobs(topup_cooldown_s=0)
-    k = _FakeControl(responses={"deposit": {
-        "ok": False, "attempted": False, "error": "unauthorized"}})
+    k = _FakeControl(
+        responses={"deposit": {"ok": False, "attempted": False, "error": "unauthorized"}}
+    )
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
     assert _run(k._maybe_topup(PID, knobs, 0.5)) == "topup_failed"
     spend = host_store.wallet_op_spend_since(PID, "topup", 0)
-    assert spend["spent_usdc"] == 0.0 and spend["last_ts"] is None, \
+    assert spend["spent_usdc"] == 0.0 and spend["last_ts"] is None, (
         "a failed deposit still spends nothing — it just may not hammer"
+    )
     assert _run(k._maybe_topup(PID, knobs, 0.5)) == "backoff"
     assert len(k.calls) == 1
 
@@ -741,10 +794,11 @@ def test_the_backoff_doubles_per_strike_and_is_capped():
     k = _failing_keeper()
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
     for strike in range(1, wk.TOPUP_ERROR_STRIKES_TO_HALT):
-        _age_all_topups(-1)          # let the previous backoff elapse
+        _age_all_topups(-1)  # let the previous backoff elapse
         assert _run(k._maybe_topup(PID, knobs, 0.5)) == "topup_unknown"
         assert k._topup_cooldown_s(PID, knobs) == min(
-            wk.TOPUP_BACKOFF_BASE_S * 2 ** (strike - 1), wk.TOPUP_BACKOFF_CAP_S)
+            wk.TOPUP_BACKOFF_BASE_S * 2 ** (strike - 1), wk.TOPUP_BACKOFF_CAP_S
+        )
 
 
 def test_consecutive_unresolvable_deposits_hard_halt_the_topups(caplog):
@@ -796,9 +850,11 @@ def test_the_daily_cap_can_no_longer_starve_the_error_breaker(caplog):
     Once the cap can no longer admit an attempt the keeper is not "done spending
     today", it is wedged, so the shorter run is enough. The halt forfeits nothing
     the cap was still going to allow."""
-    knobs = _knobs(topup_cooldown_s=0)          # the defaults: cap 10, amount 5
-    assert knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc \
-        < wk.TOPUP_ERROR_STRIKES_TO_HALT, "the premise: 3 strikes are unreachable"
+    knobs = _knobs(topup_cooldown_s=0)  # the defaults: cap 10, amount 5
+    assert (
+        knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc
+        < wk.TOPUP_ERROR_STRIKES_TO_HALT
+    ), "the premise: 3 strikes are unreachable"
     k = _failing_keeper()
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
     for _ in range(2):
@@ -827,8 +883,7 @@ def test_a_one_attempt_daily_cap_halts_after_the_first_unknown(caplog):
 
     _age_all_topups(-1)
     assert _run(k._maybe_topup(PID, knobs, 0.5)) == "topup_unknown"
-    assert host_store.wallet_op_spend_since(
-        PID, "topup", 0)["spent_usdc"] == 5.0
+    assert host_store.wallet_op_spend_since(PID, "topup", 0)["spent_usdc"] == 5.0
 
     _age_all_topups(-1)
     with caplog.at_level("ERROR"):
@@ -860,22 +915,30 @@ def test_repeated_PRE_BROADCAST_failures_halt_without_spending_the_cap(caplog):
     something. It is: the backoff throttles each retry and the error breaker
     halts the run, at the FULL three strikes, because the cap never binds."""
     knobs = _knobs(topup_cooldown_s=0)
-    k = _FakeControl(responses={"deposit": {
-        "ok": False, "attempted": False,
-        "error": "buyer deposit failed before it could broadcast "
-                 "(execFile could not start the CLI (ENOENT)): cli failed"}})
+    k = _FakeControl(
+        responses={
+            "deposit": {
+                "ok": False,
+                "attempted": False,
+                "error": "buyer deposit failed before it could broadcast "
+                "(execFile could not start the CLI (ENOENT)): cli failed",
+            }
+        }
+    )
     seed_buyer_status(PID, deposits_available="0.5", deposits_reserved="0.0")
 
     assert _run(k._maybe_topup(PID, knobs, 0.5)) == "topup_failed"
-    assert _run(k._maybe_topup(PID, knobs, 0.5)) == "backoff", \
+    assert _run(k._maybe_topup(PID, knobs, 0.5)) == "backoff", (
         "zero cost is not a licence to hammer at the 60s cycle rate"
+    )
     for _ in range(wk.TOPUP_ERROR_STRIKES_TO_HALT - 1):
         _age_all_topups(-1)
         assert _run(k._maybe_topup(PID, knobs, 0.5)) == "topup_failed"
 
     spend = host_store.wallet_op_spend_since(PID, "topup", 0)
-    assert spend["spent_usdc"] == 0.0 and spend["last_ts"] is None, \
+    assert spend["spent_usdc"] == 0.0 and spend["last_ts"] is None, (
         "a pre-broadcast failure must cost the cap nothing at all"
+    )
     with caplog.at_level("ERROR"):
         assert k._settle_topups(PID, 0.5, 0.0) == "error_halt"
     assert "HARD HALT" in caplog.text
@@ -898,8 +961,9 @@ def test_outcome_for_reads_the_attempted_flag_and_nothing_else():
     assert f({"ok": False, "attempted": True}) == "unknown"
     assert f({"ok": False}) == "unknown", "a missing flag is not a proof"
     for truthy in (0, "", None, "false", "no"):
-        assert f({"ok": False, "attempted": truthy}) == "unknown", \
+        assert f({"ok": False, "attempted": truthy}) == "unknown", (
             f"only a real False may reach `failed`, not {truthy!r}"
+        )
 
 
 def test_the_sidecar_classifies_the_failure_the_keeper_only_names(monkeypatch):
@@ -910,49 +974,65 @@ def test_the_sidecar_classifies_the_failure_the_keeper_only_names(monkeypatch):
     the split: control.js routes its non-zero-exit branch through broadcast.js,
     and the keeper only reads the resulting flag."""
     control_js = (ROOT / "antseed" / "control.js").read_text()
-    assert "require('./broadcast.js')" in control_js, \
+    assert "require('./broadcast.js')" in control_js, (
         "control.js must classify the CLI failure, not hand it on unclassified"
-    assert re.search(r"classifyCliFailure\(r\)", control_js), \
+    )
+    assert re.search(r"classifyCliFailure\(r\)", control_js), (
         "the deposit/withdraw branch must call the classifier"
+    )
     # And the keeper stays out of it: no CLI prose anywhere in wallet_keeper.
     keeper = (ROOT / "wallet_keeper.py").read_text()
-    for prose in ("Deposit failed", "SERVER_ERROR", "0x[0-9a-fA-F]{64}",
-                  "Depositing"):
-        assert prose not in keeper, \
-            f"wallet_keeper.py must not parse CLI output ({prose!r})"
+    for prose in ("Deposit failed", "SERVER_ERROR", "0x[0-9a-fA-F]{64}", "Depositing"):
+        assert prose not in keeper, f"wallet_keeper.py must not parse CLI output ({prose!r})"
 
     # The one thing it does with the flag, end to end.
     k = wk.WalletKeeper([PID])
-    _post_returning(monkeypatch, _Resp(502, {
-        "error": "buyer deposit failed before it could broadcast "
-                 "(execFile could not start the CLI (ENOENT)): cli failed",
-        "attempted": False}))
+    _post_returning(
+        monkeypatch,
+        _Resp(
+            502,
+            {
+                "error": "buyer deposit failed before it could broadcast "
+                "(execFile could not start the CLI (ENOENT)): cli failed",
+                "attempted": False,
+            },
+        ),
+    )
     resp = _run(k._control_post("deposit", None, 1.0))
     assert resp["attempted"] is False
-    assert k._outcome_for(resp) == "failed", \
+    assert k._outcome_for(resp) == "failed", (
         "a 502 whose body proves no broadcast must beat the status-code fallback"
+    )
     assert 502 not in wk.NOT_ATTEMPTED_STATUSES, "...and the fallback stays pessimistic"
 
 
 def _age_all_topups(ago_s):
     """Backdate every topup row so cooldowns/backoffs have elapsed."""
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE wallet_ops SET ts=%s, updated_at=%s WHERE pid=%s",
-                     (int(time.time()) - max(ago_s, wk.TOPUP_BACKOFF_CAP_S + 1),
-                      int(time.time()) - max(ago_s, wk.TOPUP_BACKOFF_CAP_S + 1), PID))
+        conn.execute(
+            "UPDATE wallet_ops SET ts=%s, updated_at=%s WHERE pid=%s",
+            (
+                int(time.time()) - max(ago_s, wk.TOPUP_BACKOFF_CAP_S + 1),
+                int(time.time()) - max(ago_s, wk.TOPUP_BACKOFF_CAP_S + 1),
+                PID,
+            ),
+        )
 
 
 # ---- the money-pump breaker --------------------------------------------------
 
+
 def _settled_topup(pre, amount, post, ago_s=120, pre_reserved=0.0):
     """A previously fired deposit, old enough to be judged."""
-    op_id = host_store.wallet_op_begin(PID, "topup", amount_usdc=amount,
-                                       pre_available=pre,
-                                       pre_reserved=pre_reserved)
+    op_id = host_store.wallet_op_begin(
+        PID, "topup", amount_usdc=amount, pre_available=pre, pre_reserved=pre_reserved
+    )
     host_store.wallet_op_finish(op_id, "fired")
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE wallet_ops SET ts=%s, updated_at=%s WHERE id=%s",
-                     (int(time.time()) - ago_s, int(time.time()) - ago_s, op_id))
+        conn.execute(
+            "UPDATE wallet_ops SET ts=%s, updated_at=%s WHERE id=%s",
+            (int(time.time()) - ago_s, int(time.time()) - ago_s, op_id),
+        )
     return op_id
 
 
@@ -967,7 +1047,7 @@ def test_effective_deposit_is_recorded_as_effective():
 def test_deposit_that_moves_less_than_80_percent_is_ineffective():
     _settled_topup(pre=0.5, amount=5.0, post=3.0)
     k = _FakeControl()
-    k._settle_topups(PID, 3.0, 0.0)                 # +2.5 of 5.0 = 50%
+    k._settle_topups(PID, 3.0, 0.0)  # +2.5 of 5.0 = 50%
     (row,) = host_store.wallet_ops_settled(PID, "topup", limit=5)
     assert row["outcome"] == "ineffective"
 
@@ -1018,7 +1098,7 @@ def test_two_consecutive_ineffective_deposits_hard_halt_topups():
 def test_the_halt_survives_a_restart_and_only_an_operator_clears_it():
     host_store.wallet_halt(PID, "topup", "test")
     seed_buyer_status(PID, deposits_available="0.1", deposits_reserved="0.0")
-    fresh = _FakeControl()                          # a brand-new process
+    fresh = _FakeControl()  # a brand-new process
     assert _run(fresh._maybe_topup(PID, _knobs(topup_cooldown_s=0), 0.1)) == "halted"
     host_store.wallet_clear_halt(PID, "topup")
     assert host_store.wallet_halted(PID, "topup") is False
@@ -1028,20 +1108,22 @@ def test_the_halt_survives_a_restart_and_only_an_operator_clears_it():
 def test_an_unreadable_ledger_reads_as_halted_not_as_free_to_spend(monkeypatch):
     def _boom(*a, **kw):
         raise RuntimeError("db down")
+
     monkeypatch.setattr(host_store, "_get_pool", _boom)
     assert host_store.wallet_halted(PID, "topup") is True
     spend = host_store.wallet_op_spend_since(PID, "topup", 0)
     assert spend["spent_usdc"] == float("inf"), "an unreadable cap is a full cap"
 
 
-def test_a_halt_that_cannot_be_persisted_is_not_reported_as_a_halt(monkeypatch,
-                                                                   caplog):
+def test_a_halt_that_cannot_be_persisted_is_not_reported_as_a_halt(monkeypatch, caplog):
     """`wallet_halt` short-circuited on `wallet_halted`, which fails SOFT TO TRUE
     — so on a store outage it returned True without writing anything and the
     keeper logged "HARD HALT" for a breaker that would evaporate on the next
     restart. The de-duplication is now one statement, and the caller is told."""
+
     def _boom(*a, **kw):
         raise RuntimeError("db down")
+
     monkeypatch.setattr(host_store, "_get_pool", _boom)
     assert host_store.wallet_halt(PID, "topup", "because") is False
 
@@ -1062,8 +1144,7 @@ def test_wallet_halt_is_idempotent_and_writes_exactly_one_row():
 def test_pending_intent_is_reconciled_as_unknown_on_restart():
     # The keeper died between writing the intent and hearing back. Whether the
     # transaction landed is unknowable: count it as spent.
-    op_id = host_store.wallet_op_begin(PID, "topup", amount_usdc=5.0,
-                                       pre_available=0.5)
+    op_id = host_store.wallet_op_begin(PID, "topup", amount_usdc=5.0, pre_available=0.5)
     assert host_store.wallet_ops_open(PID, "topup")[0]["outcome"] == "pending"
     k = _FakeControl()
     assert k._settle_topups(PID, 0.5, 0.0) is None  # NOT a pump strike
@@ -1085,7 +1166,7 @@ def test_orphaned_reclaim_intents_are_reconciled_too():
 
 
 def test_a_deposit_is_not_judged_before_a_status_cycle_has_passed():
-    _settled_topup(pre=0.5, amount=5.0, post=0.5, ago_s=5)   # fired 5s ago
+    _settled_topup(pre=0.5, amount=5.0, post=0.5, ago_s=5)  # fired 5s ago
     k = _FakeControl()
     k._settle_topups(PID, 0.5, 0.0)
     assert host_store.wallet_ops_settled(PID, "topup", limit=5) == []
@@ -1095,7 +1176,9 @@ def test_a_deposit_is_not_judged_before_a_status_cycle_has_passed():
 # ---- reclaim -----------------------------------------------------------------
 
 _SCAN_OK = {
-    "ok": True, "operatorIsSelf": True, "operatorSet": True,
+    "ok": True,
+    "operatorIsSelf": True,
+    "operatorSet": True,
     "channels": [
         {"id": "c1", "reclaimable": "4.000000", "closeRequested": False},
         {"id": "c2", "reclaimable": "0.010000", "closeRequested": False},
@@ -1126,7 +1209,7 @@ def test_reclaim_requires_short_funds_reserved_escrow_and_a_wedged_provider():
 
 def test_reclaim_never_churns_a_provider_that_is_still_succeeding():
     seed_route_obs(PID, "qwen3", "peerA", ok=False, n=9)
-    seed_route_obs(PID, "qwen3", "peerA", ok=True, n=1)      # one success
+    seed_route_obs(PID, "qwen3", "peerA", ok=True, n=1)  # one success
     k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     assert _run(k._maybe_reclaim(PID, _knobs(), 1.5, 20.0)) == "not_wedged"
     assert k.calls == []
@@ -1142,7 +1225,7 @@ def test_a_tourniquet_armed_escrow_IS_evidence_of_a_wedge():
     "Offers are suppressed right now" is a STRONGER proof that the channels are
     not working capital than any number of failed attempts: there cannot be
     attempts, by construction."""
-    knobs = _knobs()                                   # min_available 1.1
+    knobs = _knobs()  # min_available 1.1
     k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     assert host_store.provider_attempt_counts(PID)["total"] == 0, "no traffic"
     assert k._wedged(PID, knobs, available=0.23) is True
@@ -1159,7 +1242,7 @@ def test_reclaim_still_fires_once_a_topup_has_lifted_the_escrow():
     docstring. A reserve that dwarfs the spendable escrow is a ratchet worth
     unwinding whatever the balance says."""
     _wedge()
-    knobs = _knobs()                                   # trigger 2.0
+    knobs = _knobs()  # trigger 2.0
     k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     # Topped up to 5.0 — comfortably "funded" — with 15.63 stuck in channels.
     assert 15.63 >= wk.RATCHET_RESERVED_RATIO * max(5.0, wk.usdc(knobs.topup_trigger_micro_usdc))
@@ -1175,7 +1258,7 @@ def test_a_handful_of_observations_is_not_evidence_for_a_force_close():
     seed_route_obs(PID, "qwen3", "peerA", ok=False, n=wk.WEDGE_MIN_ATTEMPTS - 1)
     assert k._wedged(PID, knobs, available=1.5) is False
     assert _run(k._maybe_reclaim(PID, knobs, 1.5, 20.0)) == "not_wedged"
-    seed_route_obs(PID, "qwen3", "peerA", ok=False, n=1)      # now at the minimum
+    seed_route_obs(PID, "qwen3", "peerA", ok=False, n=1)  # now at the minimum
     assert k._wedged(PID, knobs, available=1.5) is True
 
 
@@ -1191,8 +1274,9 @@ def test_reclaim_requests_close_on_wedged_provider_and_skips_dust_channels():
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_request_close"
     assert k.ops == ["reclaim/scan", "reclaim/request-close"]
     # only c1 (4.0 USDC) counts; c2 holds 0.01, under MIN_CHANNEL_RECLAIMABLE
-    assert k.calls[1] == ("reclaim/request-close", {"ids": ["c1"]}), \
+    assert k.calls[1] == ("reclaim/request-close", {"ids": ["c1"]}), (
         "the dust filter must reach the sidecar, not just the log line"
+    )
     (row,) = host_store.wallet_ops_recent(PID)
     assert row["op"] == "reclaim_request_close" and "1 of 2 channels" in row["reason"]
 
@@ -1235,35 +1319,45 @@ def test_reclaim_has_a_cooldown_of_its_own():
 
     # ...and the cooldown is durable, not process memory.
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE wallet_ops SET ts=%s WHERE pid=%s",
-                     (int(time.time()) - wk.RECLAIM_COOLDOWN_S - 1, PID))
+        conn.execute(
+            "UPDATE wallet_ops SET ts=%s WHERE pid=%s",
+            (int(time.time()) - wk.RECLAIM_COOLDOWN_S - 1, PID),
+        )
     fresh = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     assert _run(fresh._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_request_close"
 
 
 def test_repeated_reclaim_failures_hard_halt_reclaim(caplog):
     _wedge()
-    k = _FakeControl(responses={"reclaim/scan": _SCAN_OK,
-                                "reclaim/request-close": {
-                                    "ok": False, "attempted": True,
-                                    "error": "rpc exploded"}})
+    k = _FakeControl(
+        responses={
+            "reclaim/scan": _SCAN_OK,
+            "reclaim/request-close": {"ok": False, "attempted": True, "error": "rpc exploded"},
+        }
+    )
     for _ in range(wk.RECLAIM_ERROR_STRIKES_TO_HALT):
         with host_store._get_pool().connection() as conn:
-            conn.execute("UPDATE wallet_ops SET ts=%s WHERE pid=%s",
-                         (int(time.time()) - wk.RECLAIM_COOLDOWN_S - 1, PID))
+            conn.execute(
+                "UPDATE wallet_ops SET ts=%s WHERE pid=%s",
+                (int(time.time()) - wk.RECLAIM_COOLDOWN_S - 1, PID),
+            )
         with caplog.at_level("ERROR"):
-            assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == \
-                "reclaim_request_close_failed"
+            assert (
+                _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_request_close_failed"
+            )
     assert host_store.wallet_halted(PID, "reclaim") is True
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "halted"
 
 
 def test_reclaim_harvests_elapsed_channels_before_starting_new_closes():
     _wedge()
-    scan = {**_SCAN_OK, "channels": [
-        {"id": "c1", "reclaimable": "4.0", "closeRequested": False},
-        {"id": "c2", "reclaimable": "3.0", "closeRequested": True},
-    ]}
+    scan = {
+        **_SCAN_OK,
+        "channels": [
+            {"id": "c1", "reclaimable": "4.0", "closeRequested": False},
+            {"id": "c2", "reclaimable": "3.0", "closeRequested": True},
+        ],
+    }
     k = _FakeControl(responses={"reclaim/scan": scan})
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_withdraw"
     assert k.ops == ["reclaim/scan", "reclaim/withdraw"]
@@ -1279,9 +1373,13 @@ def test_reclaim_caps_the_batch_instead_of_declining_it_entirely():
     on, so the cap binds: exactly MAX_TX_PER_CYCLE fire, richest first, and the
     rest follow next cycle."""
     _wedge()
-    scan = {**_SCAN_OK, "channels": [
-        {"id": f"c{i}", "reclaimable": f"{i + 1}.0", "closeRequested": False}
-        for i in range(wk.MAX_TX_PER_CYCLE + 3)]}
+    scan = {
+        **_SCAN_OK,
+        "channels": [
+            {"id": f"c{i}", "reclaimable": f"{i + 1}.0", "closeRequested": False}
+            for i in range(wk.MAX_TX_PER_CYCLE + 3)
+        ],
+    }
     k = _FakeControl(responses={"reclaim/scan": scan})
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_request_close"
     (_op, body) = k.calls[1]
@@ -1313,11 +1411,13 @@ def test_a_selection_echoed_back_WRONG_also_halts():
     # Not just a missing echo: a sidecar that acted on a different set than it
     # was told is no more trustworthy than one that ignored the list.
     _wedge()
-    k = _FakeControl(responses={"reclaim/scan": _SCAN_OK,
-                                "reclaim/request-close": {
-                                    "ok": True, "selected": ["c1", "c2", "c99"]}})
-    assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == \
-        "reclaim_request_close_unbounded"
+    k = _FakeControl(
+        responses={
+            "reclaim/scan": _SCAN_OK,
+            "reclaim/request-close": {"ok": True, "selected": ["c1", "c2", "c99"]},
+        }
+    )
+    assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "reclaim_request_close_unbounded"
     assert host_store.wallet_halted(PID, "reclaim") is True
 
 
@@ -1327,8 +1427,11 @@ def test_an_empty_channel_selection_never_reaches_the_wire():
     # an intentionally-empty batch to unbounded. Both halves refuse — here, and
     # in antseed/ids.js (see its "an EMPTY list is an error" test).
     k = _FakeControl()
-    out = _run(k._fire_reclaim_phase(PID, "reclaim/withdraw", "reclaim_withdraw",
-                                     reason="x", pre_available=0.5, ids=[]))
+    out = _run(
+        k._fire_reclaim_phase(
+            PID, "reclaim/withdraw", "reclaim_withdraw", reason="x", pre_available=0.5, ids=[]
+        )
+    )
     assert out == "empty_selection"
     assert k.calls == [] and host_store.wallet_ops_recent(PID) == []
 
@@ -1345,9 +1448,13 @@ def test_an_unnamed_channel_declines_rather_than_firing_an_unbounded_batch():
     # A scan row with no id cannot be named, and an unnamed batch falls back to
     # the sidecar's act-on-everything path — which is the whole bug.
     _wedge()
-    scan = {**_SCAN_OK, "channels": [
-        {"id": "c1", "reclaimable": "4.0", "closeRequested": False},
-        {"reclaimable": "9.0", "closeRequested": False}]}
+    scan = {
+        **_SCAN_OK,
+        "channels": [
+            {"id": "c1", "reclaimable": "4.0", "closeRequested": False},
+            {"reclaimable": "9.0", "closeRequested": False},
+        ],
+    }
     k = _FakeControl(responses={"reclaim/scan": scan})
     assert _run(k._maybe_reclaim(PID, _knobs(), 0.5, 20.0)) == "scan_malformed"
     assert k.ops == ["reclaim/scan"], "no transaction fired"
@@ -1382,6 +1489,7 @@ def test_reclaim_refuses_to_fire_without_an_intent_row(monkeypatch):
 
 
 # ---- reclaim BEFORE top-up ---------------------------------------------------
+
 
 def test_a_cycle_reclaims_before_it_tops_up():
     # Topping up a ratchet without first unwinding it just refills the leak, so
@@ -1443,13 +1551,16 @@ def test_one_provider_failing_does_not_stop_the_others(monkeypatch):
 
 # ---- catalog wiring ----------------------------------------------------------
 
+
 def test_antseed_provider_ids_match_the_sources_predicate():
-    catalog = {"providers": {
-        "antseed": {"discovery": "marketplace", "discovery_id": "antseed"},
-        "antseed_cheap": {"discovery": "marketplace", "discovery_id": "antseed_x"},
-        "openrouter": {"discovery": "static"},
-        "other_market": {"discovery": "marketplace", "discovery_id": "elsewhere"},
-    }}
+    catalog = {
+        "providers": {
+            "antseed": {"discovery": "marketplace", "discovery_id": "antseed"},
+            "antseed_cheap": {"discovery": "marketplace", "discovery_id": "antseed_x"},
+            "openrouter": {"discovery": "static"},
+            "other_market": {"discovery": "marketplace", "discovery_id": "elsewhere"},
+        }
+    }
     assert sorted(wk.antseed_provider_ids(catalog)) == ["antseed", "antseed_cheap"]
     assert wk.start({"providers": {"openrouter": {"discovery": "static"}}}) is None
 
@@ -1476,11 +1587,15 @@ def test_a_reclaim_intent_row_never_dangles_when_the_call_raises():
 
 
 def test_micro_usdc_cap_and_wallet_floor_include_exact_equality():
-    overrides, errors = settings.validate_and_write({
-        "antseed.topup_daily_cap_usdc": "0.3", "antseed.topup_amount_usdc": "0.1",
-        "antseed.topup_trigger_usdc": "2.000001", "antseed.topup_wallet_floor_usdc": "0.2",
-        "antseed.topup_cooldown_s": 0,
-    })
+    overrides, errors = settings.validate_and_write(
+        {
+            "antseed.topup_daily_cap_usdc": "0.3",
+            "antseed.topup_amount_usdc": "0.1",
+            "antseed.topup_trigger_usdc": "2.000001",
+            "antseed.topup_wallet_floor_usdc": "0.2",
+            "antseed.topup_cooldown_s": 0,
+        }
+    )
     assert not errors and overrides["antseed.topup_amount_usdc"] == "0.100000"
     knobs = wk.load_knobs()
     assert knobs.topup_amount_micro_usdc == 100_000
@@ -1491,8 +1606,11 @@ def test_micro_usdc_cap_and_wallet_floor_include_exact_equality():
     _chain(usdc="0.300000")
     # Include a pre-migration amount in the same rolling window.
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO wallet_ops (ts, pid, op, amount_usdc, outcome, updated_at)"
-                     " VALUES (%s, %s, 'topup', 0.1, 'fired', %s)", (int(time.time()), PID, int(time.time())))
+        conn.execute(
+            "INSERT INTO wallet_ops (ts, pid, op, amount_usdc, outcome, updated_at)"
+            " VALUES (%s, %s, 'topup', 0.1, 'fired', %s)",
+            (int(time.time()), PID, int(time.time())),
+        )
     assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "topup_fired"
     assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "topup_fired"
     assert _run(keeper._maybe_topup(PID, knobs, "2.000000")) == "daily_cap"

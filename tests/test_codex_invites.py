@@ -52,7 +52,7 @@ def test_status_transitions_and_expiry(tmp_path):
     assert store.status_of(store.get(tok)) == "pending"
     store.set_device(tok, {"device_auth_id": "da", "user_code": "UC", "interval": 5})
     assert store.status_of(store.get(tok)) == "awaiting"
-    t[0] += DEVICE_CODE_TTL_S + 1          # device code expired -> back to pending
+    t[0] += DEVICE_CODE_TTL_S + 1  # device code expired -> back to pending
     assert store.status_of(store.get(tok)) == "pending"
     store.clear_device(tok)
     store.mark_used(tok)
@@ -66,8 +66,8 @@ def test_due_for_poll_respects_interval(tmp_path):
     store, t = _store(tmp_path)
     tok = store.create("x")["token"]
     store.set_device(tok, {"device_auth_id": "da", "user_code": "UC", "interval": 5})
-    assert store.due_for_poll(tok) is True     # first poll immediately
-    assert store.due_for_poll(tok) is False    # too soon
+    assert store.due_for_poll(tok) is True  # first poll immediately
+    assert store.due_for_poll(tok) is False  # too soon
     t[0] += 5
     assert store.due_for_poll(tok) is True
     assert store.due_for_poll("nonexistent") is False

@@ -9,6 +9,7 @@ status from `antseed buyer status --json`. The source no longer touches the
 filesystem; the buyer daemon's control API stays a unix socket inside the
 antseed containers (only the proxy ports are shared with the router's netns).
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -60,8 +61,7 @@ def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
         return 0
     kind = state.get("latest_error_kind")
     if peer:
-        base = (PEER_RATE_LIMIT_COOLDOWN_BASE_MS
-                if kind == "rate_limit" else PEER_COOLDOWN_BASE_MS)
+        base = PEER_RATE_LIMIT_COOLDOWN_BASE_MS if kind == "rate_limit" else PEER_COOLDOWN_BASE_MS
         maximum = PEER_COOLDOWN_MAX_MS
     elif kind == "model_unavailable":
         base = MODEL_UNAVAILABLE_COOLDOWN_BASE_MS
@@ -95,6 +95,7 @@ def _reachability_tier(last_reached_at: Any, now_ms: int) -> int:
         return 1
     return 0 if age <= REACHABILITY_FRESH_MS else 2
 
+
 # How many unbound wire names snapshot_stats() ranks. The point of the list is a
 # curation QUEUE an operator works top-down, not an inventory.
 UNBOUND_TOP_N = 20
@@ -107,14 +108,19 @@ UNBOUND_TOP_N = 20
 # name (`gemma`, `mistral`) would leave a residue like `large` that is far too
 # generic to be a safe route target.
 _VENDOR_PREFIXES: dict[str, str] = {
-    "anthropic": "anthropic", "claude": "anthropic",
-    "google": "google", "gemini": "google",
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+    "google": "google",
+    "gemini": "google",
     "openai": "openai",
-    "meta": "meta", "meta-llama": "meta",
+    "meta": "meta",
+    "meta-llama": "meta",
     "qwen": "qwen",
-    "x-ai": "x-ai", "xai": "x-ai",
+    "x-ai": "x-ai",
+    "xai": "x-ai",
     "deepseek": "deepseek",
-    "moonshot": "moonshot", "moonshotai": "moonshot",
+    "moonshot": "moonshot",
+    "moonshotai": "moonshot",
     "z-ai": "z-ai",
     "minimax": "minimax",
     "mistralai": "mistral",
@@ -154,7 +160,8 @@ _VERSIONISH_HEAD = re.compile(r"^[a-z]{0,2}[0-9]+$")
 # and a bare `-p` has no known meaning — a one-letter rule would eat real name
 # segments. Those stay separate families; see the tests that pin them.
 _VARIANT_SUFFIXES = (
-    (":web", "web"), ("@web", "web"),
+    (":web", "web"),
+    ("@web", "web"),
     ("-non-thinking", "non-thinking"),
     ("-thinking", "thinking"),
     ("-fast", "fast"),
@@ -193,7 +200,7 @@ def _split_vendor(canon: str) -> tuple[str | None, str]:
     else (None, canon) — the peer made no vendor claim we could contradict."""
     for token in _VENDOR_TOKENS:
         if canon.startswith(token + "-"):
-            return _VENDOR_PREFIXES[token], canon[len(token) + 1:]
+            return _VENDOR_PREFIXES[token], canon[len(token) + 1 :]
     return None, canon
 
 
@@ -214,8 +221,9 @@ def _split_variant(name: str) -> tuple[str, str | None]:
             return s[: -len(suffix)], variant
     for prefix, variant in _VARIANT_PREFIXES:
         if s.startswith(prefix) and len(s) > len(prefix):
-            return s[len(prefix):], variant
+            return s[len(prefix) :], variant
     return s, None
+
 
 # Buyer hot-wallet on-chain reads. The marketplace spends from ESCROW
 # (depositsAvailable); the raw wallet balance — USDC sitting in the wallet, plus
@@ -263,18 +271,26 @@ async def _fetch_chain_balances(rpc_url: str, address: str) -> dict:
     call_data = "0x70a08231" + "0" * 24 + addr[2:]
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [addr, "latest"]},
-        {"jsonrpc": "2.0", "id": 2, "method": "eth_call",
-         "params": [{"to": _BASE_USDC, "data": call_data}, "latest"]},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "eth_call",
+            "params": [{"to": _BASE_USDC, "data": call_data}, "latest"],
+        },
     ]
     out: dict = {}
     try:
         import httpx
+
         async with httpx.AsyncClient(timeout=6.0) as c:
             resp = await c.post(rpc_url, json=batch)
             resp.raise_for_status()
             results = resp.json()
-        by_id = {r.get("id"): r.get("result") for r in results
-                 if isinstance(r, dict)} if isinstance(results, list) else {}
+        by_id = (
+            {r.get("id"): r.get("result") for r in results if isinstance(r, dict)}
+            if isinstance(results, list)
+            else {}
+        )
         eth_hex, usdc_hex = by_id.get(1), by_id.get(2)
         if isinstance(eth_hex, str) and eth_hex.startswith("0x"):
             out["wallet_eth"] = int(eth_hex, 16) / 1e18
@@ -289,8 +305,12 @@ def _fresh_seller_stake(row: dict, now_ms: int) -> float | None:
     stake = row.get("seller_stake_ants")
     observed = row.get("seller_stake_observed_at")
     # Verified pool stake is denominated in ANTS (18 decimals on-chain).
-    if (type(stake) in (int, float) and 0 <= stake <= 2**256 / 1e18
-            and type(observed) is int and 0 <= now_ms - observed <= STALE_AFTER_S * 1000):
+    if (
+        type(stake) in (int, float)
+        and 0 <= stake <= 2**256 / 1e18
+        and type(observed) is int
+        and 0 <= now_ms - observed <= STALE_AFTER_S * 1000
+    ):
         return float(stake)
     return None
 
@@ -307,13 +327,18 @@ class AntSeedSource:
         self._models = catalog.get("models") or {}
         # provider_id -> its marketplace config (cap, aliases, endpoint)
         self._providers: dict[str, dict] = {
-            pid: p for pid, p in (catalog.get("providers") or {}).items()
-            if isinstance(p, dict) and p.get("discovery") == "marketplace"
+            pid: p
+            for pid, p in (catalog.get("providers") or {}).items()
+            if isinstance(p, dict)
+            and p.get("discovery") == "marketplace"
             and str(p.get("discovery_id", "")).startswith("antseed")
         }
         self.provider_ids = list(self._providers)
-        self._stats: dict[str, Any] = {"stale": False, "suppressed_no_funds": 0,
-                                       "wallet_health": "unknown"}
+        self._stats: dict[str, Any] = {
+            "stale": False,
+            "suppressed_no_funds": 0,
+            "wallet_health": "unknown",
+        }
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
 
@@ -363,59 +388,86 @@ class AntSeedSource:
         """
         import httpx
         from decision_protocol import decision_family
+
         for pid, cfg in self._providers.items():
             rows = []
             try:
-                url = cfg.get('base_url', '').rstrip('/') + '/models?type=decisions'
+                url = cfg.get("base_url", "").rstrip("/") + "/models?type=decisions"
+
                 async def fetch(client):
-                    token = os.getenv('ANTSEED_PROXY_TOKEN')   # sidecar public-proxy.js
-                    response = await client.get(url, timeout=5, follow_redirects=False,
-                                                headers={'Authorization': 'Bearer ' + token} if token else None)
+                    token = os.getenv("ANTSEED_PROXY_TOKEN")  # sidecar public-proxy.js
+                    response = await client.get(
+                        url,
+                        timeout=5,
+                        follow_redirects=False,
+                        headers={"Authorization": "Bearer " + token} if token else None,
+                    )
                     response.raise_for_status()
                     return response.json()
+
                 if self._decision_client is not None:
                     data = await fetch(self._decision_client)
                 else:
                     async with httpx.AsyncClient(trust_env=False) as client:
                         data = await fetch(client)
-                for model in data.get('data', []):
-                    if model.get('type') != 'decision' or 'typesafe-systemone' not in model.get('supported_protocols', []):
+                for model in data.get("data", []):
+                    if model.get("type") != "decision" or "typesafe-systemone" not in model.get(
+                        "supported_protocols", []
+                    ):
                         continue
-                    family = decision_family(model['id'])
-                    self._decision_names.update([model['id'], *model.get('aliases', [])])
-                    for peer in model.get('peers', []):
-                        if peer.get('type') != 'decision' or 'typesafe-systemone' not in [peer.get('protocol'), *peer.get('protocols', [])]:
+                    family = decision_family(model["id"])
+                    self._decision_names.update([model["id"], *model.get("aliases", [])])
+                    for peer in model.get("peers", []):
+                        if peer.get("type") != "decision" or "typesafe-systemone" not in [
+                            peer.get("protocol"),
+                            *peer.get("protocols", []),
+                        ]:
                             continue
-                        service, peer_id = peer.get('serviceId'), peer.get('peerId')
+                        service, peer_id = peer.get("serviceId"), peer.get("peerId")
                         if not isinstance(service, str) or not isinstance(peer_id, str):
                             continue
                         self._decision_names.add(service)
-                        price_in, price_out = as_float(peer.get('inputUsdPerMillion')), as_float(peer.get('outputUsdPerMillion'))
+                        price_in, price_out = (
+                            as_float(peer.get("inputUsdPerMillion")),
+                            as_float(peer.get("outputUsdPerMillion")),
+                        )
                         if price_in is None or price_out is None or min(price_in, price_out) < 0:
                             continue
-                        rows.append({'peer_id': peer_id, 'service': service,
-                            'price_in': price_in, 'price_out': price_out,
-                            'price_cached_in': as_float(peer.get('cachedInputUsdPerMillion')),
-                            'reputation': as_float(peer.get('onChainReputationScore')),
-                            'decision_family': family, 'decision_context': model.get('context_length'),
-                            'protocol': 'decisions'})
+                        rows.append(
+                            {
+                                "peer_id": peer_id,
+                                "service": service,
+                                "price_in": price_in,
+                                "price_out": price_out,
+                                "price_cached_in": as_float(peer.get("cachedInputUsdPerMillion")),
+                                "reputation": as_float(peer.get("onChainReputationScore")),
+                                "decision_family": family,
+                                "decision_context": model.get("context_length"),
+                                "protocol": "decisions",
+                            }
+                        )
             except Exception:
-                _log.warning('AntSeed decision catalog unavailable for %s', pid)
+                _log.warning("AntSeed decision catalog unavailable for %s", pid)
             self._decision_rows[pid] = (time.monotonic(), rows)
 
     def _market_for_provider(self, provider_id):
         from decision_protocol import known_decision_model
+
         raw = self._load_market()
-        index = {(r['peer_id'], r['service']): r for r in raw}
+        index = {(r["peer_id"], r["service"]): r for r in raw}
         fetched, decisions = self._decision_rows.get(provider_id, (0, []))
         if time.monotonic() - fetched > STALE_AFTER_S:
             decisions = []
         # No decision service may silently become chat after metadata expires.
-        rows = [r for r in raw if r['service'] not in self._decision_names
-                and not known_decision_model(r['service'])
-                and 'typesafe-systemone' not in (r.get('protocols') or [])]
+        rows = [
+            r
+            for r in raw
+            if r["service"] not in self._decision_names
+            and not known_decision_model(r["service"])
+            and "typesafe-systemone" not in (r.get("protocols") or [])
+        ]
         for row in decisions:
-            old = index.get((row['peer_id'], row['service']), {})
+            old = index.get((row["peer_id"], row["service"]), {})
             rows.append({**old, **row})
         return rows
 
@@ -449,14 +501,17 @@ class AntSeedSource:
                     "antseed: catalog family %r declares vendor %r, which is not a "
                     "vendor any peer can name — the annotation has NO effect and "
                     "the family refuses every vendor-prefixed wire name. Use one "
-                    "of %s.", fam, raw, sorted(_VENDOR_IDS))
+                    "of %s.",
+                    fam,
+                    raw,
+                    sorted(_VENDOR_IDS),
+                )
                 return None
             return vendor
         vendor, _ = _split_vendor(canon)
         return vendor
 
-    def _canon_models(self) -> tuple[dict[str, str], dict[str, tuple[str, str]],
-                                     dict[str, str]]:
+    def _canon_models(self) -> tuple[dict[str, str], dict[str, tuple[str, str]], dict[str, str]]:
         """Lazy (exact, bare, vendors) family index over self._models, built once.
 
         `exact` files every curated family under its OWN canonical name
@@ -518,12 +573,14 @@ class AntSeedSource:
                     "antseed: catalog families %s share the %s index key %r — "
                     "dropped, so peers advertising that name stay UNBOUND. Rename "
                     "one family or add a service_aliases entry.",
-                    sorted(families), layer, key)
+                    sorted(families),
+                    layer,
+                    key,
+                )
             return out
 
         exact = resolve("exact", exact_claims)
-        bare = {key: (fam, bare_vendor[key])
-                for key, fam in resolve("bare", bare_claims).items()}
+        bare = {key: (fam, bare_vendor[key]) for key, fam in resolve("bare", bare_claims).items()}
         self._stats["ambiguous"] = sorted(ambiguous)
         self._stats["vendor_unknown"] = sorted(self._unknown_vendors)
 
@@ -606,8 +663,7 @@ class AntSeedSource:
         family = self._match_curated(aliases, base)
         if family is None:
             return None
-        return {"family": f"{family}@{variant}", "base_family": family,
-                "variant": variant}
+        return {"family": f"{family}@{variant}", "base_family": family, "variant": variant}
 
     def _family_for(self, provider_cfg: dict, service: str) -> str | None:
         """The policy-facing family for a wire name (see `_bind`), or None."""
@@ -679,16 +735,16 @@ class AntSeedSource:
         base = row.get("base_family")
         model = self._models.get(base) if base else None
         if model:
-            return {"capabilities": dict(model.get("capabilities") or {}),
-                    "quality_hint": (None if row.get("variant")
-                                     else model.get("static_quality_hint")),
-                    "traits": None}
+            return {
+                "capabilities": dict(model.get("capabilities") or {}),
+                "quality_hint": (None if row.get("variant") else model.get("static_quality_hint")),
+                "traits": None,
+            }
         meta = self._trait_index().get(_canon_service(row["service"]))
         if meta is None:
             return {"capabilities": {}, "quality_hint": None, "traits": None}
         caps = {"context": int(meta["context"])} if meta["context"] else {}
-        return {"capabilities": caps, "quality_hint": None,
-                "traits": meta["traits"] or None}
+        return {"capabilities": caps, "quality_hint": None, "traits": meta["traits"] or None}
 
     def _unbound_top(self, sellers: dict[str, set[str]]) -> list[dict]:
         """The unbound wire names ranked by DISTINCT sellers — "161 unbound" turned
@@ -707,8 +763,13 @@ class AntSeedSource:
         out = []
         for service, peers in ranked[:UNBOUND_TOP_N]:
             base, _variant = _split_variant(service)
-            out.append({"service": service, "sellers": len(peers),
-                        "near_miss": squashed.get(_squash(base))})
+            out.append(
+                {
+                    "service": service,
+                    "sellers": len(peers),
+                    "near_miss": squashed.get(_squash(base)),
+                }
+            )
         return out
 
     def _reset_market_stats(self) -> None:
@@ -764,10 +825,10 @@ class AntSeedSource:
         # host envelope's `credits` clause is the belt to this braces and fails
         # CLOSED on the same signal; the asymmetry is the point (see
         # config.live.lua policy_envelope + sources.seed_credits).
-        if available is not None and available < float(
-                settings.get("antseed.min_available_usdc")):
-            self._stats["suppressed_no_funds"] = \
+        if available is not None and available < float(settings.get("antseed.min_available_usdc")):
+            self._stats["suppressed_no_funds"] = (
                 int(self._stats.get("suppressed_no_funds") or 0) + 1
+            )
             # ...and the CURRENT-STATE twin of that counter. `suppressed_no_funds`
             # only ever grows, so reading it as a flag meant every later
             # diagnosis inherited it: a sidecar that died hours after one
@@ -794,7 +855,8 @@ class AntSeedSource:
         stale_reachability = 0
         now_ms = int(time.time() * 1000)
         durable_health = self._store.marketplace_route_health(
-            provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
+            provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS
+        )
         route_health = durable_health.get("routes") or {}
         peer_health = durable_health.get("peers") or {}
         # unbound wire name -> the distinct peers selling it (the curation queue)
@@ -809,8 +871,7 @@ class AntSeedSource:
             if row["peer_id"] in denylist or (allowlist and row["peer_id"] not in allowlist):
                 denied += 1
                 continue
-            if rep_min > 0 and row.get("reputation") is not None \
-                    and row["reputation"] < rep_min:
+            if rep_min > 0 and row.get("reputation") is not None and row["reputation"] < rep_min:
                 # Operator-set floor on the peer's on-chain reputation. A peer
                 # that reports NO reputation is kept (cold-start safe); only a
                 # known-and-below-floor score is dropped. reputation_min = 0
@@ -835,12 +896,14 @@ class AntSeedSource:
                 # family, killing it). Drop it to mirror the buyer's admission.
                 rejected_by_buyer += 1
                 continue
-            bound = ({'family': row['decision_family'], 'base_family': None, 'variant': None}
-                     if row.get('protocol') == 'decisions' else self._bind(cfg, row["service"]))
+            bound = (
+                {"family": row["decision_family"], "base_family": None, "variant": None}
+                if row.get("protocol") == "decisions"
+                else self._bind(cfg, row["service"])
+            )
             if bound is None:
                 # expose every advertised service, not only curated ones.
-                bound = {"family": row["service"], "base_family": None,
-                         "variant": None}
+                bound = {"family": row["service"], "base_family": None, "variant": None}
                 uncurated += 1
                 unbound.setdefault(row["service"], set()).add(row["peer_id"])
             family = bound["family"]
@@ -852,19 +915,20 @@ class AntSeedSource:
             if now_ms < route_until or now_ms < peer_until:
                 cooling_down += 1
                 continue
-            health_tier = max(_route_health_tier(rhealth),
-                              _route_health_tier(phealth))
+            health_tier = max(_route_health_tier(rhealth), _route_health_tier(phealth))
             if health_tier == 2:
                 half_open += 1
-            reachability_tier = _reachability_tier(
-                row.get("last_reached_at"), now_ms)
+            reachability_tier = _reachability_tier(row.get("last_reached_at"), now_ms)
             if reachability_tier == 2:
                 stale_reachability += 1
-            by_family.setdefault(family, []).append({
-                **row, **bound,
-                "_health_tier": health_tier,
-                "_reachability_tier": reachability_tier,
-            })
+            by_family.setdefault(family, []).append(
+                {
+                    **row,
+                    **bound,
+                    "_health_tier": health_tier,
+                    "_reachability_tier": reachability_tier,
+                }
+            )
         # Admission happens BEFORE OFFERS_TOP_N. The old price-first truncation
         # let three cheap dead peers hide a healthy fourth peer forever. Prefer
         # host-proven health, recent reachability and on-chain reputation when
@@ -873,13 +937,18 @@ class AntSeedSource:
         top_n = settings.get("antseed.offers_top_n")
         kept_rows: list[dict] = []
         for rows in by_family.values():
-            rows.sort(key=lambda r: (
-                r["_health_tier"],
-                r["_reachability_tier"],
-                r.get("reputation") is None,
-                -(r.get("reputation") or 0),
-                r["price_in"], r["price_out"], r["peer_id"], r["service"],
-            ))
+            rows.sort(
+                key=lambda r: (
+                    r["_health_tier"],
+                    r["_reachability_tier"],
+                    r.get("reputation") is None,
+                    -(r.get("reputation") or 0),
+                    r["price_in"],
+                    r["price_out"],
+                    r["peer_id"],
+                    r["service"],
+                )
+            )
             seen_peers: set[str] = set()
             for r in rows:
                 if r["peer_id"] in seen_peers:
@@ -927,49 +996,51 @@ class AntSeedSource:
                 caps.setdefault("supports_tools", True)
             else:
                 caps.pop("supports_tools", None)
-            if row.get('protocol') == 'decisions':
-                context = row.get('decision_context')
-                caps = {'context': context} if type(context) is int and context > 0 else {}
-                meta['traits'] = {'out_decisions': True}
-            offers.append({
-                "model_family": family,
-                "protocol": row.get('protocol', 'chat'),
-                # the curated family this offer resolved to — `model_family`
-                # itself for a plain match, the base for a `<base>@<variant>`, and
-                # None when nothing curated matched. Stamped so a policy can opt
-                # into variants later without re-deriving the mapping.
-                "base_family": row.get("base_family"),
-                "quality_hint": meta["quality_hint"],
-                # live model traits for an uncurated family, read pointwise by the
-                # algebra's mfield fallback (config.live.lua). None when nothing
-                # authoritative was found — never a placeholder.
-                "traits": meta["traits"],
-                "wire_model_id": row["service"],
-                "seller_endpoint": cfg.get("base_url"),
-                "price_in_usd_per_mtok": row["price_in"],
-                "price_out_usd_per_mtok": row["price_out"],
-                "est_tok_s": None,
-                "capabilities": caps,
-                # the browse-mode buyer disables auto-selection; the host pins
-                # this exact peer per request (x-antseed-pin-peer) at call time.
-                "peer_id": row["peer_id"],
-                # seller in-flight cap, gated host-side per peer to avoid 429s.
-                "max_concurrency": row.get("max_concurrency"),
-                # peer's on-chain reputation (0-100), stamped on the offer and
-                # read pointwise by the algebra as `field reputation_score`
-                # (config.live.lua). None when unreported -> field default.
-                "reputation_score": row.get("reputation"),
-                "seller_stake_ants": _fresh_seller_stake(row, now_ms),
-                # host-measured reliability for THIS route, stamped like price and
-                # read pointwise by the algebra (offer.success_rate, llm-router
-                # #14). None until observed -> algebra default/engine fallback.
-                "success_rate": rstat.get("success_rate"),
-                # host-measured latency for THIS route, stamped like success_rate
-                # and read pointwise by the algebra (offer.latency_ms). None until
-                # observed -> field default (optimistically routable, learns down
-                # on its first slow call). Lets a policy route by speed.
-                "latency_ms": rstat.get("latency_ms"),
-            })
+            if row.get("protocol") == "decisions":
+                context = row.get("decision_context")
+                caps = {"context": context} if type(context) is int and context > 0 else {}
+                meta["traits"] = {"out_decisions": True}
+            offers.append(
+                {
+                    "model_family": family,
+                    "protocol": row.get("protocol", "chat"),
+                    # the curated family this offer resolved to — `model_family`
+                    # itself for a plain match, the base for a `<base>@<variant>`, and
+                    # None when nothing curated matched. Stamped so a policy can opt
+                    # into variants later without re-deriving the mapping.
+                    "base_family": row.get("base_family"),
+                    "quality_hint": meta["quality_hint"],
+                    # live model traits for an uncurated family, read pointwise by the
+                    # algebra's mfield fallback (config.live.lua). None when nothing
+                    # authoritative was found — never a placeholder.
+                    "traits": meta["traits"],
+                    "wire_model_id": row["service"],
+                    "seller_endpoint": cfg.get("base_url"),
+                    "price_in_usd_per_mtok": row["price_in"],
+                    "price_out_usd_per_mtok": row["price_out"],
+                    "est_tok_s": None,
+                    "capabilities": caps,
+                    # the browse-mode buyer disables auto-selection; the host pins
+                    # this exact peer per request (x-antseed-pin-peer) at call time.
+                    "peer_id": row["peer_id"],
+                    # seller in-flight cap, gated host-side per peer to avoid 429s.
+                    "max_concurrency": row.get("max_concurrency"),
+                    # peer's on-chain reputation (0-100), stamped on the offer and
+                    # read pointwise by the algebra as `field reputation_score`
+                    # (config.live.lua). None when unreported -> field default.
+                    "reputation_score": row.get("reputation"),
+                    "seller_stake_ants": _fresh_seller_stake(row, now_ms),
+                    # host-measured reliability for THIS route, stamped like price and
+                    # read pointwise by the algebra (offer.success_rate, llm-router
+                    # #14). None until observed -> algebra default/engine fallback.
+                    "success_rate": rstat.get("success_rate"),
+                    # host-measured latency for THIS route, stamped like success_rate
+                    # and read pointwise by the algebra (offer.latency_ms). None until
+                    # observed -> field default (optimistically routable, learns down
+                    # on its first slow call). Lets a policy route by speed.
+                    "latency_ms": rstat.get("latency_ms"),
+                }
+            )
         return offers
 
     def snapshot_stats(self) -> dict:
@@ -1007,10 +1078,9 @@ class AntSeedSource:
             recent: list[bool] = []
             health = None
             for pid in self.provider_ids:
-                rows = self._store.provider_recent_ok(
-                    pid, limit=WEDGE_CONSECUTIVE_FAILURES)
+                rows = self._store.provider_recent_ok(pid, limit=WEDGE_CONSECUTIVE_FAILURES)
                 if len(rows) >= WEDGE_CONSECUTIVE_FAILURES and not any(rows):
-                    health = "wedged"      # any wedged proxy wedges the source
+                    health = "wedged"  # any wedged proxy wedges the source
                     break
                 recent.extend(rows)
             if health is None:
@@ -1020,7 +1090,9 @@ class AntSeedSource:
                 "antseed wedged: last %d routed attempts all failed while offers "
                 "were ranked (deposits_available=%s) — check escrow, the buyer "
                 "proxy and the session pin",
-                WEDGE_CONSECUTIVE_FAILURES, self._stats.get("deposits_available"))
+                WEDGE_CONSECUTIVE_FAILURES,
+                self._stats.get("deposits_available"),
+            )
         self._stats["wallet_health"] = health
         return health
 
@@ -1064,42 +1136,59 @@ class AntSeedSource:
                     continue
                 seen.add(key)
                 keep.append(r)
-            families[family] = {"sellers_total": len({
-                (r["peer_id"], r["service"]) for r in rows})}
+            families[family] = {"sellers_total": len({(r["peer_id"], r["service"]) for r in rows})}
             for r in keep:
                 tradable_via = []
                 for pid in pinned.get(r["peer_id"], []):
                     cap = self._providers[pid].get("market_price_cap") or {}
-                    if (r["price_in"] <= float(cap.get("input", float("inf")))
-                            and r["price_out"] <= float(cap.get("output", float("inf")))):
+                    if r["price_in"] <= float(cap.get("input", float("inf"))) and r[
+                        "price_out"
+                    ] <= float(cap.get("output", float("inf"))):
                         tradable_via.append(pid)
-                rows_out.append({
-                    "model_family": family,
-                    "seller": r["peer_id"],
-                    "wire_model_id": r["service"],
-                    "price_in": r["price_in"],
-                    "price_out": r["price_out"],
-                    "last_seen": r.get("last_seen"),
-                    "last_reached_at": r.get("last_reached_at"),
-                    "pinned_by": pinned.get(r["peer_id"], []),
-                    "tradable_via": tradable_via,
-                })
+                rows_out.append(
+                    {
+                        "model_family": family,
+                        "seller": r["peer_id"],
+                        "wire_model_id": r["service"],
+                        "price_in": r["price_in"],
+                        "price_out": r["price_out"],
+                        "last_seen": r.get("last_seen"),
+                        "last_reached_at": r.get("last_reached_at"),
+                        "pinned_by": pinned.get(r["peer_id"], []),
+                        "tradable_via": tradable_via,
+                    }
+                )
         from decision_protocol import known_decision_model
-        rows_out = [r for r in rows_out if not known_decision_model(r['wire_model_id'])
-                    and r['wire_model_id'] not in self._decision_names]
+
+        rows_out = [
+            r
+            for r in rows_out
+            if not known_decision_model(r["wire_model_id"])
+            and r["wire_model_id"] not in self._decision_names
+        ]
         for pid in self.provider_ids:
             for offer in self.offers_sync(pid):
-                if offer.get('protocol') != 'decisions':
+                if offer.get("protocol") != "decisions":
                     continue
-                family = offer['model_family']
-                rows_out.append({'model_family': family, 'category': 'decision',
-                    'seller': offer['peer_id'], 'wire_model_id': offer['wire_model_id'],
-                    'price_in': offer['price_in_usd_per_mtok'], 'price_out': offer['price_out_usd_per_mtok'],
-                    'pinned_by': [], 'tradable_via': [pid]})
-                families[family] = {'category': 'decision', 'meta': {'out_decisions': True},
-                    'sellers_total': sum(r['model_family'] == family for r in rows_out)}
-        return {"rows": rows_out, "families": families,
-                "fetched_at": int(time.time())}
+                family = offer["model_family"]
+                rows_out.append(
+                    {
+                        "model_family": family,
+                        "category": "decision",
+                        "seller": offer["peer_id"],
+                        "wire_model_id": offer["wire_model_id"],
+                        "price_in": offer["price_in_usd_per_mtok"],
+                        "price_out": offer["price_out_usd_per_mtok"],
+                        "pinned_by": [],
+                        "tradable_via": [pid],
+                    }
+                )
+                families[family] = {
+                    "category": "decision",
+                    "meta": {"out_decisions": True},
+                    "sellers_total": sum(r["model_family"] == family for r in rows_out),
+                }
+        return {"rows": rows_out, "families": families, "fetched_at": int(time.time())}
 
     # ---- ProviderSource capabilities -------------------------------------
 
@@ -1108,13 +1197,15 @@ class AntSeedSource:
         prices: list[Price] = []
         for pid in self.provider_ids:
             for o in self.offers_sync(pid):
-                prices.append({
-                    "provider_id": pid,
-                    "served_model_id": o["wire_model_id"],
-                    "model_family": o["model_family"],
-                    "price_in_usd_per_mtok": o["price_in_usd_per_mtok"],
-                    "price_out_usd_per_mtok": o["price_out_usd_per_mtok"],
-                })
+                prices.append(
+                    {
+                        "provider_id": pid,
+                        "served_model_id": o["wire_model_id"],
+                        "model_family": o["model_family"],
+                        "price_in_usd_per_mtok": o["price_in_usd_per_mtok"],
+                        "price_out_usd_per_mtok": o["price_out_usd_per_mtok"],
+                    }
+                )
         return prices
 
     # `fetched_at` is the SIDECAR's clock, so a little future is ordinary
@@ -1165,10 +1256,13 @@ class AntSeedSource:
             status = self._store.buyer_status(pid)
             if not self._status_is_fresh(status):
                 if status:
-                    _log.warning("antseed: not seeding credits for %s — its "
-                                 "buyer_status is stale (>%ds); the funding gate "
-                                 "stays closed until a fresh status arrives",
-                                 pid, STALE_AFTER_S)
+                    _log.warning(
+                        "antseed: not seeding credits for %s — its "
+                        "buyer_status is stale (>%ds); the funding gate "
+                        "stays closed until a fresh status arrives",
+                        pid,
+                        STALE_AFTER_S,
+                    )
                 continue
             available = as_float((status or {}).get("deposits_available"))
             if available is not None:
@@ -1199,24 +1293,31 @@ class AntSeedSource:
                 available = decimal_amount((data or {}).get("deposits_available"))
             if available is None:
                 if data and not fresh:
-                    _log.warning("antseed: %s buyer_status is stale (>%ds) — "
-                                 "publishing 0 credits so the funding gate closes; "
-                                 "is the sidecar alive?", pid, STALE_AFTER_S)
+                    _log.warning(
+                        "antseed: %s buyer_status is stale (>%ds) — "
+                        "publishing 0 credits so the funding gate closes; "
+                        "is the sidecar alive?",
+                        pid,
+                        STALE_AFTER_S,
+                    )
                 out[pid] = {
                     "kind": "deposits_usdc",
                     "value": Decimal(0),
                     # `unproven` distinguishes this from a genuinely empty escrow
                     # for anything reading the detail (the dashboard, /x/market).
-                    "detail": {"unproven": True,
-                               "reason": "stale buyer_status" if data else
-                                         "no buyer_status row",
-                               "status_age_s": self._status_age_s(data)},
+                    "detail": {
+                        "unproven": True,
+                        "reason": "stale buyer_status" if data else "no buyer_status row",
+                        "status_age_s": self._status_age_s(data),
+                    },
                     "fetched_at": int(time.time()),
                 }
                 continue
-            detail = {"reserved": data.get("deposits_reserved"),
-                      "wallet": data.get("wallet_address"),
-                      "connection": data.get("connection_state")}
+            detail = {
+                "reserved": data.get("deposits_reserved"),
+                "wallet": data.get("wallet_address"),
+                "connection": data.get("connection_state"),
+            }
             rpc = _wallet_rpc_url()
             addr = data.get("wallet_address")
             if rpc and addr:

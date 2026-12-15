@@ -1,6 +1,7 @@
 """Direct-provider official-pricing source: the Markdown/HTML parsers, the
 slug→family resolve, and the fail-safe coast on host_store. No network — pages
 are fed as fixtures mirroring the real OpenAI/Anthropic/Google layouts."""
+
 from __future__ import annotations
 
 import asyncio
@@ -65,19 +66,30 @@ GEMINI_HTML = """
 </table>
 """
 
-CATALOG = {"models": {
-    "claude-opus-4-8": {"served_by": [{"provider": "anthropic", "provider_model_id": "claude-opus-4-8"}]},
-    "claude-sonnet-4-6": {"served_by": [{"provider": "anthropic", "provider_model_id": "claude-sonnet-4-6"}]},
-    "claude-haiku-4-5": {"served_by": [{"provider": "anthropic", "provider_model_id": "claude-haiku-4-5"}]},
-    "gpt-5.5": {"served_by": [{"provider": "openai", "provider_model_id": "gpt-5.5"}]},
-    "gemini-3.1-pro-preview": {"served_by": [{"provider": "google", "provider_model_id": "gemini-3.1-pro-preview"}]},
-}}
+CATALOG = {
+    "models": {
+        "claude-opus-4-8": {
+            "served_by": [{"provider": "anthropic", "provider_model_id": "claude-opus-4-8"}]
+        },
+        "claude-sonnet-4-6": {
+            "served_by": [{"provider": "anthropic", "provider_model_id": "claude-sonnet-4-6"}]
+        },
+        "claude-haiku-4-5": {
+            "served_by": [{"provider": "anthropic", "provider_model_id": "claude-haiku-4-5"}]
+        },
+        "gpt-5.5": {"served_by": [{"provider": "openai", "provider_model_id": "gpt-5.5"}]},
+        "gemini-3.1-pro-preview": {
+            "served_by": [{"provider": "google", "provider_model_id": "gemini-3.1-pro-preview"}]
+        },
+    }
+}
 
 
 # --- pure parsers ---------------------------------------------------------------
 
+
 def test_markdown_parser_reads_anthropic_input_output_and_cache_read():
-    recs: dict = {}    # first-wins, as the source's _resolve keeps standard over batch
+    recs: dict = {}  # first-wins, as the source's _resolve keeps standard over batch
     for r in op.parse_markdown_pricing(ANTHROPIC_MD):
         recs.setdefault(r["family_hint"], r)
     opus = recs["Claude Opus 4.8"]
@@ -89,13 +101,16 @@ def test_markdown_parser_reads_anthropic_input_output_and_cache_read():
 
 
 def test_openai_jsx_parser_reads_name_input_cached_output():
-    recs: dict = {}     # first-wins keeps the standard pane over batch
+    recs: dict = {}  # first-wins keeps the standard pane over batch
     for r in op.parse_openai_jsx(OPENAI_MD):
         recs.setdefault(r["family_hint"], r)
     # the "(<272K context length)" suffix is stripped to the bare family
-    assert (recs["gpt-5.5"]["price_in"], recs["gpt-5.5"]["price_cached_in"],
-            recs["gpt-5.5"]["price_out"]) == (5.0, 0.50, 30.0)
-    assert recs["gpt-5.5"]["price_in"] != 2.5            # not the batch pane
+    assert (
+        recs["gpt-5.5"]["price_in"],
+        recs["gpt-5.5"]["price_cached_in"],
+        recs["gpt-5.5"]["price_out"],
+    ) == (5.0, 0.50, 30.0)
+    assert recs["gpt-5.5"]["price_in"] != 2.5  # not the batch pane
     # an empty cached field ("") parses as no cache price, not a crash
     assert recs["gpt-5.5-pro"]["price_cached_in"] is None
 
@@ -103,9 +118,9 @@ def test_openai_jsx_parser_reads_name_input_cached_output():
 def test_gemini_html_parser_takes_standard_tier_and_cache_read():
     recs = {r["family_hint"]: r for r in op.parse_gemini_html(GEMINI_HTML)}
     g = recs["gemini-3.1-pro-preview"]
-    assert g["price_in"] == 2.0           # base (<=200k) tier, NOT the >200k 4.00
+    assert g["price_in"] == 2.0  # base (<=200k) tier, NOT the >200k 4.00
     assert g["price_out"] == 12.0
-    assert g["price_cached_in"] == 0.20   # cache read, NOT the per-hour storage
+    assert g["price_cached_in"] == 0.20  # cache read, NOT the per-hour storage
     # the batch tier ($1.00 input) is ignored — standard only
     assert g["price_in"] != 1.0
 
@@ -116,6 +131,7 @@ def test_slug_matches_dotted_and_dashed_family_names():
 
 
 # --- the source: resolve + push + fail-safe coast -------------------------------
+
 
 class _Resp:
     def __init__(self, text, status=200):
@@ -138,8 +154,9 @@ def _src(provider_id, catalog=CATALOG, **kw):
 
 def test_pricing_resolves_to_families_and_upserts_with_cache(monkeypatch):
     captured = {}
-    monkeypatch.setattr(host_store, "set_provider_prices",
-                        lambda rows: captured.setdefault("rows", rows) or True)
+    monkeypatch.setattr(
+        host_store, "set_provider_prices", lambda rows: captured.setdefault("rows", rows) or True
+    )
     src = _src("anthropic", client=_Client(ANTHROPIC_MD))
     prices = asyncio.run(src.pricing())
     by_fam = {p["model_family"]: p for p in prices}
@@ -151,22 +168,48 @@ def test_pricing_resolves_to_families_and_upserts_with_cache(monkeypatch):
 
 
 def test_pricing_coasts_on_host_store_when_scrape_fails(monkeypatch):
-    monkeypatch.setattr(host_store, "get_provider_prices", lambda pid=None: [
-        {"provider_id": "openai", "model_family": "gpt-5.5",
-         "price_in": 4.2, "price_out": 28.0, "price_cached_in": 0.4}])
-    src = _src("openai", client=_Client(boom=True))   # network down
-    prices = asyncio.run(src.pricing())               # must NOT raise
-    assert [(p["model_family"], p["price_in_usd_per_mtok"]) for p in prices] \
-        == [("gpt-5.5", 4.2)]
+    monkeypatch.setattr(
+        host_store,
+        "get_provider_prices",
+        lambda pid=None: [
+            {
+                "provider_id": "openai",
+                "model_family": "gpt-5.5",
+                "price_in": 4.2,
+                "price_out": 28.0,
+                "price_cached_in": 0.4,
+            }
+        ],
+    )
+    src = _src("openai", client=_Client(boom=True))  # network down
+    prices = asyncio.run(src.pricing())  # must NOT raise
+    assert [(p["model_family"], p["price_in_usd_per_mtok"]) for p in prices] == [("gpt-5.5", 4.2)]
 
 
 def test_resolve_drops_zero_and_over_ceiling_keeps_high_but_real():
     src = _src("anthropic")
-    rows = src._resolve([
-        {"family_hint": "Claude Opus 4.8", "price_in": 150.0, "price_out": 600.0, "price_cached_in": 15.0},
-        {"family_hint": "Claude Sonnet 4.6", "price_in": 0.0, "price_out": 15.0, "price_cached_in": 0.3},
-        {"family_hint": "Claude Haiku 4.5", "price_in": 1.0, "price_out": 5000.0, "price_cached_in": 0.1},
-    ])
+    rows = src._resolve(
+        [
+            {
+                "family_hint": "Claude Opus 4.8",
+                "price_in": 150.0,
+                "price_out": 600.0,
+                "price_cached_in": 15.0,
+            },
+            {
+                "family_hint": "Claude Sonnet 4.6",
+                "price_in": 0.0,
+                "price_out": 15.0,
+                "price_cached_in": 0.3,
+            },
+            {
+                "family_hint": "Claude Haiku 4.5",
+                "price_in": 1.0,
+                "price_out": 5000.0,
+                "price_cached_in": 0.1,
+            },
+        ]
+    )
     # $600 out is high but real (o1-pro-class, kept); a $0 misparse and a misread
     # far above the $1000 ceiling both drop
     assert set(rows) == {"claude-opus-4-8"}
@@ -175,36 +218,70 @@ def test_resolve_drops_zero_and_over_ceiling_keeps_high_but_real():
 def test_resolve_nulls_cache_when_implausible_or_not_cheaper_than_input():
     src = _src("anthropic")
     # a $0 cache (implausible) is nulled, in/out kept
-    z = src._resolve([{"family_hint": "Claude Opus 4.8",
-                       "price_in": 5.0, "price_out": 25.0, "price_cached_in": 0.0}])
+    z = src._resolve(
+        [
+            {
+                "family_hint": "Claude Opus 4.8",
+                "price_in": 5.0,
+                "price_out": 25.0,
+                "price_cached_in": 0.0,
+            }
+        ]
+    )
     assert z["claude-opus-4-8"]["price_cached_in"] is None
     assert z["claude-opus-4-8"]["price_in"] == 5.0
     # a cache read >= input is a misparse (it's always a fraction of input) -> nulled
-    hi = src._resolve([{"family_hint": "Claude Opus 4.8",
-                        "price_in": 5.0, "price_out": 25.0, "price_cached_in": 6.0}])
+    hi = src._resolve(
+        [
+            {
+                "family_hint": "Claude Opus 4.8",
+                "price_in": 5.0,
+                "price_out": 25.0,
+                "price_cached_in": 6.0,
+            }
+        ]
+    )
     assert hi["claude-opus-4-8"]["price_cached_in"] is None
 
 
 def test_misparsed_zero_row_is_not_committed_to_the_table(monkeypatch):
     captured = {}
-    monkeypatch.setattr(host_store, "set_provider_prices",
-                        lambda rows: captured.setdefault("rows", rows) or True)
-    md = ("| Model | Input | Output |\n| --- | --- | --- |\n"
-          "| Claude Opus 4.8 | $5 | $25 |\n"
-          "| Claude Sonnet 4.6 | $0 | $0 |\n")   # parses, but $0 must not commit
+    monkeypatch.setattr(
+        host_store, "set_provider_prices", lambda rows: captured.setdefault("rows", rows) or True
+    )
+    md = (
+        "| Model | Input | Output |\n| --- | --- | --- |\n"
+        "| Claude Opus 4.8 | $5 | $25 |\n"
+        "| Claude Sonnet 4.6 | $0 | $0 |\n"
+    )  # parses, but $0 must not commit
     prices = asyncio.run(_src("anthropic", client=_Client(md)).pricing())
     assert {p["model_family"] for p in prices} == {"claude-opus-4-8"}
     assert {r["model_family"] for r in captured["rows"]} == {"claude-opus-4-8"}
 
 
 def test_coast_does_not_re_serve_a_poisoned_stored_row(monkeypatch):
-    monkeypatch.setattr(host_store, "get_provider_prices", lambda pid=None: [
-        {"provider_id": "openai", "model_family": "gpt-5.5",
-         "price_in": 0.0, "price_out": 0.0, "price_cached_in": None},
-        {"provider_id": "openai", "model_family": "gpt-5.4",
-         "price_in": 2.5, "price_out": 15.0, "price_cached_in": 0.25}])
+    monkeypatch.setattr(
+        host_store,
+        "get_provider_prices",
+        lambda pid=None: [
+            {
+                "provider_id": "openai",
+                "model_family": "gpt-5.5",
+                "price_in": 0.0,
+                "price_out": 0.0,
+                "price_cached_in": None,
+            },
+            {
+                "provider_id": "openai",
+                "model_family": "gpt-5.4",
+                "price_in": 2.5,
+                "price_out": 15.0,
+                "price_cached_in": 0.25,
+            },
+        ],
+    )
     prices = asyncio.run(_src("openai", client=_Client(boom=True)).pricing())
-    assert {p["model_family"] for p in prices} == {"gpt-5.4"}   # poisoned $0 row skipped
+    assert {p["model_family"] for p in prices} == {"gpt-5.4"}  # poisoned $0 row skipped
 
 
 def test_pricing_ignores_uncataloged_page_rows(monkeypatch):

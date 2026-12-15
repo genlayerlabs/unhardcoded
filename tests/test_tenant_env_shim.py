@@ -5,6 +5,7 @@ Covers the full chain: the trusted x-llm-router-tenant header -> _activate_tenan
 task-context propagation (streaming/timeout paths create tasks) and isolation
 between concurrent tenants. The control plane is faked at the HTTP boundary.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -71,10 +72,19 @@ def host():
 
 
 def _ok_result():
-    return {"ok": True, "latency_ms": 10,
-            "response": {"text": "hi", "tool_calls": None, "finish_reason": "stop",
-                         "tokens_in": 7, "tokens_out": 3, "tokens_total": 10,
-                         "raw_model": "mock-model-id"}}
+    return {
+        "ok": True,
+        "latency_ms": 10,
+        "response": {
+            "text": "hi",
+            "tool_calls": None,
+            "finish_reason": "stop",
+            "tokens_in": 7,
+            "tokens_out": 3,
+            "tokens_total": 10,
+            "raw_model": "mock-model-id",
+        },
+    }
 
 
 def _capture_hook(seen: list):
@@ -82,7 +92,7 @@ def _capture_hook(seen: list):
     i.e. inside host.execute_async, past any create_task boundaries."""
 
     async def hook(request: dict) -> dict:
-        await asyncio.sleep(0.005)   # let concurrent requests interleave
+        await asyncio.sleep(0.005)  # let concurrent requests interleave
         seen.append(cpc.env_get("OPENAI_API_KEY"))
         return _ok_result()
 
@@ -90,10 +100,16 @@ def _capture_hook(seen: list):
 
 
 def _chat(client, tenant: int | None):
-    headers = {"x-llm-router-tenant": str(tenant), "x-internal-secret": "s3cret"} if tenant is not None else {}
-    return client.post("/v1/chat/completions", headers=headers,
-                       json={"model": "profile:default",
-                             "messages": [{"role": "user", "content": "hi"}]})
+    headers = (
+        {"x-llm-router-tenant": str(tenant), "x-internal-secret": "s3cret"}
+        if tenant is not None
+        else {}
+    )
+    return client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": "profile:default", "messages": [{"role": "user", "content": "hi"}]},
+    )
 
 
 def test_tenant_header_activates_byo_key(host, monkeypatch):
@@ -119,35 +135,45 @@ def test_no_header_uses_platform_key(host, monkeypatch):
 
 
 def test_missing_tenant_credentials_never_use_platform_or_other_providers(host, monkeypatch):
-    monkeypatch.setenv('OPENAI_API_KEY', 'sk-platform')
-    monkeypatch.setattr(cpc, '_client', _FakeCPClient({}))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-platform")
+    monkeypatch.setattr(cpc, "_client", _FakeCPClient({}))
     seen = []
     host.set_async_call_hook(_capture_hook(seen))
-    client = TestClient(create_app(host, default_profile='default'))
+    client = TestClient(create_app(host, default_profile="default"))
     assert _chat(client, tenant=7).status_code != 200
     assert seen == []
-    assert cpc.env_get('OPENAI_API_KEY') == 'sk-platform'
+    assert cpc.env_get("OPENAI_API_KEY") == "sk-platform"
 
 
 def test_untrusted_context_and_internal_catalog_are_rejected(host):
     client = TestClient(create_app(host))
-    assert client.get('/x/saas/catalog').status_code == 403
-    assert client.post('/v1/chat/completions', headers={'x-llm-router-tenant':'7'}, json={}).status_code == 403
-    assert client.get('/x/runtime', headers={'x-llm-router-tenant':'7', 'x-internal-secret':'s3cret'}).status_code == 404
+    assert client.get("/x/saas/catalog").status_code == 403
+    assert (
+        client.post(
+            "/v1/chat/completions", headers={"x-llm-router-tenant": "7"}, json={}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/x/runtime", headers={"x-llm-router-tenant": "7", "x-internal-secret": "s3cret"}
+        ).status_code
+        == 404
+    )
 
 
 def test_tenant_preview_uses_engine_without_provider_call(host, monkeypatch):
-    monkeypatch.setattr(cpc, '_client', _FakeCPClient({7:{'OPENAI_API_KEY':'sk-tenant'}}))
+    monkeypatch.setattr(cpc, "_client", _FakeCPClient({7: {"OPENAI_API_KEY": "sk-tenant"}}))
     seen = []
     host.set_async_call_hook(_capture_hook(seen))
     client = TestClient(create_app(host))
-    headers = {'x-llm-router-tenant':'7', 'x-internal-secret':'s3cret'}
-    catalog = client.get('/x/saas/catalog', headers=headers).json()['models']
-    assert {m['provider'] for m in catalog} == {'openai'}
-    preview = client.post('/x/saas/preview', headers=headers, json={'targets':['openai|primary']})
+    headers = {"x-llm-router-tenant": "7", "x-internal-secret": "s3cret"}
+    catalog = client.get("/x/saas/catalog", headers=headers).json()["models"]
+    assert {m["provider"] for m in catalog} == {"openai"}
+    preview = client.post("/x/saas/preview", headers=headers, json={"targets": ["openai|primary"]})
     assert preview.status_code == 200, preview.text
-    assert preview.json()['ranked'][0]['family'] == 'primary'
-    assert len(preview.json()['policy_id']) == 64
+    assert preview.json()["ranked"][0]["family"] == "primary"
+    assert len(preview.json()["policy_id"]) == 64
     assert seen == []
 
 
@@ -166,8 +192,11 @@ def test_feature_off_rejects_tenant_header(host, monkeypatch):
 
 def test_concurrent_tenants_are_isolated(host, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-platform")
-    monkeypatch.setattr(cpc, "_client", _FakeCPClient({
-        1: {"OPENAI_API_KEY": "sk-one"}, 2: {"OPENAI_API_KEY": "sk-two"}}))
+    monkeypatch.setattr(
+        cpc,
+        "_client",
+        _FakeCPClient({1: {"OPENAI_API_KEY": "sk-one"}, 2: {"OPENAI_API_KEY": "sk-two"}}),
+    )
     seen: list = []
     host.set_async_call_hook(_capture_hook(seen))
     app = create_app(host, default_profile="default")
@@ -179,13 +208,18 @@ def test_concurrent_tenants_are_isolated(host, monkeypatch):
     async def run():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-            body = {"model": "profile:default",
-                    "messages": [{"role": "user", "content": "hi"}]}
+            body = {"model": "profile:default", "messages": [{"role": "user", "content": "hi"}]}
             r1, r2, r3 = await asyncio.gather(
-                c.post("/v1/chat/completions", json=body,
-                       headers={"x-llm-router-tenant": "1", "x-internal-secret": "s3cret"}),
-                c.post("/v1/chat/completions", json=body,
-                       headers={"x-llm-router-tenant": "2", "x-internal-secret": "s3cret"}),
+                c.post(
+                    "/v1/chat/completions",
+                    json=body,
+                    headers={"x-llm-router-tenant": "1", "x-internal-secret": "s3cret"},
+                ),
+                c.post(
+                    "/v1/chat/completions",
+                    json=body,
+                    headers={"x-llm-router-tenant": "2", "x-internal-secret": "s3cret"},
+                ),
                 c.post("/v1/chat/completions", json=body),
             )
             assert r1.status_code == r2.status_code == r3.status_code == 200
@@ -207,16 +241,19 @@ def test_streaming_request_carries_tenant_env(host, monkeypatch):
         return _ok_result()
 
     host.set_async_call_hook(_capture_hook(seen))
-    client = TestClient(create_app(host, default_profile="default",
-                                   streaming_call=streaming_call))
-    r = client.post("/v1/chat/completions",
-                    headers={"x-llm-router-tenant": "7", "x-internal-secret": "s3cret"},
-                    json={"model": "profile:default", "stream": True,
-                          "messages": [{"role": "user", "content": "hi"}]})
+    client = TestClient(create_app(host, default_profile="default", streaming_call=streaming_call))
+    r = client.post(
+        "/v1/chat/completions",
+        headers={"x-llm-router-tenant": "7", "x-internal-secret": "s3cret"},
+        json={
+            "model": "profile:default",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
     assert r.status_code == 200
     assert "sk-tenant" in seen
-    events = [json.loads(line[6:]) for line in r.text.splitlines()
-              if line.startswith("data: {")]
+    events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: {")]
     timing = next(event["x_router"]["first_token_ms"] for event in events if "x_router" in event)
     assert timing >= 0
 
@@ -232,10 +269,10 @@ def test_adapter_authorization_header_uses_tenant_key(monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"choices": [{"message": {"content": "ok"},
-                                 "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1,
-                              "total_tokens": 2}}
+            return {
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
 
     class _FakeHTTPClient:
         async def post(self, url, json=None, headers=None, timeout=None):
@@ -243,10 +280,13 @@ def test_adapter_authorization_header_uses_tenant_key(monkeypatch):
             return _FakeHTTPResp()
 
     call = make_async_call_provider(env_get=cpc.env_get, client=_FakeHTTPClient())
-    request = {"provider_id": "openai", "served_model_id": "gpt-x",
-               "base_url": "https://api.test/v1",
-               "auth": {"kind": "bearer", "env": "OPENAI_API_KEY"},
-               "messages": [{"role": "user", "content": "hi"}]}
+    request = {
+        "provider_id": "openai",
+        "served_model_id": "gpt-x",
+        "base_url": "https://api.test/v1",
+        "auth": {"kind": "bearer", "env": "OPENAI_API_KEY"},
+        "messages": [{"role": "user", "content": "hi"}],
+    }
     monkeypatch.setenv("OPENAI_API_KEY", "sk-platform")
     token = cpc.activate_tenant_env({"OPENAI_API_KEY": "sk-tenant"})
     try:

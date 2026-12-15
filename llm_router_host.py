@@ -13,6 +13,7 @@ Dependencies:
     pip install lupa>=2.0
     (real provider backends, optional: httpx boto3)
 """
+
 from __future__ import annotations
 
 from amounts import decimal_amount, token_cost, token_rates
@@ -101,8 +102,11 @@ _RELAY_API_KINDS = frozenset({"openai_compatible", "anthropic", "google"})
 
 
 def _supports_relay(provider) -> bool:
-    if (provider.discovery != "static" or provider.api_kind not in _RELAY_API_KINDS
-            or not isinstance(provider.base_url, str)):
+    if (
+        provider.discovery != "static"
+        or provider.api_kind not in _RELAY_API_KINDS
+        or not isinstance(provider.base_url, str)
+    ):
         return False
     try:
         url = urlsplit(provider.base_url)
@@ -115,6 +119,7 @@ def _operator_local(provider: dict) -> bool:
     """Whether a provider endpoint is on the operator's own network."""
     import ipaddress
     from urllib.parse import urlsplit
+
     try:
         parts = urlsplit(str(provider.get("base_url") or ""))
         host = (parts.hostname or "").rstrip(".").lower()
@@ -125,8 +130,11 @@ def _operator_local(provider: dict) -> bool:
     try:
         return not ipaddress.ip_address(host).is_global
     except ValueError:
-        return ("." not in host or host.endswith((".localhost", ".local", ".internal", ".svc"))
-                or ".svc." in host)
+        return (
+            "." not in host
+            or host.endswith((".localhost", ".local", ".internal", ".svc"))
+            or ".svc." in host
+        )
 
 
 def _secret_configured(value: str | None) -> bool:
@@ -154,8 +162,9 @@ def _last_user_text(messages: list) -> str:
             if isinstance(c, str):
                 return c
             if isinstance(c, list):
-                return " ".join(p.get("text", "") for p in c
-                                if isinstance(p, dict) and p.get("type") == "text")
+                return " ".join(
+                    p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"
+                )
     return ""
 
 
@@ -189,8 +198,11 @@ class LLMRouterHost:
         self._async_call_hook: AsyncCallProviderHook | None = call_provider_async
         self._discover_hook: DiscoverHook | None = discover
         self._env: dict[str, str] = env if env is not None else dict(os.environ)
-        self._provider_spend_config = (provider_spend_config if provider_spend_config is not None
-            else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}")))
+        self._provider_spend_config = (
+            provider_spend_config
+            if provider_spend_config is not None
+            else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}"))
+        )
         self._provider_spend_limits, self._provider_spend_ids = self._provider_spend_config
         self.provider_facts = provider_facts if provider_facts is not None else ProviderFacts()
         try:
@@ -306,7 +318,8 @@ end
 
     def _fact_is_true(self, name: str, provider_id: str, now_ms: int) -> bool:
         return self._fact_max_age_ms > 0 and self.provider_facts.is_true(
-            name, provider_id, now_ms, self._fact_max_age_ms)
+            name, provider_id, now_ms, self._fact_max_age_ms
+        )
 
     # ---- public API -----------------------------------------------------
 
@@ -357,6 +370,7 @@ end
         applies the host envelope. The default retains the existing normalize-only
         API. SHA-256 hashes the engine's canonical encoding."""
         import hashlib
+
         term = _to_lua(self.lua, policy_ir)
         if admit:
             self._flow_module()
@@ -371,10 +385,20 @@ end
             "policy_id": hashlib.sha256(encoded.encode()).hexdigest(),
         }
 
-    def tenant_provider_config(self, catalog, tenant_id, env, managed_providers=(),
-                               connections=None, *, project_id=None, environment_id=None):
+    def tenant_provider_config(
+        self,
+        catalog,
+        tenant_id,
+        env,
+        managed_providers=(),
+        connections=None,
+        *,
+        project_id=None,
+        environment_id=None,
+    ):
         """Resolve the same tenant credential scope for traffic and diagnostics."""
         from provider_connections import auth_env, shared_provider_ids
+
         requested = set(managed_providers)
         managed = requested.intersection(shared_provider_ids(catalog))
         if project_id is not None and managed != requested:
@@ -383,11 +407,11 @@ end
         scoped_env.pop(_PROVIDER_FACT_MAX_AGE_ENV, None)
         if _PROVIDER_FACT_MAX_AGE_ENV in self._env:
             scoped_env[_PROVIDER_FACT_MAX_AGE_ENV] = self._env[_PROVIDER_FACT_MAX_AGE_ENV]
-        scoped_env['SAAS_TENANT_SCOPE'] = str(tenant_id)
+        scoped_env["SAAS_TENANT_SCOPE"] = str(tenant_id)
         if environment_id is not None:
-            scoped_env['SAAS_TENANT_SCOPE'] = f"{tenant_id}:{project_id}:{environment_id}"
+            scoped_env["SAAS_TENANT_SCOPE"] = f"{tenant_id}:{project_id}:{environment_id}"
         allowed = set(managed)
-        for pid, provider in (catalog.get('providers') or {}).items():
+        for pid, provider in (catalog.get("providers") or {}).items():
             key = auth_env(provider)
             # A tenant key never unlocks an operator-local endpoint (e.g. a
             # keyless local Ollama): only an explicit operator share can.
@@ -397,13 +421,23 @@ end
             elif key and pid in managed and self._env.get(key):
                 scoped_env[key] = self._env[key]
         from tenant_providers import configure
+
         byo = connections or {}
         byo_ids = configure(catalog, scoped_env, byo)
         allowed.update(byo_ids)
         managed.difference_update(byo_ids)
         return scoped_env, allowed, managed
 
-    def for_tenant(self, tenant_id: int, env: dict, managed_providers=(), connections=None, *, project_id=None, environment_id=None):
+    def for_tenant(
+        self,
+        tenant_id: int,
+        env: dict,
+        managed_providers=(),
+        connections=None,
+        *,
+        project_id=None,
+        environment_id=None,
+    ):
         """A request-local engine: credential failures cannot disable other tenants.
 
         Reuses the same engine, catalog files, live discovery and HTTP adapters.
@@ -413,17 +447,28 @@ end
         catalog = self.catalog()
         byo = connections or {}
         scoped_env, allowed, managed = self.tenant_provider_config(
-            catalog, tenant_id, env, managed_providers, byo,
-            project_id=project_id, environment_id=environment_id,
+            catalog,
+            tenant_id,
+            env,
+            managed_providers,
+            byo,
+            project_id=project_id,
+            environment_id=environment_id,
         )
-        child = type(self)(*self._source_paths, env=scoped_env, now_ms=self._now_ms,
-                           call_provider_async=self._async_call_hook,
-                           call_provider=self._call_hook, discover=self._discover_hook,
-                           enforce_provider_auth=True, provider_facts=self.provider_facts,
-                           provider_spend_config=self._provider_spend_config)
+        child = type(self)(
+            *self._source_paths,
+            env=scoped_env,
+            now_ms=self._now_ms,
+            call_provider_async=self._async_call_hook,
+            call_provider=self._call_hook,
+            discover=self._discover_hook,
+            enforce_provider_auth=True,
+            provider_facts=self.provider_facts,
+            provider_spend_config=self._provider_spend_config,
+        )
         # Include runtime-added providers/models, not just the initial files.
-        child.config.providers = _to_lua(child.lua, catalog.get('providers') or {})
-        child.config.models = _to_lua(child.lua, catalog.get('models') or {})
+        child.config.providers = _to_lua(child.lua, catalog.get("providers") or {})
+        child.config.models = _to_lua(child.lua, catalog.get("models") or {})
         child._tenant_id = tenant_id
         child._tenant_byo_auth = frozenset(key for key, value in env.items() if value)
         child._project_id = project_id
@@ -438,11 +483,15 @@ end
         # Copy model observations only; operator credential health is unrelated.
         state = child.dump_state()
         live = self.dump_state()
-        state["ema_metrics"] = {key: value for key, value in (live.get("ema_metrics") or {}).items()
-                                if not key.startswith('__credits|') or key.split('|', 1)[1] in managed}
-        for slot in ('circuit_breakers', 'disabled_providers'):
-            state.setdefault(slot, {}).update({pid: value for pid, value in (live.get(slot) or {}).items()
-                                              if pid in managed})
+        state["ema_metrics"] = {
+            key: value
+            for key, value in (live.get("ema_metrics") or {}).items()
+            if not key.startswith("__credits|") or key.split("|", 1)[1] in managed
+        }
+        for slot in ("circuit_breakers", "disabled_providers"):
+            state.setdefault(slot, {}).update(
+                {pid: value for pid, value in (live.get(slot) or {}).items() if pid in managed}
+            )
         child.restore_state(state)
         return child
 
@@ -450,8 +499,9 @@ end
 
     def policy_field_schema(self):
         """Build the engine vocabulary shared by admission and editor tooling."""
-        return self.router.ir.fields.schema(self.lua.table(
-            extensions=self.config.fields, tier_order=self.config.tier_order))
+        return self.router.ir.fields.schema(
+            self.lua.table(extensions=self.config.fields, tier_order=self.config.tier_order)
+        )
 
     def _flow_module(self):
         """The core's llm_policy.flow, plus the host's field schema (so each
@@ -470,6 +520,7 @@ end
         Admission is the core's job (one boundary), like policy_ir."""
         F = self._flow_module()
         from flow_data import bounded, is_typed
+
         try:
             if is_typed(flow_ir):
                 bounded(flow_ir)
@@ -486,13 +537,12 @@ end
         nf = F.normalize(lf)
         return {
             "flow_ir": _to_py(nf),
-            "encoded": F.encode(nf),            # host hashes this for identity
+            "encoded": F.encode(nf),  # host hashes this for identity
             "fingerprint": F.fingerprint(nf),
             "version": F.VERSION,
         }
 
-    async def execute_flow_async(self, flow_ir, base_contract,
-                                 call_override=None) -> dict:
+    async def execute_flow_async(self, flow_ir, base_contract, call_override=None) -> dict:
         """Run a Σ_flow: admit, then schedule the DAG (flow_runner), running
         each llm node as a normal routed call — its policy + system prompt —
         through execute_async, so a node inherits the whole catalog / cascade /
@@ -505,24 +555,37 @@ end
         fp = admitted["fingerprint"]
         from decision_protocol import validate_payload, validate_response
         from flow_data import bounded, is_typed
-        for node in admitted['flow_ir'][1].values():
-            if node['kind'] == 'decision':
+
+        for node in admitted["flow_ir"][1].values():
+            if node["kind"] == "decision":
                 try:
-                    validate_payload({'state': {}, 'questions': node['questions']})
+                    validate_payload({"state": {}, "questions": node["questions"]})
                 except (ValueError, TypeError) as exc:
                     raise FlowAdmissionError("flow: " + str(exc)) from exc
-        typed = is_typed(admitted['flow_ir']) or 'flow_input' in base_contract
-        input_data = base_contract.get('flow_input')
+        typed = is_typed(admitted["flow_ir"]) or "flow_input" in base_contract
+        input_data = base_contract.get("flow_input")
         if input_data is not None:
             try:
                 bounded(input_data)
             except (ValueError, TypeError, RecursionError) as exc:
                 raise FlowAdmissionError("flow: " + str(exc)) from exc
         input_text = _last_user_text(base_contract.get("messages") or [])
-        carry = {k: base_contract[k] for k in
-                 ("max_tokens", "tools", "tool_choice", "response_format",
-                  "temperature", "seed", "reasoning", "reasoning_effort", "session", "cache_hot_route")
-                 if k in base_contract}
+        carry = {
+            k: base_contract[k]
+            for k in (
+                "max_tokens",
+                "tools",
+                "tool_choice",
+                "response_format",
+                "temperature",
+                "seed",
+                "reasoning",
+                "reasoning_effort",
+                "session",
+                "cache_hot_route",
+            )
+            if k in base_contract
+        }
 
         async def run_node(nid, node, prompt):
             # Give the node the FULL conversation (system, history, tool results)
@@ -531,7 +594,9 @@ end
             # assembled prompt (input passthrough, or the template'd drafts for a
             # synthesizer) is the final user turn. Cost: each node sees the whole
             # conversation, so an N-node flow is ~N× the input tokens.
-            msgs = [] if node.get("context") == "inputs" else list(base_contract.get("messages") or [])
+            msgs = (
+                [] if node.get("context") == "inputs" else list(base_contract.get("messages") or [])
+            )
             if node.get("system"):
                 msgs.append({"role": "system", "content": node["system"]})
             msgs.append({"role": "user", "content": prompt})
@@ -540,24 +605,35 @@ end
                 policy = node["policy"]
                 if node.get("routing"):
                     from flow_routing import select_node_policy
+
                     policy, routing_trace = await select_node_policy(
-                        self, node["routing"], msgs, prompt,
-                        session=base_contract.get("session"), call_override=call_override)
-                if node['kind'] == 'decision':
-                    payload = validate_payload({'state': prompt, 'questions': node['questions']})
-                    contract = {'protocol': 'decisions', 'decision': payload, 'policy_ir': policy,
-                                'session': base_contract.get('session'), 'timeout_ms': node.get('timeout_ms', 7000)}
+                        self,
+                        node["routing"],
+                        msgs,
+                        prompt,
+                        session=base_contract.get("session"),
+                        call_override=call_override,
+                    )
+                if node["kind"] == "decision":
+                    payload = validate_payload({"state": prompt, "questions": node["questions"]})
+                    contract = {
+                        "protocol": "decisions",
+                        "decision": payload,
+                        "policy_ir": policy,
+                        "session": base_contract.get("session"),
+                        "timeout_ms": node.get("timeout_ms", 7000),
+                    }
                 else:
-                    contract = {**carry, 'messages': msgs, 'policy_ir': policy}
-                    for key in ('max_tokens', 'timeout_ms'):
+                    contract = {**carry, "messages": msgs, "policy_ir": policy}
+                    for key in ("max_tokens", "timeout_ms"):
                         if key in node:
                             contract[key] = node[key]
-                    if node.get('output_format') == 'json':
-                        contract['response_format'] = {'type': 'json_object'}
-                        contract.pop('tools', None)
-                        contract.pop('tool_choice', None)
-                if 'timeout_ms' in node or node['kind'] == 'decision':
-                    async with asyncio.timeout(contract['timeout_ms'] / 1000):
+                    if node.get("output_format") == "json":
+                        contract["response_format"] = {"type": "json_object"}
+                        contract.pop("tools", None)
+                        contract.pop("tool_choice", None)
+                if "timeout_ms" in node or node["kind"] == "decision":
+                    async with asyncio.timeout(contract["timeout_ms"] / 1000):
                         res = await self.execute_async(contract, call_override=call_override)
                 else:
                     res = await self.execute_async(contract, call_override=call_override)
@@ -565,21 +641,28 @@ end
                 # A node's routed call must NEVER crash the whole flow: an
                 # unhandled exception here bubbles past the shim and surfaces as a
                 # gateway 502. Degrade to a clean node failure instead.
-                return {"ok": False, "text": None, "tool_calls": None,
-                        "error": f"node_exception: {type(exc).__name__}: {exc}",
-                        "node_trace": {"node": nid, "error": str(exc)}}
-            resp, chosen, tr = (res.get("response") or {},
-                                res.get("chosen") or {}, res.get("trace") or {})
+                return {
+                    "ok": False,
+                    "text": None,
+                    "tool_calls": None,
+                    "error": f"node_exception: {type(exc).__name__}: {exc}",
+                    "node_trace": {"node": nid, "error": str(exc)},
+                }
+            resp, chosen, tr = (
+                res.get("response") or {},
+                res.get("chosen") or {},
+                res.get("trace") or {},
+            )
             data, invalid = None, None
-            if node['kind'] == 'decision' and res.get('ok'):
+            if node["kind"] == "decision" and res.get("ok"):
                 try:
-                    data = validate_response(resp.get('decision'), payload)['answers']
+                    data = validate_response(resp.get("decision"), payload)["answers"]
                 except (ValueError, TypeError) as exc:
                     invalid = str(exc)
             return {
                 "ok": bool(res.get("ok")) and invalid is None,
-                **({'data': data} if data is not None else {}),
-                "finish_reason": resp.get('finish_reason'),
+                **({"data": data} if data is not None else {}),
+                "finish_reason": resp.get("finish_reason"),
                 "text": resp.get("text"),
                 # Proposals from a non-terminal node travel as data to the
                 # synthesizer; the terminal node's are emitted to the caller.
@@ -610,13 +693,16 @@ end
         # Typed flows share one host deadline. Individual node fallbacks retain
         # their trace; cancellation from the caller still propagates.
         if typed:
-            fr = await run_flow(admitted["flow_ir"], input_text, run_node, input_data=input_data, timeout_seconds=40)
+            fr = await run_flow(
+                admitted["flow_ir"], input_text, run_node, input_data=input_data, timeout_seconds=40
+            )
         else:
             fr = await run_flow(admitted["flow_ir"], input_text, run_node)
         nodes = fr.get("trace") or []
         tok_in = sum((n.get("tokens_in") or 0) for n in nodes) or None
         tok_out = sum((n.get("tokens_out") or 0) for n in nodes) or None
         tok_cached = sum((n.get("tokens_cached") or 0) for n in nodes) or None
+
         # The flow's synthetic chosen ("flow") has no price, so the shim can't
         # compute cost — aggregate it here, per node, the same way shim's
         # _executed_cost_usd does: prefer the provider-reported cost, else compute
@@ -630,6 +716,7 @@ end
             if rates == (None, None) or n.get("tokens_in") is None or n.get("tokens_out") is None:
                 return None
             return token_cost(n, rates)
+
         _costs = [c for c in (_node_cost(n) for n in nodes) if c is not None]
         routing_traces = [n["routing"] for n in nodes if n.get("routing") is not None]
         routing_costs = [r["cost_usd"] for r in routing_traces if r.get("cost_usd") is not None]
@@ -642,8 +729,7 @@ end
         flow_cost = sum(_costs) + sum(routing_costs) if _costs and cost_known else None
         tok_in = (tok_in or 0) + sum(r.get("tokens_in") or 0 for r in routing_traces) or None
         tok_out = (tok_out or 0) + sum(r.get("tokens_out") or 0 for r in routing_traces) or None
-        base_trace = {"policy_fingerprint": None, "flow_fingerprint": fp,
-                      "flow_nodes": nodes}
+        base_trace = {"policy_fingerprint": None, "flow_fingerprint": fp, "flow_nodes": nodes}
         if not fr.get("ok"):
             # Surface the failed node's REAL error kind (e.g. "no_candidates",
             # "exhausted: <kind>") so the OpenAI error translator maps it like the
@@ -653,28 +739,48 @@ end
             # (a node with no tool-capable candidate fails clean with
             # no_candidates, but the wrapper hid it behind a 502). Keep the flow
             # context in the trace.
-            return {"ok": False, "error": fr.get("error") or "flow_node_failed",
-                    "response": {"tokens_in": tok_in, "tokens_out": tok_out,
-                                 "tokens_cached": tok_cached, "cost_reported": flow_cost},
-                    # carry chosen + the per-node trace on FAILURE too, so a failed
-                    # flow is visible in Activity (provider:"flow" + which node
-                    # failed) instead of an empty row — the shim emits this as the
-                    # final chunk's x_router even on the error path.
-                    "chosen": {"provider_id": "flow", "model_family": "flow:" + fp,
-                               "served_model_id": "flow:" + fp},
-                    "trace": {**base_trace, "failed_node": fr.get("failed_node"),
-                              "flow_error": "flow_node_failed"}}
+            return {
+                "ok": False,
+                "error": fr.get("error") or "flow_node_failed",
+                "response": {
+                    "tokens_in": tok_in,
+                    "tokens_out": tok_out,
+                    "tokens_cached": tok_cached,
+                    "cost_reported": flow_cost,
+                },
+                # carry chosen + the per-node trace on FAILURE too, so a failed
+                # flow is visible in Activity (provider:"flow" + which node
+                # failed) instead of an empty row — the shim emits this as the
+                # final chunk's x_router even on the error path.
+                "chosen": {
+                    "provider_id": "flow",
+                    "model_family": "flow:" + fp,
+                    "served_model_id": "flow:" + fp,
+                },
+                "trace": {
+                    **base_trace,
+                    "failed_node": fr.get("failed_node"),
+                    "flow_error": "flow_node_failed",
+                },
+            }
         final_tool_calls = fr.get("tool_calls")
         return {
             "ok": True,
-            "response": {"text": fr.get("text") or "",
-                         **({"data": fr["data"]} if "data" in fr else {}),
-                         "tool_calls": final_tool_calls or None,
-                         "finish_reason": "tool_calls" if final_tool_calls else "stop",
-                         "tokens_in": tok_in, "tokens_out": tok_out,
-                         "tokens_cached": tok_cached, "cost_reported": flow_cost},
-            "chosen": {"provider_id": "flow", "model_family": "flow:" + fp,
-                       "served_model_id": "flow:" + fp},
+            "response": {
+                "text": fr.get("text") or "",
+                **({"data": fr["data"]} if "data" in fr else {}),
+                "tool_calls": final_tool_calls or None,
+                "finish_reason": "tool_calls" if final_tool_calls else "stop",
+                "tokens_in": tok_in,
+                "tokens_out": tok_out,
+                "tokens_cached": tok_cached,
+                "cost_reported": flow_cost,
+            },
+            "chosen": {
+                "provider_id": "flow",
+                "model_family": "flow:" + fp,
+                "served_model_id": "flow:" + fp,
+            },
             "trace": base_trace,
         }
 
@@ -687,14 +793,19 @@ end
     # internal and still needs a host-side name->group map (group is a builder/UI
     # concept absent from Fl.CORE). Revisit if core fields start changing.
     _CORE_FIELDS = [
-        ("price_in", "Num", "provider"), ("price_out", "Num", "provider"),
-        ("latency_ms", "Num", "provider"), ("tok_s", "Num", "provider"),
-        ("success_rate", "Num", "provider"), ("credits", "Num", "provider"),
+        ("price_in", "Num", "provider"),
+        ("price_out", "Num", "provider"),
+        ("latency_ms", "Num", "provider"),
+        ("tok_s", "Num", "provider"),
+        ("success_rate", "Num", "provider"),
+        ("credits", "Num", "provider"),
         # (sigma-pol/v2) quality/quality_hint removed — neither denoted anything
         # observable (static hand-written placeholders); score on real fields.
         ("context", "Num", "model"),
-        ("has_tee", "Bool", "provider"), ("no_log", "Bool", "provider"),
-        ("breaker_open", "Bool", "provider"), ("disabled", "Bool", "provider"),
+        ("has_tee", "Bool", "provider"),
+        ("no_log", "Bool", "provider"),
+        ("breaker_open", "Bool", "provider"),
+        ("disabled", "Bool", "provider"),
     ]
 
     def field_schema(self) -> list:
@@ -702,15 +813,14 @@ end
         vocabulary plus this host's config.fields extensions, each tagged with
         its sort and builder group (model vs provider). Drives the data-driven
         builder dropdowns (GET /x/fields)."""
-        out = [{"name": n, "sort": s, "group": g, "core": True}
-               for (n, s, g) in self._CORE_FIELDS]
+        out = [{"name": n, "sort": s, "group": g, "core": True} for (n, s, g) in self._CORE_FIELDS]
         extract = self.lua.eval(
             "function(cfg) local o = {} for k, v in pairs(cfg.fields or {}) do "
             "o[#o + 1] = { name = k, sort = v.sort, group = v.group or 'model' } "
-            "end return o end")
-        for d in (_to_py(extract(self.config)) or []):
-            out.append({"name": d["name"], "sort": d["sort"],
-                        "group": d["group"], "core": False})
+            "end return o end"
+        )
+        for d in _to_py(extract(self.config)) or []:
+            out.append({"name": d["name"], "sort": d["sort"], "group": d["group"], "core": False})
         return out
 
     def model_meta(self) -> dict:
@@ -729,7 +839,8 @@ end
             "if (v.group or 'model') == 'model' and type(v.get) == 'function' then "
             "local ok, val = pcall(v.get, c) "
             "if ok and val ~= nil then row[k] = val end end end "
-            "out[fam] = row end return out end")
+            "out[fam] = row end return out end"
+        )
         return _to_py(extract(self.config, _to_lua(self.lua, families))) or {}
 
     def execute(self, contract: dict) -> dict:
@@ -762,11 +873,14 @@ end
         spend_denials = set()
         provider_attempt = 0
         engine_contract = contract
-        if contract.get('protocol') == 'decisions':
+        if contract.get("protocol") == "decisions":
             # Lua tables cannot represent JSON null or distinguish [] from {}.
             # The engine only carries this payload; encode it as an opaque scalar
             # and restore its exact JSON structure for each provider attempt.
-            engine_contract = {**contract, 'decision': json.dumps(contract.get('decision'), allow_nan=False)}
+            engine_contract = {
+                **contract,
+                "decision": json.dumps(contract.get("decision"), allow_nan=False),
+            }
         step = self.router.execute_step(None, _to_lua(self.lua, engine_contract), None)
         while True:
             # A provider hook that fails without awaiting (and a zero-backoff
@@ -784,13 +898,18 @@ end
             if status == "call":
                 provider_attempt += 1
                 if provider_attempt > _MAX_PROVIDER_ATTEMPTS:
-                    return {"ok": False, "error": "exhausted: attempt_cap",
-                            "trace": {"provider_diagnostics": provider_diagnostics}}
+                    return {
+                        "ok": False,
+                        "error": "exhausted: attempt_cap",
+                        "trace": {"provider_diagnostics": provider_diagnostics},
+                    }
                 req = self._pin_route(_to_py(step["request"]) or {})
-                if req.get('protocol') == 'decisions':
-                    req['decision'] = json.loads(req['decision'])
-                if (contract.get("first_token_timeout_ms") is not None
-                        and req.get("first_token_timeout_ms") is None):
+                if req.get("protocol") == "decisions":
+                    req["decision"] = json.loads(req["decision"])
+                if (
+                    contract.get("first_token_timeout_ms") is not None
+                    and req.get("first_token_timeout_ms") is None
+                ):
                     req["first_token_timeout_ms"] = contract["first_token_timeout_ms"]
                 attempt_call = call_override
                 if prepare_call is not None:
@@ -805,10 +924,16 @@ end
                     spend = self._provider_spend_limits[identity]
                     if identity not in spend_denials:
                         try:
-                            day = await asyncio.wait_for(asyncio.to_thread(
-                                host_store.reserve_provider_spend, identity, *spend), timeout=1.5)
+                            day = await asyncio.wait_for(
+                                asyncio.to_thread(
+                                    host_store.reserve_provider_spend, identity, *spend
+                                ),
+                                timeout=1.5,
+                            )
                         except Exception as exc:
-                            _log.warning("Provider spend admission unavailable (%s)", type(exc).__name__)
+                            _log.warning(
+                                "Provider spend admission unavailable (%s)", type(exc).__name__
+                            )
                     if day is None:
                         spend_denials.add(identity)
                         self._skip_candidate(handle, req, "provider_spend_denied")
@@ -819,16 +944,23 @@ end
                     actual = provider_spend.actual_cost(resp)
                     if actual is not None:
                         if actual > spend[1]:
-                            _log.warning("Reported cost exceeds the configured attempt bound for %s", identity)
+                            _log.warning(
+                                "Reported cost exceeds the configured attempt bound for %s",
+                                identity,
+                            )
                         host_store.settle_provider_spend_async(identity, day, actual - spend[1])
                 diagnostic = bounded_diagnostics(resp.get("diagnostics"))
                 if diagnostic and len(provider_diagnostics) < 32:
-                    diagnostic.update(bounded_diagnostics({
-                        "attempt": provider_attempt,
-                        "provider_id": req.get("provider_id"),
-                        "model_family": req.get("model_family"),
-                        "error_kind": resp.get("error_kind"),
-                    }))
+                    diagnostic.update(
+                        bounded_diagnostics(
+                            {
+                                "attempt": provider_attempt,
+                                "provider_id": req.get("provider_id"),
+                                "model_family": req.get("model_family"),
+                                "error_kind": resp.get("error_kind"),
+                            }
+                        )
+                    )
                     provider_diagnostics.append(diagnostic)
                 step = self.router.execute_step(handle, None, _to_lua(self.lua, resp))
             elif status == "wait":
@@ -849,7 +981,8 @@ end
     def _uses_managed_credentials(self, request):
         return self._tenant_id is None or (
             request.get("provider_id") in (self._tenant_managed or ())
-            and not is_byo_buyer(request, self._env.get))
+            and not is_byo_buyer(request, self._env.get)
+        )
 
     def _observe_provider_outcome(self, request, result):
         pid = request.get("provider_id")
@@ -859,7 +992,8 @@ end
             return
         managed = self._uses_managed_credentials(request)
         host_store.observe_provider_outcome_async(
-            pid, "managed" if managed else "tenant", not result.get("ok"))
+            pid, "managed" if managed else "tenant", not result.get("ok")
+        )
 
     def _provider_spend_identity(self, request):
         provider_id = request.get("provider_id")
@@ -873,10 +1007,15 @@ end
         # pending. Advance the same cursor as next_candidate without recording
         # an upstream failure or letting a caller's failure plan override admission.
         path = handle["trace"]["decision_path"]
-        path[len(path) + 1] = _to_lua(self.lua, {
-            "event": "skipped", "reason": reason,
-            "provider_id": request.get("provider_id"), "model_family": request.get("model_family"),
-        })
+        path[len(path) + 1] = _to_lua(
+            self.lua,
+            {
+                "event": "skipped",
+                "reason": reason,
+                "provider_id": request.get("provider_id"),
+                "model_family": request.get("model_family"),
+            },
+        )
         handle["last_error_kind"] = reason
         handle["pending_cand"] = None
         handle["awaiting"] = None
@@ -892,9 +1031,11 @@ end
         for key in ("auth_env", "auth", "api_kind", "aws_region", "error_map"):
             req[key] = _to_py(provider[key])
         offer = req.get("offer")
-        req["base_url"] = ((offer.get("seller_endpoint") if isinstance(offer, dict) else None)
-                           if provider.discovery == "marketplace"
-                           else self._provider_relays.get(req["provider_id"])) or provider.base_url
+        req["base_url"] = (
+            (offer.get("seller_endpoint") if isinstance(offer, dict) else None)
+            if provider.discovery == "marketplace"
+            else self._provider_relays.get(req["provider_id"])
+        ) or provider.base_url
         return req
 
     async def call_configured_provider(self, request):
@@ -902,8 +1043,9 @@ end
             return await self._async_call_hook(request)
         return self._call_hook(request)
 
-    async def _resolve_call_async(self, request: dict, call_override=None,
-                                  session: "str | None" = None) -> dict:
+    async def _resolve_call_async(
+        self, request: dict, call_override=None, session: "str | None" = None
+    ) -> dict:
         """Resolve one provider call for the async driver: mock first (so the
         same set_mock_response works for sync and async), then a per-run
         override, then the async hook, then the sync hook as a last resort."""
@@ -925,8 +1067,9 @@ end
         # BYO gateways/keys are tenant-controlled and could forge peer health,
         # cooldowns or tool capability for everyone.
         if self._tenant_id is None or (
-                self._uses_managed_credentials(request)
-                and result.get("error_kind") not in {"auth_error", "rate_limit", "payment_required"}):
+            self._uses_managed_credentials(request)
+            and result.get("error_kind") not in {"auth_error", "rate_limit", "payment_required"}
+        ):
             _fold_route_outcome(request, result, session=session)
         return result
 
@@ -996,7 +1139,8 @@ end
             return
 
         missing = {
-            pid for pid, provider in providers.items()
+            pid
+            for pid, provider in providers.items()
             if isinstance(provider, dict) and not self._provider_auth_configured(pid, provider)
         }
         state = self.dump_state() or {}
@@ -1071,21 +1215,21 @@ end
         # Prepend a directory to package.path so require() resolves modules
         # there (both `?.lua` and `?/init.lua` forms).
         self.lua.globals()["__dir"] = str(directory)
-        self.lua.execute(
-            'package.path = __dir.."/?.lua;"..__dir.."/?/init.lua;"..package.path'
-        )
+        self.lua.execute('package.path = __dir.."/?.lua;"..__dir.."/?/init.lua;"..package.path')
         self.lua.globals()["__dir"] = None
 
     def _install_host_table(self):
-        self.lua.globals()["host"] = self.lua.table_from({
-            "now_ms":        self._h_now_ms,
-            "log":           self._h_log,
-            "env":           self._h_env,
-            "call_provider": self._h_call_provider,
-            "discover":      self._h_discover,
-            "price_multiplier": self._h_price_multiplier,
-            "sleep_ms":      self._h_sleep_ms,
-        })
+        self.lua.globals()["host"] = self.lua.table_from(
+            {
+                "now_ms": self._h_now_ms,
+                "log": self._h_log,
+                "env": self._h_env,
+                "call_provider": self._h_call_provider,
+                "discover": self._h_discover,
+                "price_multiplier": self._h_price_multiplier,
+                "sleep_ms": self._h_sleep_ms,
+            }
+        )
 
     def _h_now_ms(self) -> int:
         return self._now_ms()
@@ -1113,11 +1257,13 @@ end
         return _to_lua(self.lua, resp)
 
     def _h_discover(self, discovery_id):
-        if discovery_id in getattr(self, '_tenant_offers', {}):
-            return _to_lua(self.lua, {'ok': True, 'offers': self._tenant_offers[discovery_id]})
+        if discovery_id in getattr(self, "_tenant_offers", {}):
+            return _to_lua(self.lua, {"ok": True, "offers": self._tenant_offers[discovery_id]})
         if self._tenant_allowed is not None:
-            allowed = any(pid in self._tenant_allowed and p.discovery_id == discovery_id
-                          for pid, p in self.config.providers.items())
+            allowed = any(
+                pid in self._tenant_allowed and p.discovery_id == discovery_id
+                for pid, p in self.config.providers.items()
+            )
             if not allowed:
                 return _to_lua(self.lua, {"ok": False, "error": "provider_not_connected"})
         if not self._discover_hook:
@@ -1144,6 +1290,7 @@ end
 
 # ---- marshaling helpers -------------------------------------------------
 
+
 def _to_py(obj):
     """Recursively convert lupa Lua tables to Python dicts/lists."""
     if obj is None:
@@ -1154,8 +1301,7 @@ def _to_py(obj):
     if t != "table":
         return obj
     keys = list(obj.keys())
-    if keys and all(isinstance(k, int) for k in keys) \
-            and set(keys) == set(range(1, len(keys) + 1)):
+    if keys and all(isinstance(k, int) for k in keys) and set(keys) == set(range(1, len(keys) + 1)):
         return [_to_py(obj[i]) for i in range(1, len(keys) + 1)]
     return {k: _to_py(v) for k, v in obj.items()}
 
@@ -1181,8 +1327,7 @@ def _noop_logger(level, event, fields):
     pass
 
 
-def _fold_route_outcome(request: dict, result: dict,
-                        session: "str | None" = None) -> None:
+def _fold_route_outcome(request: dict, result: dict, session: "str | None" = None) -> None:
     """Fold ONE call outcome into the host-side per-route measurements:
     reliability (success EMA), latency (EMA), and learned tool capability. Called
     from _resolve_call_async for BOTH the direct hook and the streaming/override
@@ -1209,20 +1354,27 @@ def _fold_route_outcome(request: dict, result: dict,
     # peer_id), so OpenRouter/OpenAI is comparable to a peer's. The engine no
     # longer folds reliability for ANY route (#15), so the host folds it for all
     # of them — not just marketplace — and the market perf view reads it back.
-    rkey = _route_reliability.route_key(pid, fam, peer_id or pid)
+    _route_reliability.route_key(pid, fam, peer_id or pid)
     # #4a/#4c: record the per-ATTEMPT raw observation (every provider call,
     # including failed fallbacks — a grain `calls` lacks). reliability, latency AND
     # learned tool capability are derived on the fly from route_observations, not
     # folded in-process. served_by = the peer for marketplace routes, else the
     # provider — the identity route_stats / tool_incapable_routes key on. The tool
     # signals carry only on tools-requests (capability is a marketplace concern).
-    host_store.observe_route_call_async({
-        "ts": int(time.time() * 1000), "provider_id": pid, "model_family": fam,
-        "served_by": peer_id or pid, "ok": ok, "latency_ms": result.get("latency_ms"),
-        "error_kind": None if ok else result.get("error_kind"),
-        "http_status": None if ok else result.get("http_status"),
-        "tools_requested": bool(request.get("tools")),
-        "tool_calls_emitted": bool((result.get("response") or {}).get("tool_calls"))})
+    host_store.observe_route_call_async(
+        {
+            "ts": int(time.time() * 1000),
+            "provider_id": pid,
+            "model_family": fam,
+            "served_by": peer_id or pid,
+            "ok": ok,
+            "latency_ms": result.get("latency_ms"),
+            "error_kind": None if ok else result.get("error_kind"),
+            "http_status": None if ok else result.get("http_status"),
+            "tools_requested": bool(request.get("tools")),
+            "tool_calls_emitted": bool((result.get("response") or {}).get("tool_calls")),
+        }
+    )
     # Cache affinity + the per-session meter are DERIVED on the fly from `calls`
     # now (#4b): the route_observation above + the ingress's call ledger carry
     # everything (session, route, outcome, tokens, cost), so no per-session fold.

@@ -26,12 +26,17 @@ def make_router_client():
         attempts.append(provider_id)
         if provider_id in failures:
             return {"ok": False, "error": {"kind": "server_error", "status": 500}}
-        return {"ok": True, "response": {"text": "ok", "finish_reason": "stop",
-                                        "tokens_in": 1, "tokens_out": 1}}
+        return {
+            "ok": True,
+            "response": {"text": "ok", "finish_reason": "stop", "tokens_in": 1, "tokens_out": 1},
+        }
 
     host = LLMRouterHost(
-        ROOT / "core/router.lua", ROOT / "core/config.example.lua",
-        call_provider_async=backend, now_ms=lambda: NOW, enforce_provider_auth=False,
+        ROOT / "core/router.lua",
+        ROOT / "core/config.example.lua",
+        call_provider_async=backend,
+        now_ms=lambda: NOW,
+        enforce_provider_auth=False,
         env={"ROUTER_PROVIDER_FACT_MAX_AGE_S": "60"},
     )
     host.init()
@@ -46,11 +51,20 @@ def router_client():
 def chat(client, *fields):
     predicates = [["meets_req"], ["not", ["is", "disabled"]]]
     predicates.extend(["is", field] for field in fields)
-    return client.post("/v1/chat/completions", json={
-        "policy_ir": ["policy", ["and", *predicates], ["lit", 0], ["argmax"], ["id"],
-                      ["always", {"action": "next_candidate"}]],
-        "messages": [{"role": "user", "content": "hi"}],
-    })
+    return client.post(
+        "/v1/chat/completions",
+        json={
+            "policy_ir": [
+                "policy",
+                ["and", *predicates],
+                ["lit", 0],
+                ["argmax"],
+                ["id"],
+                ["always", {"action": "next_candidate"}],
+            ],
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
 
 
 def test_combines_facts_and_retries_only_eligible_providers(host_store_clean, router_client):
@@ -70,7 +84,9 @@ def test_combines_facts_and_retries_only_eligible_providers(host_store_clean, ro
 
 
 @pytest.mark.parametrize("observation", [None, (False, NOW), (True, NOW - 60_001), (True, NOW + 1)])
-def test_missing_false_stale_or_future_fact_excludes_provider(host_store_clean, router_client, observation):
+def test_missing_false_stale_or_future_fact_excludes_provider(
+    host_store_clean, router_client, observation
+):
     if observation is not None:
         host_store_clean.upsert_provider_fact("comput3", "eu_hosted", *observation)
     client, attempts, _ = router_client
@@ -86,8 +102,9 @@ def test_failed_refresh_retains_snapshot_until_it_expires(router_client, monkeyp
     facts = client.app.state.provider_facts
     clock = [100.0]
     monkeypatch.setattr(provider_facts, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(host_store, "load_provider_facts",
-                        lambda _limit: [("eu_hosted", "comput3", NOW)])
+    monkeypatch.setattr(
+        host_store, "load_provider_facts", lambda _limit: [("eu_hosted", "comput3", NOW)]
+    )
     assert chat(client, "fact:eu_hosted").status_code == 503
     facts.refresh()
     assert chat(client, "fact:eu_hosted").status_code == 200
@@ -166,7 +183,9 @@ def test_internal_observation_round_trip(host_store_clean, router_client, monkey
     expected = {"provider_id": "comput3", "name": "eu_hosted", **row}
     assert client.put(url, headers=headers, json=row).json() == expected
     assert chat(client, "fact:eu_hosted").status_code == 200
-    assert client.put(url, headers=headers, json={**row, "observed_at_ms": NOW - 1}).status_code == 409
+    assert (
+        client.put(url, headers=headers, json={**row, "observed_at_ms": NOW - 1}).status_code == 409
+    )
     assert client.get(url, headers=headers).json() == expected
 
     cleared = {"value": False, "observed_at_ms": NOW + 1}
@@ -183,8 +202,9 @@ async def test_ingress_publishes_to_its_router(host_store_clean, router_client, 
     monkeypatch.setattr(control_plane_client, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     async with (
         httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app)) as upstream,
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
-                          base_url="http://ingress.test") as ingress,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=auth_proxy.app), base_url="http://ingress.test"
+        ) as ingress,
     ):
         monkeypatch.setattr(auth_proxy, "_client", upstream)
         response = await ingress.put(

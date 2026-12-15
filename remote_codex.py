@@ -5,6 +5,7 @@ They send only the already-normalized provider request over the cluster network;
 the broker selects an account, performs the call, and returns the canonical
 router result plus sanitized quota signals.
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -34,20 +35,24 @@ def _broker_transport_ok(url: str) -> bool:
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
-        return (host == "localhost" or "." not in host
-                or host.endswith((".svc", ".svc.cluster.local", ".internal")))
+        return (
+            host == "localhost"
+            or "." not in host
+            or host.endswith((".svc", ".svc.cluster.local", ".internal"))
+        )
 
 
 class RemoteCodexClient:
-    def __init__(self, base_url: str, token: str, *,
-                 timeout_s: float = 120.0, client: Any = None):
+    def __init__(self, base_url: str, token: str, *, timeout_s: float = 120.0, client: Any = None):
         base_url = str(base_url or "").strip().rstrip("/")
         token = str(token or "").strip()
         if not base_url:
             raise ValueError("CODEX_BROKER_URL must not be empty")
         if not _broker_transport_ok(base_url):
-            raise ValueError("CODEX_BROKER_URL must be https (plain http only to a "
-                             "loopback/cluster-internal host, or CODEX_BROKER_ALLOW_HTTP=1)")
+            raise ValueError(
+                "CODEX_BROKER_URL must be https (plain http only to a "
+                "loopback/cluster-internal host, or CODEX_BROKER_ALLOW_HTTP=1)"
+            )
         if not token:
             raise ValueError("CODEX_BROKER_TOKEN must not be empty")
         self.base_url = base_url
@@ -55,8 +60,8 @@ class RemoteCodexClient:
         self._headers = {"authorization": f"Bearer {token}"}
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
-            limits=httpx.Limits(max_connections=100,
-                                max_keepalive_connections=40))
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=40)
+        )
 
     def _timeout(self, request: dict) -> float:
         requested = request.get("timeout_ms")
@@ -76,8 +81,7 @@ class RemoteCodexClient:
                 "status": int(raw.get("status") or 0),
                 "headers": {
                     str(k)[:100]: str(v)[:1000]
-                    for k, v in (headers.items()
-                                 if isinstance(headers, dict) else [])
+                    for k, v in (headers.items() if isinstance(headers, dict) else [])
                 },
                 "ts": int(raw.get("ts") or time.time()),
             }
@@ -94,29 +98,28 @@ class RemoteCodexClient:
             kind = "rate_limit"
         else:
             kind = "server_error"
-        return _err(kind, status, 0,
-                    f"Codex broker returned {status}: {detail[:300]}")
+        return _err(kind, status, 0, f"Codex broker returned {status}: {detail[:300]}")
 
     async def call(self, request: dict, *, observe=None) -> dict:
         try:
             response = await self._client.post(
-                f"{self.base_url}/v1/call", json=request,
-                headers=self._headers, timeout=self._timeout(request))
+                f"{self.base_url}/v1/call",
+                json=request,
+                headers=self._headers,
+                timeout=self._timeout(request),
+            )
         except httpx.TimeoutException:
             return _err("timeout", 0, 0, "Codex broker timed out")
         except (httpx.NetworkError, httpx.RequestError) as exc:
-            return _err("network_error", 0, 0,
-                        f"Codex broker unavailable: {exc}")
+            return _err("network_error", 0, 0, f"Codex broker unavailable: {exc}")
         if response.status_code != 200:
             return self._http_error(response.status_code, response.text)
         try:
             payload = response.json()
         except (ValueError, json.JSONDecodeError) as exc:
-            return _err("bad_response", 200, 0,
-                        f"invalid Codex broker response: {exc}")
+            return _err("bad_response", 200, 0, f"invalid Codex broker response: {exc}")
         if not isinstance(payload, dict) or not isinstance(payload.get("result"), dict):
-            return _err("bad_response", 200, 0,
-                        "Codex broker response has no result")
+            return _err("bad_response", 200, 0, "Codex broker response has no result")
         self._replay_signals(payload.get("signals"), observe)
         return payload["result"]
 
@@ -124,12 +127,14 @@ class RemoteCodexClient:
         emitted = False
         try:
             async with self._client.stream(
-                    "POST", f"{self.base_url}/v1/stream", json=request,
-                    headers=self._headers,
-                    timeout=self._timeout(request)) as response:
+                "POST",
+                f"{self.base_url}/v1/stream",
+                json=request,
+                headers=self._headers,
+                timeout=self._timeout(request),
+            ) as response:
                 if response.status_code != 200:
-                    detail = (await response.aread()).decode(
-                        "utf-8", "replace")[:500]
+                    detail = (await response.aread()).decode("utf-8", "replace")[:500]
                     return self._http_error(response.status_code, detail)
                 async for line in response.aiter_lines():
                     if not line:
@@ -137,8 +142,12 @@ class RemoteCodexClient:
                     try:
                         event = json.loads(line)
                     except ValueError:
-                        return _err("stream_interrupted" if emitted else "bad_response",
-                                    200, 0, "invalid Codex broker stream event")
+                        return _err(
+                            "stream_interrupted" if emitted else "bad_response",
+                            200,
+                            0,
+                            "invalid Codex broker stream event",
+                        )
                     if not isinstance(event, dict):
                         continue
                     if event.get("event") == "delta":
@@ -149,18 +158,31 @@ class RemoteCodexClient:
                     elif event.get("event") == "result":
                         result = event.get("result")
                         if not isinstance(result, dict):
-                            return _err("bad_response", 200, 0,
-                                        "Codex broker stream has invalid result")
+                            return _err(
+                                "bad_response", 200, 0, "Codex broker stream has invalid result"
+                            )
                         self._replay_signals(event.get("signals"), observe)
                         return result
         except httpx.TimeoutException:
-            return _err("stream_interrupted" if emitted else "timeout", 0, 0,
-                        "Codex broker stream timed out")
+            return _err(
+                "stream_interrupted" if emitted else "timeout",
+                0,
+                0,
+                "Codex broker stream timed out",
+            )
         except (httpx.NetworkError, httpx.RequestError) as exc:
-            return _err("stream_interrupted" if emitted else "network_error", 0, 0,
-                        f"Codex broker stream unavailable: {exc}")
-        return _err("stream_interrupted" if emitted else "bad_response", 200, 0,
-                    "Codex broker stream ended without a result")
+            return _err(
+                "stream_interrupted" if emitted else "network_error",
+                0,
+                0,
+                f"Codex broker stream unavailable: {exc}",
+            )
+        return _err(
+            "stream_interrupted" if emitted else "bad_response",
+            200,
+            0,
+            "Codex broker stream ended without a result",
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:

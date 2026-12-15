@@ -3,6 +3,7 @@ Unit tests for the provider-sources seam: the push_prices bridge into
 host.update_metrics, and the refresh scheduler's failure isolation.
 No network: sources are faked.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -23,12 +24,15 @@ import sources as src  # noqa: E402
 CATALOG = {
     "providers": {"openrouter": {"auth_env": "OPENROUTER_API_KEY"}},
     "models": {
-        "gpt-5.5": {"served_by": [
-            {"provider": "antseed_edge", "provider_model_id": "gpt-5.5"},
-            {"provider": "openrouter", "provider_model_id": "openai/gpt-5.5"},
-        ]},
+        "gpt-5.5": {
+            "served_by": [
+                {"provider": "antseed_edge", "provider_model_id": "gpt-5.5"},
+                {"provider": "openrouter", "provider_model_id": "openai/gpt-5.5"},
+            ]
+        },
     },
 }
+
 
 class FakeHost:
     def __init__(self):
@@ -41,21 +45,33 @@ class FakeHost:
 def test_push_prices_only_pushes_cataloged_pairs():
     host = FakeHost()
     prices = [
-        {"provider_id": "openrouter", "served_model_id": "openai/gpt-5.5",
-         "model_family": "gpt-5.5",
-         "price_in_usd_per_mtok": 5.0, "price_out_usd_per_mtok": 30.0},
+        {
+            "provider_id": "openrouter",
+            "served_model_id": "openai/gpt-5.5",
+            "model_family": "gpt-5.5",
+            "price_in_usd_per_mtok": 5.0,
+            "price_out_usd_per_mtok": 30.0,
+        },
         # unmapped: family None — must be skipped
-        {"provider_id": "openrouter", "served_model_id": "nex-agi/nex-n2-pro:free",
-         "model_family": None,
-         "price_in_usd_per_mtok": 0.0, "price_out_usd_per_mtok": 0.0},
+        {
+            "provider_id": "openrouter",
+            "served_model_id": "nex-agi/nex-n2-pro:free",
+            "model_family": None,
+            "price_in_usd_per_mtok": 0.0,
+            "price_out_usd_per_mtok": 0.0,
+        },
         # family not served by this provider in the catalog — skipped
-        {"provider_id": "openrouter", "served_model_id": "x/y",
-         "model_family": "no-such-family",
-         "price_in_usd_per_mtok": 1.0, "price_out_usd_per_mtok": 1.0},
+        {
+            "provider_id": "openrouter",
+            "served_model_id": "x/y",
+            "model_family": "no-such-family",
+            "price_in_usd_per_mtok": 1.0,
+            "price_out_usd_per_mtok": 1.0,
+        },
     ]
     pushed = src.push_prices(host, CATALOG, prices)
     assert pushed == 1
-    (provider, family, delta), = host.pushed
+    ((provider, family, delta),) = host.pushed
     assert (provider, family) == ("openrouter", "gpt-5.5")
     # default multiplier is 1.0 → the ranking price equals the raw list price
     assert delta["price_in"] == 5.0 and delta["price_out"] == 30.0
@@ -65,11 +81,20 @@ def test_push_prices_only_pushes_cataloged_pairs():
 def test_push_prices_keeps_raw_prices_when_multiplier_is_configured(monkeypatch):
     monkeypatch.setitem(settings._overrides, "openrouter.price_multiplier", 0.5)
     host = FakeHost()
-    src.push_prices(host, CATALOG, [
-        {"provider_id": "openrouter", "served_model_id": "openai/gpt-5.5",
-         "model_family": "gpt-5.5",
-         "price_in_usd_per_mtok": 5.0, "price_out_usd_per_mtok": 30.0}])
-    (_, _, delta), = host.pushed
+    src.push_prices(
+        host,
+        CATALOG,
+        [
+            {
+                "provider_id": "openrouter",
+                "served_model_id": "openai/gpt-5.5",
+                "model_family": "gpt-5.5",
+                "price_in_usd_per_mtok": 5.0,
+                "price_out_usd_per_mtok": 30.0,
+            }
+        ],
+    )
+    ((_, _, delta),) = host.pushed
     assert (delta["price_in"], delta["price_out"]) == (5.0, 30.0)
 
 
@@ -94,11 +119,18 @@ def test_refresh_once_updates_state():
     src.SOURCE_STATE.clear()
     host = FakeHost()
     s = FakeSource(
-        prices=[{"provider_id": "openrouter", "served_model_id": "openai/gpt-5.5",
-                 "model_family": "gpt-5.5",
-                 "price_in_usd_per_mtok": 5.0, "price_out_usd_per_mtok": 30.0}],
-        balances={"openrouter": {"kind": "credits_usd", "value": 276.6,
-                                  "detail": {}, "fetched_at": 1}},
+        prices=[
+            {
+                "provider_id": "openrouter",
+                "served_model_id": "openai/gpt-5.5",
+                "model_family": "gpt-5.5",
+                "price_in_usd_per_mtok": 5.0,
+                "price_out_usd_per_mtok": 30.0,
+            }
+        ],
+        balances={
+            "openrouter": {"kind": "credits_usd", "value": 276.6, "detail": {}, "fetched_at": 1}
+        },
     )
     asyncio.run(src.refresh_once(host, CATALOG, s))
     state = src.SOURCE_STATE["fake"]
@@ -124,9 +156,15 @@ def test_build_source_registry_includes_openrouter_only_when_configured():
 
 
 def test_build_source_registry_adds_bedrock_source():
-    cat = {"providers": {"bedrock": {
-        "source": "bedrock", "api_kind": "bedrock",
-    }}, "models": {}}
+    cat = {
+        "providers": {
+            "bedrock": {
+                "source": "bedrock",
+                "api_kind": "bedrock",
+            }
+        },
+        "models": {},
+    }
     reg = providers.build_source_registry(cat)
     assert [s.name for s in reg] == ["bedrock"]
 
@@ -136,16 +174,22 @@ def test_build_source_registry_hands_antseed_the_openrouter_trait_oracle():
     # no context and the core would reject it for any min_context request. The
     # composition root is where the two sources meet — `sources/*` never import
     # one another.
-    cat = {"providers": {
-        "openrouter": {},
-        "antseed": {"discovery": "marketplace", "discovery_id": "antseed"},
-    }, "models": {}}
+    cat = {
+        "providers": {
+            "openrouter": {},
+            "antseed": {"discovery": "marketplace", "discovery_id": "antseed"},
+        },
+        "models": {},
+    }
     by_name = {s.name: s for s in providers.build_source_registry(cat)}
     assert by_name["antseed"]._trait_source is by_name["openrouter"]
     # ...and AntSeed alone stays wired to nothing rather than half-wired
-    antseed_only = providers.build_source_registry({"providers": {
-        "antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
-        "models": {}})
+    antseed_only = providers.build_source_registry(
+        {
+            "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
+            "models": {},
+        }
+    )
     assert antseed_only[0]._trait_source is None
 
 
@@ -154,10 +198,12 @@ def test_build_source_registry_hands_antseed_the_openrouter_trait_oracle():
 OR_MODELS_BODY = {
     "data": [
         # pricing strings are USD PER TOKEN (OpenRouter convention)
-        {"id": "openai/gpt-5.5", "context_length": 400000,
-         "pricing": {"prompt": "0.000005", "completion": "0.00003"}},
-        {"id": "nex-agi/nex-n2-pro:free",
-         "pricing": {"prompt": "0", "completion": "0"}},
+        {
+            "id": "openai/gpt-5.5",
+            "context_length": 400000,
+            "pricing": {"prompt": "0.000005", "completion": "0.00003"},
+        },
+        {"id": "nex-agi/nex-n2-pro:free", "pricing": {"prompt": "0", "completion": "0"}},
     ],
 }
 OR_CREDITS_BODY = {"data": {"total_credits": 26660, "total_usage": 26383.4}}
@@ -185,6 +231,7 @@ class FakeClient:
 
 def _or_source(routes, env=None):
     from sources.openrouter import OpenRouterSource
+
     env = env if env is not None else {"OPENROUTER_API_KEY": "sk-test"}
     return OpenRouterSource(
         CATALOG,
@@ -199,8 +246,8 @@ def test_openrouter_pricing_maps_and_converts():
     prices = asyncio.run(s.pricing())
     by_id = {p["served_model_id"]: p for p in prices}
     gpt = by_id["openai/gpt-5.5"]
-    assert gpt["model_family"] == "gpt-5.5"            # via catalog served_by
-    assert gpt["price_in_usd_per_mtok"] == 5.0          # 0.000005 * 1e6
+    assert gpt["model_family"] == "gpt-5.5"  # via catalog served_by
+    assert gpt["price_in_usd_per_mtok"] == 5.0  # 0.000005 * 1e6
     assert gpt["price_out_usd_per_mtok"] == 30.0
     assert by_id["nex-agi/nex-n2-pro:free"]["model_family"] is None  # unmapped
 
@@ -211,6 +258,7 @@ def test_openrouter_balances_from_credits():
     b = balances["openrouter"]
     assert b["kind"] == "credits_usd"
     from decimal import Decimal
+
     assert b["value"] == Decimal("276.6")
     assert isinstance(b["fetched_at"], int)
 
@@ -232,21 +280,34 @@ OR_DISCOVERY_BODY = {
     "data": [
         # curated (mapped to family gpt-5.5 in CATALOG) -> served by the static
         # provider, so discovery SKIPS it (no duplicate candidate)
-        {"id": "openai/gpt-5.5", "context_length": 400000,
-         "pricing": {"prompt": "0.000005", "completion": "0.00003"}},
+        {
+            "id": "openai/gpt-5.5",
+            "context_length": 400000,
+            "pricing": {"prompt": "0.000005", "completion": "0.00003"},
+        },
         # uncurated, full data -> a first-class discovered family with benchmarks
-        {"id": "z-ai/glm-5.2", "context_length": 200000,
-         "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
-         "benchmarks": {"artificial_analysis": {"intelligence_index": 60,
-                                                "coding_index": 50, "agentic_index": 55},
-                        "design_arena": [{"win_rate": 70}]},
-         "architecture": {"input_modalities": ["text", "image"],
-                          "output_modalities": ["text"]},
-         "supported_parameters": ["tools", "tool_choice", "structured_outputs", "reasoning"]},
+        {
+            "id": "z-ai/glm-5.2",
+            "context_length": 200000,
+            "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+            "benchmarks": {
+                "artificial_analysis": {
+                    "intelligence_index": 60,
+                    "coding_index": 50,
+                    "agentic_index": 55,
+                },
+                "design_arena": [{"win_rate": 70}],
+            },
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            "supported_parameters": ["tools", "tool_choice", "structured_outputs", "reasoning"],
+        },
         # uncurated, cheaper, weaker bench -> ranks below glm-5.2
-        {"id": "acme/cheap-7b", "context_length": 32000,
-         "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
-         "benchmarks": {"artificial_analysis": {"intelligence_index": 30}}},
+        {
+            "id": "acme/cheap-7b",
+            "context_length": 32000,
+            "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
+            "benchmarks": {"artificial_analysis": {"intelligence_index": 30}},
+        },
         # non-numeric pricing -> not routable, skipped
         {"id": "img/diffusion", "pricing": {"prompt": "0.01", "completion": "n/a"}},
     ],
@@ -256,6 +317,7 @@ OR_DISCOVERY_BODY = {
 def test_openrouter_provider_ids_wire_market_discovery():
     # the discover hook (serve.make_discover_hook) wires offers_sync by provider_id
     from sources.openrouter import OpenRouterSource
+
     assert "openrouter_market" in OpenRouterSource.provider_ids
 
 
@@ -300,32 +362,45 @@ def test_openrouter_discovery_derives_policy_families_from_raw_model_ids():
             },
         },
         "models": {
-            "gpt-5.5": {"served_by": [
-                {"provider": "openrouter", "provider_model_id": "openai/gpt-5.5"},
-            ]},
+            "gpt-5.5": {
+                "served_by": [
+                    {"provider": "openrouter", "provider_model_id": "openai/gpt-5.5"},
+                ]
+            },
         },
     }
-    body = {"data": [
-        {"id": "openai/gpt-5.5", "pricing": {
-            "prompt": "0.000005", "completion": "0.00003"}},
-        {"id": "openai/gpt-5-mini", "pricing": {
-            "prompt": "0.00000025", "completion": "0.000002"}},
-        {"id": "meta-llama/llama-4-maverick", "pricing": {
-            "prompt": "0.0000002", "completion": "0.0000006"}},
-        {"id": "unknown/raw-family", "pricing": {
-            "prompt": "0.0000001", "completion": "0.0000001"}},
-        {"id": "qwen/qwen3-235b-a22b-2507", "pricing": {
-            "prompt": "0.0000005", "completion": "0.000001"}},
-    ]}
-    s = OpenRouterSource(catalog, env_get={"OPENROUTER_API_KEY": "sk-test"}.get,
-                         client=FakeClient({"/models": FakeResponse(200, body)}),
-                         route_stats=lambda: {})
+    body = {
+        "data": [
+            {"id": "openai/gpt-5.5", "pricing": {"prompt": "0.000005", "completion": "0.00003"}},
+            {
+                "id": "openai/gpt-5-mini",
+                "pricing": {"prompt": "0.00000025", "completion": "0.000002"},
+            },
+            {
+                "id": "meta-llama/llama-4-maverick",
+                "pricing": {"prompt": "0.0000002", "completion": "0.0000006"},
+            },
+            {
+                "id": "unknown/raw-family",
+                "pricing": {"prompt": "0.0000001", "completion": "0.0000001"},
+            },
+            {
+                "id": "qwen/qwen3-235b-a22b-2507",
+                "pricing": {"prompt": "0.0000005", "completion": "0.000001"},
+            },
+        ]
+    }
+    s = OpenRouterSource(
+        catalog,
+        env_get={"OPENROUTER_API_KEY": "sk-test"}.get,
+        client=FakeClient({"/models": FakeResponse(200, body)}),
+        route_stats=lambda: {},
+    )
 
     asyncio.run(s.pricing())
 
     offers = {o["model_family"]: o for o in s.offers_sync("openrouter_market")}
-    assert set(offers) == {
-        "gpt-5-mini", "llama-4-maverick", "raw-family", "qwen3-235b-a22b"}
+    assert set(offers) == {"gpt-5-mini", "llama-4-maverick", "raw-family", "qwen3-235b-a22b"}
     assert offers["gpt-5-mini"]["wire_model_id"] == "openai/gpt-5-mini"
     assert offers["llama-4-maverick"]["wire_model_id"] == "meta-llama/llama-4-maverick"
     assert offers["raw-family"]["wire_model_id"] == "unknown/raw-family"
@@ -355,17 +430,21 @@ def test_openrouter_discovery_rejects_negative_priced_models():
     # OpenRouter's "-1" = unpriced/variable sentinel parses to a negative price.
     # Admitting it would make the candidate win every cost-led policy (most
     # negative = "cheapest") and bill a NEGATIVE cost. Free ($0) models stay.
-    body = {"data": [
-        {"id": "z-ai/glm-5.2", "pricing": {"prompt": "0.0000004", "completion": "0.0000016"}},
-        {"id": "free/free-model", "pricing": {"prompt": "0", "completion": "0"}},
-        {"id": "junk/sentinel", "pricing": {"prompt": "-1", "completion": "-1"}},
-        {"id": "junk/neg-out", "pricing": {"prompt": "0.000001", "completion": "-0.5"}},
-    ]}
+    body = {
+        "data": [
+            {"id": "z-ai/glm-5.2", "pricing": {"prompt": "0.0000004", "completion": "0.0000016"}},
+            {"id": "free/free-model", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "junk/sentinel", "pricing": {"prompt": "-1", "completion": "-1"}},
+            {"id": "junk/neg-out", "pricing": {"prompt": "0.000001", "completion": "-0.5"}},
+        ]
+    }
     s = _or_source({"/models": FakeResponse(200, body)})
     prices = asyncio.run(s.pricing())  # populates the snapshot + offers cache
     # discovery offers: negatives gone, the $0 free model kept
-    assert {o["model_family"] for o in s.offers_sync("openrouter_market")} == \
-        {"glm-5.2", "free-model"}
+    assert {o["model_family"] for o in s.offers_sync("openrouter_market")} == {
+        "glm-5.2",
+        "free-model",
+    }
     # the curated price-enrichment list (pricing()) also drops negatives
     served = {p["served_model_id"] for p in prices}
     assert "junk/sentinel" not in served and "junk/neg-out" not in served
@@ -373,23 +452,37 @@ def test_openrouter_discovery_rejects_negative_priced_models():
 
 
 def test_openrouter_discovery_drops_models_with_no_usable_endpoints():
-    body = {"data": [
-        {"id": "~anthropic/claude-fable-latest",
-         "pricing": {"prompt": "0.00001", "completion": "0.00005"},
-         "links": {"details": "/api/v1/models/~anthropic/claude-fable-latest/endpoints"}},
-        {"id": "z-ai/glm-5.2",
-         "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
-         "links": {"details": "/api/v1/models/z-ai/glm-5.2/endpoints"}},
-    ]}
-    s = _or_source({
-        "/models": FakeResponse(200, body),
-        "/models/~anthropic/claude-fable-latest/endpoints": FakeResponse(200, {
-            "data": {"endpoints": []},
-        }),
-        "/models/z-ai/glm-5.2/endpoints": FakeResponse(200, {
-            "data": {"endpoints": [{"tag": "openrouter", "status": 0}]},
-        }),
-    })
+    body = {
+        "data": [
+            {
+                "id": "~anthropic/claude-fable-latest",
+                "pricing": {"prompt": "0.00001", "completion": "0.00005"},
+                "links": {"details": "/api/v1/models/~anthropic/claude-fable-latest/endpoints"},
+            },
+            {
+                "id": "z-ai/glm-5.2",
+                "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                "links": {"details": "/api/v1/models/z-ai/glm-5.2/endpoints"},
+            },
+        ]
+    }
+    s = _or_source(
+        {
+            "/models": FakeResponse(200, body),
+            "/models/~anthropic/claude-fable-latest/endpoints": FakeResponse(
+                200,
+                {
+                    "data": {"endpoints": []},
+                },
+            ),
+            "/models/z-ai/glm-5.2/endpoints": FakeResponse(
+                200,
+                {
+                    "data": {"endpoints": [{"tag": "openrouter", "status": 0}]},
+                },
+            ),
+        }
+    )
 
     prices = asyncio.run(s.pricing())
 
@@ -400,11 +493,17 @@ def test_openrouter_discovery_drops_models_with_no_usable_endpoints():
 
 
 def test_openrouter_endpoint_details_do_not_follow_foreign_origins():
-    body = {"data": [{
-        "id": "z-ai/glm-5.2",
-        "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
-        "links": {"details": "https://not-openrouter.example/models/z-ai/glm-5.2/endpoints"},
-    }]}
+    body = {
+        "data": [
+            {
+                "id": "z-ai/glm-5.2",
+                "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                "links": {
+                    "details": "https://not-openrouter.example/models/z-ai/glm-5.2/endpoints"
+                },
+            }
+        ]
+    }
     s = _or_source({"/models": FakeResponse(200, body)})
 
     prices = asyncio.run(s.pricing())
@@ -420,15 +519,22 @@ def test_openrouter_discovery_stamps_capability_flags_for_meets_req():
     # the core's meets_req filters on capabilities.supports_{tools,vision,...};
     # discovery must translate OpenRouter's supported_parameters into those flags
     # or the whole live long tail is unroutable for any tools/vision/json request.
-    body = {"data": [
-        {"id": "z-ai/glm-5.2", "context_length": 200000,
-         "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
-         "architecture": {"input_modalities": ["text", "image"]},
-         "supported_parameters": ["tools", "tool_choice", "response_format", "seed"]},
-        {"id": "plain/text-only",
-         "pricing": {"prompt": "0.000001", "completion": "0.000002"},
-         "supported_parameters": ["temperature"]},
-    ]}
+    body = {
+        "data": [
+            {
+                "id": "z-ai/glm-5.2",
+                "context_length": 200000,
+                "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                "architecture": {"input_modalities": ["text", "image"]},
+                "supported_parameters": ["tools", "tool_choice", "response_format", "seed"],
+            },
+            {
+                "id": "plain/text-only",
+                "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                "supported_parameters": ["temperature"],
+            },
+        ]
+    }
     s = _or_source({"/models": FakeResponse(200, body)})
     asyncio.run(s.pricing())
     offers = {o["model_family"]: o for o in s.offers_sync("openrouter_market")}
@@ -445,63 +551,107 @@ def test_openrouter_discovery_stamps_capability_flags_for_meets_req():
 
 BEDROCK_PRICE_BODY = {
     "products": {
-        "IN": {"attributes": {
-            "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
-            "usagetype": "USE1-MP:USE1_InputTokenCount-Units",
-        }},
-        "OUT": {"attributes": {
-            "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
-            "usagetype": "USE1-MP:USE1_OutputTokenCount-Units",
-        }},
+        "IN": {
+            "attributes": {
+                "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
+                "usagetype": "USE1-MP:USE1_InputTokenCount-Units",
+            }
+        },
+        "OUT": {
+            "attributes": {
+                "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
+                "usagetype": "USE1-MP:USE1_OutputTokenCount-Units",
+            }
+        },
         # Should be ignored: not on-demand token pricing.
-        "CACHE": {"attributes": {
-            "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
-            "usagetype": "USE1-MP:USE1_CacheReadInputTokenCount-Units",
-        }},
+        "CACHE": {
+            "attributes": {
+                "servicename": "Claude Opus 4.8 (Amazon Bedrock Edition)",
+                "usagetype": "USE1-MP:USE1_CacheReadInputTokenCount-Units",
+            }
+        },
     },
-    "terms": {"OnDemand": {
-        "IN": {"t": {"priceDimensions": {"d": {
-            "description": "Price per 1 million input tokens Units",
-            "pricePerUnit": {"USD": "5.0"},
-        }}}},
-        "OUT": {"t": {"priceDimensions": {"d": {
-            "description": "Million Response Tokens Regional Units",
-            "pricePerUnit": {"USD": "27.5"},
-        }}}},
-        "CACHE": {"t": {"priceDimensions": {"d": {
-            "description": "Million Cache Read Input Tokens Regional Units",
-            "pricePerUnit": {"USD": "0.5"},
-        }}}},
-    }},
+    "terms": {
+        "OnDemand": {
+            "IN": {
+                "t": {
+                    "priceDimensions": {
+                        "d": {
+                            "description": "Price per 1 million input tokens Units",
+                            "pricePerUnit": {"USD": "5.0"},
+                        }
+                    }
+                }
+            },
+            "OUT": {
+                "t": {
+                    "priceDimensions": {
+                        "d": {
+                            "description": "Million Response Tokens Regional Units",
+                            "pricePerUnit": {"USD": "27.5"},
+                        }
+                    }
+                }
+            },
+            "CACHE": {
+                "t": {
+                    "priceDimensions": {
+                        "d": {
+                            "description": "Million Cache Read Input Tokens Regional Units",
+                            "pricePerUnit": {"USD": "0.5"},
+                        }
+                    }
+                }
+            },
+        }
+    },
 }
 
 BEDROCK_GENERAL_PRICE_BODY = {
     "products": {
-        "QIN": {"attributes": {
-            "model": "Qwen3 Coder Next",
-            "provider": "Qwen",
-            "inferenceType": "Input tokens",
-            "usagetype": "USE1-qwen.qwen3-coder-next-mantle-input-tokens-standard",
-        }},
-        "QOUT": {"attributes": {
-            "model": "Qwen3 Coder Next",
-            "provider": "Qwen",
-            "inferenceType": "Output tokens",
-            "usagetype": "USE1-qwen.qwen3-coder-next-mantle-output-tokens-standard",
-        }},
+        "QIN": {
+            "attributes": {
+                "model": "Qwen3 Coder Next",
+                "provider": "Qwen",
+                "inferenceType": "Input tokens",
+                "usagetype": "USE1-qwen.qwen3-coder-next-mantle-input-tokens-standard",
+            }
+        },
+        "QOUT": {
+            "attributes": {
+                "model": "Qwen3 Coder Next",
+                "provider": "Qwen",
+                "inferenceType": "Output tokens",
+                "usagetype": "USE1-qwen.qwen3-coder-next-mantle-output-tokens-standard",
+            }
+        },
     },
-    "terms": {"OnDemand": {
-        "QIN": {"t": {"priceDimensions": {"d": {
-            "description": "$0.0005 per 1K input tokens for Qwen3 Coder Next",
-            "unit": "1K tokens",
-            "pricePerUnit": {"USD": "0.0005"},
-        }}}},
-        "QOUT": {"t": {"priceDimensions": {"d": {
-            "description": "$0.0012 per 1K output tokens for Qwen3 Coder Next",
-            "unit": "1K tokens",
-            "pricePerUnit": {"USD": "0.0012"},
-        }}}},
-    }},
+    "terms": {
+        "OnDemand": {
+            "QIN": {
+                "t": {
+                    "priceDimensions": {
+                        "d": {
+                            "description": "$0.0005 per 1K input tokens for Qwen3 Coder Next",
+                            "unit": "1K tokens",
+                            "pricePerUnit": {"USD": "0.0005"},
+                        }
+                    }
+                }
+            },
+            "QOUT": {
+                "t": {
+                    "priceDimensions": {
+                        "d": {
+                            "description": "$0.0012 per 1K output tokens for Qwen3 Coder Next",
+                            "unit": "1K tokens",
+                            "pricePerUnit": {"USD": "0.0012"},
+                        }
+                    }
+                }
+            },
+        }
+    },
 }
 
 EMPTY_PRICE_BODY = {"products": {}, "terms": {"OnDemand": {}}}
@@ -522,16 +672,19 @@ class FakeBedrockControlClient:
             },
         ]
         self.availability = availability or {}
-        self.profile_summaries = [{
-            "inferenceProfileId": "us.anthropic.claude-opus-4-8",
-            "status": "ACTIVE",
-            "models": [{
-                "modelArn": (
-                    "arn:aws:bedrock:us-east-1::foundation-model/"
-                    "anthropic.claude-opus-4-8"
-                ),
-            }],
-        }]
+        self.profile_summaries = [
+            {
+                "inferenceProfileId": "us.anthropic.claude-opus-4-8",
+                "status": "ACTIVE",
+                "models": [
+                    {
+                        "modelArn": (
+                            "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-4-8"
+                        ),
+                    }
+                ],
+            }
+        ]
 
     def list_foundation_models(self):
         return {"modelSummaries": self.model_summaries}
@@ -549,18 +702,21 @@ class FakeBedrockControlClient:
         }
 
 
-def _bedrock_price_routes(general=BEDROCK_GENERAL_PRICE_BODY,
-                          service=EMPTY_PRICE_BODY,
-                          foundation=BEDROCK_PRICE_BODY):
+def _bedrock_price_routes(
+    general=BEDROCK_GENERAL_PRICE_BODY, service=EMPTY_PRICE_BODY, foundation=BEDROCK_PRICE_BODY
+):
     routes = {}
     for offer, body in (
         ("AmazonBedrock", general),
         ("AmazonBedrockService", service),
         ("AmazonBedrockFoundationModels", foundation),
     ):
-        routes[f"/{offer}/current/region_index.json"] = FakeResponse(200, {
-            "regions": {"us-east-1": {"currentVersionUrl": f"/prices/{offer}/us-east-1.json"}},
-        })
+        routes[f"/{offer}/current/region_index.json"] = FakeResponse(
+            200,
+            {
+                "regions": {"us-east-1": {"currentVersionUrl": f"/prices/{offer}/us-east-1.json"}},
+            },
+        )
         routes[f"/prices/{offer}/us-east-1.json"] = FakeResponse(200, body)
     return routes
 
@@ -617,10 +773,8 @@ def test_bedrock_source_builds_marketplace_offers_from_models_and_prices():
         "price_out_usd_per_mtok": 1.2,
     }
     offer_by_family = {o["model_family"]: o for o in offers}
-    assert offer_by_family["claude-opus-4-8"]["wire_model_id"] == \
-        "us.anthropic.claude-opus-4-8"
-    assert offer_by_family["qwen3-coder-next"]["wire_model_id"] == \
-        "qwen.qwen3-coder-next"
+    assert offer_by_family["claude-opus-4-8"]["wire_model_id"] == "us.anthropic.claude-opus-4-8"
+    assert offer_by_family["qwen3-coder-next"]["wire_model_id"] == "qwen.qwen3-coder-next"
 
 
 def test_bedrock_source_keeps_previous_offers_when_price_refresh_fails():
@@ -653,8 +807,7 @@ def test_bedrock_source_keeps_previous_offers_when_price_refresh_fails():
     previous = source.offers_sync("bedrock_market")
     assert previous
 
-    client.routes["/prices/AmazonBedrockFoundationModels/us-east-1.json"] = \
-        FakeResponse(500, {})
+    client.routes["/prices/AmazonBedrockFoundationModels/us-east-1.json"] = FakeResponse(500, {})
 
     with pytest.raises(RuntimeError):
         asyncio.run(source.pricing())
@@ -665,11 +818,13 @@ def test_bedrock_source_filters_unavailable_account_models():
     from sources.bedrock import BedrockSource
 
     catalog = {
-        "providers": {"bedrock_market": {
-            "source": "bedrock",
-            "discovery": "marketplace",
-            "api_kind": "bedrock",
-        }},
+        "providers": {
+            "bedrock_market": {
+                "source": "bedrock",
+                "discovery": "marketplace",
+                "api_kind": "bedrock",
+            }
+        },
         "models": {
             "claude-opus-4-8": {
                 "static_quality_hint": 0.93,
@@ -687,15 +842,17 @@ def test_bedrock_source_filters_unavailable_account_models():
         catalog,
         env_get={"BEDROCK_REGION": "us-east-1"}.get,
         client=FakeClient(_bedrock_price_routes()),
-        bedrock_client=FakeBedrockControlClient(availability={
-            "anthropic.claude-opus-4-8": {
-                "modelId": "anthropic.claude-opus-4-8",
-                "agreementAvailability": {"status": "NOT_AVAILABLE"},
-                "authorizationStatus": "AUTHORIZED",
-                "entitlementAvailability": "AVAILABLE",
-                "regionAvailability": "AVAILABLE",
-            },
-        }),
+        bedrock_client=FakeBedrockControlClient(
+            availability={
+                "anthropic.claude-opus-4-8": {
+                    "modelId": "anthropic.claude-opus-4-8",
+                    "agreementAvailability": {"status": "NOT_AVAILABLE"},
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                },
+            }
+        ),
         pricing_base="https://pricing.test",
     )
 
@@ -708,6 +865,7 @@ def test_bedrock_source_filters_unavailable_account_models():
 
 def test_pushed_price_lands_in_dump_state():
     from llm_router_host import LLMRouterHost
+
     host = LLMRouterHost(
         router_path=ROOT / "core" / "router.lua",
         config_path=ROOT / "core" / "config.example.lua",
@@ -716,13 +874,22 @@ def test_pushed_price_lands_in_dump_state():
     )
     host.init()
     cat = host.catalog()
-    provider, family = next((s["provider"], f) for f, m in cat["models"].items()
-                            for s in m["served_by"])
-    pushed = src.push_prices(host, cat, [{
-        "provider_id": provider, "served_model_id": family,
-        "model_family": family,
-        "price_in_usd_per_mtok": 123.0, "price_out_usd_per_mtok": 456.0,
-    }])
+    provider, family = next(
+        (s["provider"], f) for f, m in cat["models"].items() for s in m["served_by"]
+    )
+    pushed = src.push_prices(
+        host,
+        cat,
+        [
+            {
+                "provider_id": provider,
+                "served_model_id": family,
+                "model_family": family,
+                "price_in_usd_per_mtok": 123.0,
+                "price_out_usd_per_mtok": 456.0,
+            }
+        ],
+    )
     assert pushed == 1
     ema = host.dump_state()["ema_metrics"][f"{provider}|{family}"]
     assert ema["price_in"] == 123.0 and ema["price_out"] == 456.0
@@ -753,8 +920,12 @@ def test_attach_sources_starts_and_stops_refresh_tasks(monkeypatch):
     app = create_app(host, default_profile="default")
 
     src.SOURCE_STATE.clear()
-    fake = FakeSource(prices=[], balances={"openrouter": {
-        "kind": "credits_usd", "value": 1.0, "detail": {}, "fetched_at": 1}})
+    fake = FakeSource(
+        prices=[],
+        balances={
+            "openrouter": {"kind": "credits_usd", "value": 1.0, "detail": {}, "fetched_at": 1}
+        },
+    )
     monkeypatch.setattr(providers, "build_source_registry", lambda catalog, env_get=None: [fake])
 
     serve.attach_sources(app, host)
@@ -790,15 +961,18 @@ def test_attach_sources_can_disable_singleton_work_and_closes_clients(monkeypatc
     monkeypatch.setenv("RUN_SOURCE_REFRESHERS", "0")
     monkeypatch.setenv("RUN_WALLET_KEEPER", "0")
     monkeypatch.setattr(
-        src, "start_refresh_tasks",
-        lambda *_args, **_kwargs: pytest.fail("refreshers must stay disabled"))
+        src,
+        "start_refresh_tasks",
+        lambda *_args, **_kwargs: pytest.fail("refreshers must stay disabled"),
+    )
     monkeypatch.setattr(
-        wallet_keeper, "start",
-        lambda *_args, **_kwargs: pytest.fail("keeper must stay disabled"))
+        wallet_keeper, "start", lambda *_args, **_kwargs: pytest.fail("keeper must stay disabled")
+    )
 
     app = FastAPI()
-    serve.attach_sources(app, Host(), catalog={"providers": {}, "models": {}},
-                         registry=[], closeables=[closeable])
+    serve.attach_sources(
+        app, Host(), catalog={"providers": {}, "models": {}}, registry=[], closeables=[closeable]
+    )
     with TestClient(app) as client:
         assert client.get("/not-found").status_code == 404
     assert closeable.closed is True
@@ -806,22 +980,28 @@ def test_attach_sources_can_disable_singleton_work_and_closes_clients(monkeypatc
 
 # ---- adapter error_map ------------------------------------------------------
 
+
 def test_error_map_overrides_status_classification():
     from llm_router_host import _parse_openai_response
 
     class Resp:
         status_code = 502
         text = ""
+
         def json(self):
             return {"error": "Pinned peer 1d90f467 is outside your buyer routing policy."}
 
     plain = _parse_openai_response(Resp(), 10)
-    assert plain["error_kind"] == "server_error"          # status fallback
+    assert plain["error_kind"] == "server_error"  # status fallback
 
-    mapped = _parse_openai_response(Resp(), 10, error_map={
-        "outside your buyer routing policy": "model_unavailable",
-    })
-    assert mapped["error_kind"] == "model_unavailable"     # substring map wins
+    mapped = _parse_openai_response(
+        Resp(),
+        10,
+        error_map={
+            "outside your buyer routing policy": "model_unavailable",
+        },
+    )
+    assert mapped["error_kind"] == "model_unavailable"  # substring map wins
 
 
 def test_parse_surfaces_real_upstream_message_from_openrouter_envelope():
@@ -832,22 +1012,30 @@ def test_parse_surfaces_real_upstream_message_from_openrouter_envelope():
     # through, never a context_overflow that aborts.
     from llm_router_host import _parse_openai_response
 
-    upstream = ('{"error": {"message": "Invalid \'max_output_tokens\': integer '
-                'below minimum value. Expected a value >= 16, but got 4 '
-                'instead.", "type": "invalid_request_error", "param": '
-                '"max_output_tokens", "code": "integer_below_min_value"}}')
+    upstream = (
+        '{"error": {"message": "Invalid \'max_output_tokens\': integer '
+        "below minimum value. Expected a value >= 16, but got 4 "
+        'instead.", "type": "invalid_request_error", "param": '
+        '"max_output_tokens", "code": "integer_below_min_value"}}'
+    )
 
     class Resp:
         status_code = 400
         text = ""
+
         def json(self):
-            return {"error": {"message": "Provider returned error", "code": 400,
-                              "metadata": {"raw": upstream, "provider_name": "Azure"}}}
+            return {
+                "error": {
+                    "message": "Provider returned error",
+                    "code": 400,
+                    "metadata": {"raw": upstream, "provider_name": "Azure"},
+                }
+            }
 
     r = _parse_openai_response(Resp(), 10)
-    assert "max_output_tokens" in r["error_message"]        # real reason surfaced
+    assert "max_output_tokens" in r["error_message"]  # real reason surfaced
     assert "Provider returned error" not in r["error_message"]  # not the envelope
-    assert r["error_kind"] == "bad_request"                 # falls through, not abort
+    assert r["error_kind"] == "bad_request"  # falls through, not abort
 
 
 # ---- antseed source ---------------------------------------------------------
@@ -855,32 +1043,40 @@ def test_parse_surfaces_real_upstream_message_from_openrouter_envelope():
 ANTSEED_CATALOG = {
     "providers": {
         "antseed_free": {
-            "discovery": "marketplace", "discovery_id": "antseed_free",
+            "discovery": "marketplace",
+            "discovery_id": "antseed_free",
             "base_url": "http://localhost:8377/v1",
             "market_price_cap": {"input": 0, "output": 0},
             "service_aliases": {"qwen3-235b-instruct": "qwen3-235b-a22b"},
         },
         "antseed_cheap": {
-            "discovery": "marketplace", "discovery_id": "antseed_cheap",
+            "discovery": "marketplace",
+            "discovery_id": "antseed_cheap",
             "base_url": "http://localhost:8379/v1",
             "market_price_cap": {"input": 2, "output": 10},
             "service_aliases": {"qwen3-235b-instruct": "qwen3-235b-a22b"},
         },
     },
     "models": {
-        "qwen3-235b-a22b": {"static_quality_hint": 0.90,
-                             "capabilities": {"context": 262000}, "served_by": []},
-        "claude-sonnet-4-6": {"static_quality_hint": 0.88,
-                               "capabilities": {"context": 200000}, "served_by": []},
+        "qwen3-235b-a22b": {
+            "static_quality_hint": 0.90,
+            "capabilities": {"context": 262000},
+            "served_by": [],
+        },
+        "claude-sonnet-4-6": {
+            "static_quality_hint": 0.88,
+            "capabilities": {"context": 200000},
+            "served_by": [],
+        },
     },
 }
 
 
-def _antseed_source(tmp_path, market_body=None, pins=None, observed_at=None,
-                    available="25.0"):
+def _antseed_source(tmp_path, market_body=None, pins=None, observed_at=None, available="25.0"):
     import json as _json
     from conftest import require_host_store, seed_peer_offers, seed_buyer_status
     from sources.antseed import AntSeedSource
+
     if market_body is None:
         market_body = (Path(__file__).parent / "fixtures" / "antseed_market.json").read_text()
     market = market_body if isinstance(market_body, dict) else _json.loads(market_body)
@@ -890,16 +1086,22 @@ def _antseed_source(tmp_path, market_body=None, pins=None, observed_at=None,
     seed_peer_offers(market.get("peers") or [], observed_at)
     # each buyer proxy is a session pinned to ONE peer; offers are restricted
     # to that peer (live finding: an unpinned buyer errors "no_peer_pinned")
-    default_pins = {"antseed_free": "1d90f467689d499dc435e5744b4613c3203eb0aa",
-                    "antseed_cheap": "1d90f467689d499dc435e5744b4613c3203eb0aa"}
+    default_pins = {
+        "antseed_free": "1d90f467689d499dc435e5744b4613c3203eb0aa",
+        "antseed_cheap": "1d90f467689d499dc435e5744b4613c3203eb0aa",
+    }
     for pid, peer in (pins if pins is not None else default_pins).items():
         # FUNDED by default: offers_sync now suppresses a buyer whose escrow
         # cannot cover one channel reserve (antseed.min_available_usdc), and
         # these tests are about offer admission, not funding. The funding gate
         # has its own tests below.
-        seed_buyer_status(pid, pinned_peer_id=peer,
-                          deposits_available=available,
-                          deposits_reserved="0.0", wallet_address="0x0")
+        seed_buyer_status(
+            pid,
+            pinned_peer_id=peer,
+            deposits_available=available,
+            deposits_reserved="0.0",
+            wallet_address="0x0",
+        )
     return AntSeedSource(ANTSEED_CATALOG)
 
 
@@ -909,9 +1111,9 @@ def test_antseed_offers_gate_caps_aliases_and_min_price(tmp_path):
     free = s.offers_sync("antseed_free")
     assert len(free) == 1, "only the $0 service fits the 0/0 cap"
     offer = free[0]
-    assert offer["model_family"] == "qwen3-235b-a22b"      # alias-mapped
-    assert offer["wire_model_id"] == "qwen3-235b-instruct" # wire name preserved
-    assert offer["quality_hint"] == 0.90                   # curated, injected
+    assert offer["model_family"] == "qwen3-235b-a22b"  # alias-mapped
+    assert offer["wire_model_id"] == "qwen3-235b-instruct"  # wire name preserved
+    assert offer["quality_hint"] == 0.90  # curated, injected
     assert offer["seller_endpoint"] == "http://localhost:8377/v1"
     assert offer["price_in_usd_per_mtok"] == 0
     assert offer["peer_id"], "offer carries the peer to pin per request"
@@ -926,11 +1128,14 @@ def test_antseed_offers_gate_caps_aliases_and_min_price(tmp_path):
 
 
 def test_antseed_offers_restricted_to_pinned_peer(tmp_path):
-    s = _antseed_source(tmp_path, pins={
-        "antseed_free": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c",  # sells nothing free
-        "antseed_cheap": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c",
-    })
-    assert s.offers_sync("antseed_free") == []      # peer 0329 has no $0 services
+    s = _antseed_source(
+        tmp_path,
+        pins={
+            "antseed_free": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c",  # sells nothing free
+            "antseed_cheap": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c",
+        },
+    )
+    assert s.offers_sync("antseed_free") == []  # peer 0329 has no $0 services
     cheap = {o["model_family"]: o for o in s.offers_sync("antseed_cheap")}
     # peer 0329's sonnet price, not the cheaper one on the other peer
     assert cheap["claude-sonnet-4-6"]["price_in_usd_per_mtok"] == 0.6
@@ -953,6 +1158,7 @@ def test_antseed_pricing_rows_match_offers(tmp_path):
 
 def test_canon_service_folds_separators_but_never_removes_them():
     from sources.antseed import _canon_service
+
     # every run of non-alphanumerics -> a single dash; case folded
     assert _canon_service("opus-4.8") == "opus-4-8"
     assert _canon_service("Anthropic/Claude_Opus-4.8") == "anthropic-claude-opus-4-8"
@@ -982,10 +1188,10 @@ CROSS_VENDOR_MISBINDS = [
 @pytest.mark.parametrize("wire,used_to_bind", CROSS_VENDOR_MISBINDS)
 def test_family_for_refuses_cross_vendor_wire_name(wire, used_to_bind):
     from sources.antseed import AntSeedSource
+
     cat = {
         "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
-        "models": {fam: {"served_by": [], "capabilities": {}}
-                   for _w, fam in CROSS_VENDOR_MISBINDS},
+        "models": {fam: {"served_by": [], "capabilities": {}} for _w, fam in CROSS_VENDOR_MISBINDS},
     }
     s = AntSeedSource(cat)
     assert used_to_bind in cat["models"], "the family it wrongly reached is curated"
@@ -1003,10 +1209,10 @@ def test_family_for_refuses_cross_vendor_wire_name(wire, used_to_bind):
 # and an annotation quietly deleted is exactly how this regresses, so these run
 # against config.live.lua itself, not a hand-built stand-in.
 LIVE_CROSS_VENDOR_MISBINDS = [
-    ("x-ai-glm-5.1", "glm-5.1"),                  # GLM is z-ai's, not x-ai's
+    ("x-ai-glm-5.1", "glm-5.1"),  # GLM is z-ai's, not x-ai's
     ("claude-glm-5.1", "glm-5.1"),
     ("deepseek-llama-3.3-70b", "llama-3.3-70b"),  # the naming shape of a REAL
-                                                  # distill: different weights
+    # distill: different weights
     ("openai-qwen3-coder", "qwen3-coder"),
     ("meta-mistral-large", "mistral-large"),
     ("openai-gemma-3-27b", "gemma-3-27b"),
@@ -1038,9 +1244,13 @@ def live_catalog_antseed():
     """An AntSeedSource over the catalog the router actually ships."""
     from llm_router_host import LLMRouterHost
     from sources.antseed import AntSeedSource
-    host = LLMRouterHost(router_path=ROOT / "core" / "router.lua",
-                         config_path=ROOT / "config.live.lua",
-                         metrics_path=ROOT / "metrics.live.lua", now_ms=lambda: 1)
+
+    host = LLMRouterHost(
+        router_path=ROOT / "core" / "router.lua",
+        config_path=ROOT / "config.live.lua",
+        metrics_path=ROOT / "metrics.live.lua",
+        now_ms=lambda: 1,
+    )
     cat = host.catalog()
     cfg = {"discovery": "marketplace", "discovery_id": "antseed_probe"}
     cat["providers"]["antseed_probe"] = cfg
@@ -1048,16 +1258,14 @@ def live_catalog_antseed():
 
 
 @pytest.mark.parametrize("wire,used_to_bind", LIVE_CROSS_VENDOR_MISBINDS)
-def test_live_catalog_refuses_a_foreign_vendor_claim(live_catalog_antseed, wire,
-                                                     used_to_bind):
+def test_live_catalog_refuses_a_foreign_vendor_claim(live_catalog_antseed, wire, used_to_bind):
     s, cfg = live_catalog_antseed
     assert used_to_bind in s._models, "the family it wrongly reached is curated"
     assert s._family_for(cfg, wire) is None
 
 
 @pytest.mark.parametrize("wire,family", LIVE_SAME_VENDOR_BINDS)
-def test_live_catalog_keeps_the_true_vendor_spelling(live_catalog_antseed, wire,
-                                                     family):
+def test_live_catalog_keeps_the_true_vendor_spelling(live_catalog_antseed, wire, family):
     s, cfg = live_catalog_antseed
     assert s._family_for(cfg, wire) == family
 
@@ -1067,8 +1275,7 @@ def test_live_catalog_keeps_the_true_vendor_spelling(live_catalog_antseed, wire,
 # `v`/`m`-leading ones it let through. `v4-pro` is the identical residue from the
 # production incident, reachable again the moment the wire name claims no vendor
 # (nothing then contradicts it). Generalized to the rule the comment states.
-@pytest.mark.parametrize("wire", ["v4-pro", "v3.2", "m2.7", "v4-flash",
-                                  "3-1-pro-preview"])
+@pytest.mark.parametrize("wire", ["v4-pro", "v3.2", "m2.7", "v4-flash", "3-1-pro-preview"])
 def test_bare_version_residue_never_binds(live_catalog_antseed, wire):
     s, cfg = live_catalog_antseed
     assert s._family_for(cfg, wire) is None
@@ -1077,11 +1284,16 @@ def test_bare_version_residue_never_binds(live_catalog_antseed, wire):
 # The other half of the same rule: a residue leading with a real NAME word is
 # still a name, and still binds. Losing these would trade one silent mis-route
 # for a silent loss of every bare Anthropic spelling peers sell.
-@pytest.mark.parametrize("wire,family", [
-    ("opus-4.8", "claude-opus-4-8"), ("opus-4.7", "claude-opus-4-7"),
-    ("sonnet-4.6", "claude-sonnet-4-6"), ("haiku-4.5", "claude-haiku-4-5"),
-    ("fable-5", "claude-fable-5"),
-])
+@pytest.mark.parametrize(
+    "wire,family",
+    [
+        ("opus-4.8", "claude-opus-4-8"),
+        ("opus-4.7", "claude-opus-4-7"),
+        ("sonnet-4.6", "claude-sonnet-4-6"),
+        ("haiku-4.5", "claude-haiku-4-5"),
+        ("fable-5", "claude-fable-5"),
+    ],
+)
 def test_named_residue_still_binds(live_catalog_antseed, wire, family):
     s, cfg = live_catalog_antseed
     assert s._family_for(cfg, wire) == family
@@ -1093,18 +1305,18 @@ def test_vendor_annotation_is_what_reopens_a_vendor_prefixed_spelling():
     routable under its raw wire name. Annotated, the ONE true vendor binds and
     every other is still refused."""
     from sources.antseed import AntSeedSource
+
     providers = {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}}
     cfg = providers["antseed"]
 
-    bare = AntSeedSource({"providers": providers,
-                          "models": {"glm-5.1": {"served_by": []}}})
-    assert bare._family_for(cfg, "glm-5.1") == "glm-5.1"      # no claim, no problem
-    assert bare._family_for(cfg, "z-ai-glm-5.1") is None      # unknown -> refuse
+    bare = AntSeedSource({"providers": providers, "models": {"glm-5.1": {"served_by": []}}})
+    assert bare._family_for(cfg, "glm-5.1") == "glm-5.1"  # no claim, no problem
+    assert bare._family_for(cfg, "z-ai-glm-5.1") is None  # unknown -> refuse
     assert bare._family_for(cfg, "x-ai-glm-5.1") is None
 
-    annotated = AntSeedSource({"providers": providers,
-                               "models": {"glm-5.1": {"served_by": [],
-                                                      "vendor": "z-ai"}}})
+    annotated = AntSeedSource(
+        {"providers": providers, "models": {"glm-5.1": {"served_by": [], "vendor": "z-ai"}}}
+    )
     assert annotated._family_for(cfg, "z-ai-glm-5.1") == "glm-5.1"
     assert annotated._family_for(cfg, "x-ai-glm-5.1") is None
     assert annotated._family_for(cfg, "claude-glm-5.1") is None
@@ -1114,12 +1326,16 @@ def test_vendor_annotation_accepts_a_wire_token_or_its_canonical_id():
     # `mistralai` (what a peer spells) and `mistral` (the id it resolves to) name
     # one vendor; an operator should not have to know which is which.
     from sources.antseed import AntSeedSource
+
     providers = {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}}
     cfg = providers["antseed"]
     for spelling in ("mistralai", "mistral"):
-        s = AntSeedSource({"providers": providers,
-                           "models": {"mistral-large": {"served_by": [],
-                                                        "vendor": spelling}}})
+        s = AntSeedSource(
+            {
+                "providers": providers,
+                "models": {"mistral-large": {"served_by": [], "vendor": spelling}},
+            }
+        )
         assert s._family_for(cfg, "mistralai-mistral-large") == "mistral-large"
         assert s._family_for(cfg, "meta-mistral-large") is None
 
@@ -1130,6 +1346,7 @@ def test_unrecognised_vendor_annotation_is_loud_and_inert(caplog):
     # leaves the family refusing every vendor-prefixed name. Fails SAFE, but an
     # operator has to be able to see it.
     from sources.antseed import AntSeedSource
+
     cat = {
         "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
         "models": {"glm-5.1": {"served_by": [], "vendor": "zed-ai"}},
@@ -1146,6 +1363,7 @@ def test_family_for_binds_double_prefixed_wire_name():
     # doubly-stripped `opus-4-8`. Now the index keeps the family's own name, so a
     # single strip lands exactly.
     from sources.antseed import AntSeedSource
+
     s = AntSeedSource(ANTSEED_CATALOG)
     cfg = ANTSEED_CATALOG["providers"]["antseed_cheap"]
     assert s._family_for(cfg, "anthropic-claude-sonnet-4.6") == "claude-sonnet-4-6"
@@ -1156,9 +1374,10 @@ def test_family_for_canonicalizes_vendor_prefix_and_separators():
     # A2: a peer naming a curated model with a bare/dotted form folds into the
     # curated family instead of being exposed under its raw wire name.
     from sources.antseed import AntSeedSource
+
     s = AntSeedSource(ANTSEED_CATALOG)
     cfg = ANTSEED_CATALOG["providers"]["antseed_cheap"]
-    assert s._family_for(cfg, "sonnet-4.6") == "claude-sonnet-4-6"        # bare + dotted
+    assert s._family_for(cfg, "sonnet-4.6") == "claude-sonnet-4-6"  # bare + dotted
     assert s._family_for(cfg, "claude-sonnet-4-6") == "claude-sonnet-4-6"  # exact
     assert s._family_for(cfg, "Claude_Sonnet-4.6") == "claude-sonnet-4-6"  # any separator
     assert s._family_for(cfg, "anthropic-sonnet-4-6") == "claude-sonnet-4-6"  # same vendor
@@ -1171,15 +1390,19 @@ def test_family_for_drops_ambiguous_residue():
     # auto-match a bare wire name (it would risk routing to the wrong model);
     # each family's own full name still resolves exactly.
     from sources.antseed import AntSeedSource
+
     cat = {
-        "providers": {"antseed_cheap": {"discovery": "marketplace",
-                                        "discovery_id": "antseed_cheap"}},
-        "models": {"claude-opus-4-8": {"served_by": []},
-                   "anthropic-opus-4-8": {"served_by": []}},  # both -> "opus-4-8"
+        "providers": {
+            "antseed_cheap": {"discovery": "marketplace", "discovery_id": "antseed_cheap"}
+        },
+        "models": {
+            "claude-opus-4-8": {"served_by": []},
+            "anthropic-opus-4-8": {"served_by": []},
+        },  # both -> "opus-4-8"
     }
     s = AntSeedSource(cat)
     cfg = cat["providers"]["antseed_cheap"]
-    assert s._family_for(cfg, "opus-4.8") is None                      # ambiguous -> raw
+    assert s._family_for(cfg, "opus-4.8") is None  # ambiguous -> raw
     assert s._family_for(cfg, "claude-opus-4-8") == "claude-opus-4-8"  # exact still ok
     # and the drop is LOUD: a catalog that silently unbinds a working family is
     # exactly what this has to surface
@@ -1188,15 +1411,16 @@ def test_family_for_drops_ambiguous_residue():
 
 def test_ambiguous_family_index_is_logged(caplog):
     from sources.antseed import AntSeedSource
+
     cat = {
         "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
-        "models": {"claude-opus-4-8": {"served_by": []},
-                   "anthropic-opus-4-8": {"served_by": []}},
+        "models": {"claude-opus-4-8": {"served_by": []}, "anthropic-opus-4-8": {"served_by": []}},
     }
     with caplog.at_level("WARNING", logger="unhardcoded.sources.antseed"):
         AntSeedSource(cat).snapshot_stats()
-    warned = [r for r in caplog.records
-              if "opus-4-8" in r.getMessage() and "UNBOUND" in r.getMessage()]
+    warned = [
+        r for r in caplog.records if "opus-4-8" in r.getMessage() and "UNBOUND" in r.getMessage()
+    ]
     assert warned
     # and it is THAT logger's record. Naming a logger that does not exist still
     # passes by propagation to root, so the level filter this test thinks it is
@@ -1207,6 +1431,7 @@ def test_ambiguous_family_index_is_logged(caplog):
 def test_gpt55_never_merges_with_gpt_5_5():
     # A removed separator would make these one model. They are two.
     from sources.antseed import AntSeedSource
+
     cat = {
         "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
         "models": {"gpt-5.5": {"served_by": [], "capabilities": {}}},
@@ -1238,13 +1463,20 @@ VARIANT_CASES = [
 @pytest.fixture
 def variant_source():
     from sources.antseed import AntSeedSource
+
     cat = {
         "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
         "models": {
-            "glm-5.1": {"served_by": [], "capabilities": {"context": 200000},
-                        "static_quality_hint": 0.84},
-            "claude-opus-4-8": {"served_by": [], "capabilities": {"context": 200000},
-                                "static_quality_hint": 0.93},
+            "glm-5.1": {
+                "served_by": [],
+                "capabilities": {"context": 200000},
+                "static_quality_hint": 0.84,
+            },
+            "claude-opus-4-8": {
+                "served_by": [],
+                "capabilities": {"context": 200000},
+                "static_quality_hint": 0.93,
+            },
             "gemma-3-27b": {"served_by": [], "capabilities": {"context": 96000}},
         },
     }
@@ -1252,19 +1484,21 @@ def variant_source():
 
 
 @pytest.mark.parametrize("wire,family,variant", VARIANT_CASES)
-def test_variant_gets_its_own_family_anchored_to_the_base(variant_source, wire,
-                                                          family, variant):
+def test_variant_gets_its_own_family_anchored_to_the_base(variant_source, wire, family, variant):
     s, cfg = variant_source
-    assert s._bind(cfg, wire) == {"family": family,
-                                  "base_family": family.split("@")[0],
-                                  "variant": variant}
+    assert s._bind(cfg, wire) == {
+        "family": family,
+        "base_family": family.split("@")[0],
+        "variant": variant,
+    }
 
 
 # NEVER variant-stripped: `-uncensored` and `-it` are different WEIGHTS (a fold
 # would be a correctness AND a safety bug, and prod policies name `...-it` with the
 # suffix); `-p` has no known meaning and a one-letter rule would eat real segments.
-@pytest.mark.parametrize("wire", ["glm-5.1-uncensored", "gemma-3-27b-it",
-                                  "glm-5.1-p", "glm-5.1-instruct"])
+@pytest.mark.parametrize(
+    "wire", ["glm-5.1-uncensored", "gemma-3-27b-it", "glm-5.1-p", "glm-5.1-instruct"]
+)
 def test_never_folded_suffix_stays_its_own_family(variant_source, wire):
     s, cfg = variant_source
     assert s._bind(cfg, wire) is None, "must stay exposed under its raw wire name"
@@ -1276,6 +1510,7 @@ def test_stacked_variant_markers_stay_raw(variant_source):
     keeps its raw wire name. The docstring used to say it "keeps the outer one",
     which reads as a bind that does not happen."""
     from sources.antseed import _split_variant
+
     s, cfg = variant_source
     assert _split_variant("e2ee-glm-5.1:web") == ("e2ee-glm-5.1", "web")
     assert s._bind(cfg, "e2ee-glm-5.1:web") is None
@@ -1309,15 +1544,21 @@ def test_letter_digit_boundary_is_left_to_an_alias(variant_source):
     # deliberately does not bridge — guessing there is how `gpt55` would become
     # `gpt-5.5`. The operator's service_aliases is the sanctioned bridge.
     from sources.antseed import AntSeedSource
+
     cat = {
-        "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed",
-                                  "service_aliases": {"gemma4-31b-it": "gemma-4-31b-it"}}},
+        "providers": {
+            "antseed": {
+                "discovery": "marketplace",
+                "discovery_id": "antseed",
+                "service_aliases": {"gemma4-31b-it": "gemma-4-31b-it"},
+            }
+        },
         "models": {"gemma-4-31b-it": {"served_by": [], "capabilities": {}}},
     }
     s = AntSeedSource(cat)
     cfg = cat["providers"]["antseed"]
-    assert s._family_for(cfg, "gemma4-31b-it") == "gemma-4-31b-it"     # alias bridges it
-    assert s._family_for(cfg, "gemma4-31b") is None                    # nothing guesses
+    assert s._family_for(cfg, "gemma4-31b-it") == "gemma-4-31b-it"  # alias bridges it
+    assert s._family_for(cfg, "gemma4-31b") is None  # nothing guesses
     # and the alias reaches through a variant marker too
     assert s._family_for(cfg, "gemma4-31b-it-fast") == "gemma-4-31b-it@fast"
 
@@ -1332,33 +1573,50 @@ def test_antseed_drops_offer_when_cached_input_exceeds_input(tmp_path):
     # cachedInput 1.2 > input 0.54) look like "antseed is broken".
     peer = "aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44"
     body = {
-        "peers": [{
-            "peerId": peer,
-            "providers": ["openai"],
-            "maxConcurrency": 4,
-            "lastSeen": 1,
-            "providerPricing": {"openai": {"services": {
-                # valid: no cached price → admissible (under antseed_cheap cap)
-                "qwen3-235b-instruct": {"inputUsdPerMillion": 1.0,
-                                        "outputUsdPerMillion": 2.0},
-                # malformed: cachedInput 1.2 > input 0.54 → buyer rejects it
-                "claude-sonnet-4-6": {"inputUsdPerMillion": 0.54,
-                                      "outputUsdPerMillion": 2.7,
-                                      "cachedInputUsdPerMillion": 1.2},
-            }}},
-        }],
+        "peers": [
+            {
+                "peerId": peer,
+                "providers": ["openai"],
+                "maxConcurrency": 4,
+                "lastSeen": 1,
+                "providerPricing": {
+                    "openai": {
+                        "services": {
+                            # valid: no cached price → admissible (under antseed_cheap cap)
+                            "qwen3-235b-instruct": {
+                                "inputUsdPerMillion": 1.0,
+                                "outputUsdPerMillion": 2.0,
+                            },
+                            # malformed: cachedInput 1.2 > input 0.54 → buyer rejects it
+                            "claude-sonnet-4-6": {
+                                "inputUsdPerMillion": 0.54,
+                                "outputUsdPerMillion": 2.7,
+                                "cachedInputUsdPerMillion": 1.2,
+                            },
+                        }
+                    }
+                },
+            }
+        ],
     }
     s = _antseed_source(tmp_path, market_body=body, pins={"antseed_cheap": peer})
     fams = {o["model_family"] for o in s.offers_sync("antseed_cheap")}
-    assert "qwen3-235b-a22b" in fams           # valid offer kept (alias-mapped)
-    assert "claude-sonnet-4-6" not in fams     # malformed cached price → dropped
+    assert "qwen3-235b-a22b" in fams  # valid offer kept (alias-mapped)
+    assert "claude-sonnet-4-6" not in fams  # malformed cached price → dropped
     assert s.snapshot_stats()["rejected_by_buyer"] == 1
 
 
 def _rep_peer(pid, rep, service="qwen3-235b-instruct"):
-    d = {"peerId": pid, "providers": ["openai"], "lastSeen": 1,
-         "providerPricing": {"openai": {"services": {
-             service: {"inputUsdPerMillion": 1.0, "outputUsdPerMillion": 2.0}}}}}
+    d = {
+        "peerId": pid,
+        "providers": ["openai"],
+        "lastSeen": 1,
+        "providerPricing": {
+            "openai": {
+                "services": {service: {"inputUsdPerMillion": 1.0, "outputUsdPerMillion": 2.0}}
+            }
+        },
+    }
     if rep is not None:
         d["onChainReputationScore"] = rep
     return d
@@ -1366,37 +1624,41 @@ def _rep_peer(pid, rep, service="qwen3-235b-instruct"):
 
 def test_antseed_offer_carries_onchain_reputation(tmp_path):
     peer = "aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44"
-    s = _antseed_source(tmp_path, market_body={"peers": [_rep_peer(peer, 73.5)]},
-                        pins={"antseed_cheap": peer})
+    s = _antseed_source(
+        tmp_path, market_body={"peers": [_rep_peer(peer, 73.5)]}, pins={"antseed_cheap": peer}
+    )
     offer = s.offers_sync("antseed_cheap")[0]
-    assert offer["model_family"] == "qwen3-235b-a22b"   # alias-mapped
-    assert offer["reputation_score"] == 73.5            # carried from the dump
+    assert offer["model_family"] == "qwen3-235b-a22b"  # alias-mapped
+    assert offer["reputation_score"] == 73.5  # carried from the dump
 
 
 def test_antseed_reputation_absent_is_none_not_zero(tmp_path):
     # cold-start: an unreported reputation must stay None (never coerced to 0,
     # which a `>= floor` gate would wrongly exclude).
     peer = "aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44"
-    s = _antseed_source(tmp_path, market_body={"peers": [_rep_peer(peer, None)]},
-                        pins={"antseed_cheap": peer})
+    s = _antseed_source(
+        tmp_path, market_body={"peers": [_rep_peer(peer, None)]}, pins={"antseed_cheap": peer}
+    )
     assert s.offers_sync("antseed_cheap")[0]["reputation_score"] is None
 
 
 def test_antseed_reputation_min_drops_low_keeps_unrated(tmp_path, monkeypatch):
     import settings
+
     monkeypatch.setattr(settings, "_overrides", {"antseed.reputation_min": 50.0})
     lo, hi, nul = "11" * 20, "22" * 20, "33" * 20
     body = {"peers": [_rep_peer(lo, 30), _rep_peer(hi, 80), _rep_peer(nul, None)]}
     s = _antseed_source(tmp_path, market_body=body, pins={})  # unpinned -> all peers
     peers = {o["peer_id"] for o in s.offers_sync("antseed_cheap")}
-    assert lo not in peers            # known-and-below-floor -> dropped
-    assert hi in peers                # above floor -> kept
-    assert nul in peers               # unrated -> kept (cold-start safe)
+    assert lo not in peers  # known-and-below-floor -> dropped
+    assert hi in peers  # above floor -> kept
+    assert nul in peers  # unrated -> kept (cold-start safe)
     assert s.snapshot_stats()["rejected_by_reputation"] == 1
 
 
 def test_reputation_min_knob_registered_under_antseed():
     import settings
+
     knobs = {k["key"]: k for k in settings.current()}
     k = knobs.get("antseed.reputation_min")
     assert k is not None and k["provider"] == "antseed" and k["default"] == 0
@@ -1404,10 +1666,12 @@ def test_reputation_min_knob_registered_under_antseed():
 
 def test_antseed_denylist_excludes_peer(tmp_path, monkeypatch):
     import settings
+
     a, b = "11" * 20, "22" * 20
     monkeypatch.setattr(settings, "_overrides", {"antseed.peer_denylist": [a]})
-    s = _antseed_source(tmp_path, pins={},
-                        market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]})
+    s = _antseed_source(
+        tmp_path, pins={}, market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]}
+    )
     peers = {o["peer_id"] for o in s.offers_sync("antseed_cheap")}
     assert a not in peers and b in peers
     assert s.snapshot_stats()["denied"] == 1
@@ -1415,26 +1679,30 @@ def test_antseed_denylist_excludes_peer(tmp_path, monkeypatch):
 
 def test_antseed_allowlist_restricts_to_members(tmp_path, monkeypatch):
     import settings
+
     a, b = "11" * 20, "22" * 20
     monkeypatch.setattr(settings, "_overrides", {"antseed.peer_allowlist": [a]})
-    s = _antseed_source(tmp_path, pins={},
-                        market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]})
+    s = _antseed_source(
+        tmp_path, pins={}, market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]}
+    )
     peers = {o["peer_id"] for o in s.offers_sync("antseed_cheap")}
     assert a in peers and b not in peers
 
 
 def test_antseed_empty_allow_deny_is_noop(tmp_path):
     a, b = "11" * 20, "22" * 20
-    s = _antseed_source(tmp_path, pins={},
-                        market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]})
+    s = _antseed_source(
+        tmp_path, pins={}, market_body={"peers": [_rep_peer(a, None), _rep_peer(b, None)]}
+    )
     assert {a, b} <= {o["peer_id"] for o in s.offers_sync("antseed_cheap")}
 
 
 def test_settings_list_knob_coerces_csv_dedupes_and_validates():
     import settings
+
     assert settings._coerce("antseed.peer_denylist", "a, b ,a,, c") == ["a", "b", "c"]
     assert settings._coerce("antseed.peer_denylist", ["x", "x", "y"]) == ["x", "y"]
-    assert settings._coerce("antseed.peer_denylist", 5) is None      # wrong shape
+    assert settings._coerce("antseed.peer_denylist", 5) is None  # wrong shape
     knobs = {k["key"]: k for k in settings.current()}
     assert knobs["antseed.peer_allowlist"]["type"] == "list"
     assert knobs["antseed.peer_allowlist"]["default"] == []
@@ -1442,6 +1710,7 @@ def test_settings_list_knob_coerces_csv_dedupes_and_validates():
 
 def test_settings_validate_and_write_list_roundtrip(host_store_clean):
     import settings
+
     settings.reload()
     new, errs = settings.validate_and_write({"antseed.peer_denylist": "p1, p2, p1"})
     assert errs == [] and new["antseed.peer_denylist"] == ["p1", "p2"]
@@ -1461,6 +1730,7 @@ def test_antseed_stale_market_returns_no_offers(tmp_path):
 
 # ---- the funds tourniquet (offers_sync) --------------------------------------
 
+
 def test_offers_suppressed_when_escrow_cannot_cover_one_channel_reserve(tmp_path):
     """Opening a payment channel RESERVES ~1 USDC, so below one reserve every
     routed call 402s `insufficient_deposits` — prod burned 5,432 attempts in 24h
@@ -1468,7 +1738,8 @@ def test_offers_suppressed_when_escrow_cannot_cover_one_channel_reserve(tmp_path
     request on a certain failure AND poisons the peer's reliability score, so the
     provider is suppressed instead."""
     import settings
-    s = _antseed_source(tmp_path, available="0.231")   # the live prod reading
+
+    s = _antseed_source(tmp_path, available="0.231")  # the live prod reading
     assert float(settings.get("antseed.min_available_usdc")) == 1.1
     assert s.offers_sync("antseed_cheap") == []
     stats = s.snapshot_stats()
@@ -1495,10 +1766,16 @@ def test_funds_gate_fails_OPEN_when_the_status_is_missing(tmp_path):
 
 def test_funds_gate_fails_OPEN_when_the_status_is_unparseable(tmp_path):
     from conftest import seed_buyer_status
+
     _antseed_source(tmp_path)
-    seed_buyer_status("antseed_cheap", pinned_peer_id=None,
-                      deposits_available="not-a-number", deposits_reserved="0")
+    seed_buyer_status(
+        "antseed_cheap",
+        pinned_peer_id=None,
+        deposits_available="not-a-number",
+        deposits_reserved="0",
+    )
     from sources.antseed import AntSeedSource
+
     s = AntSeedSource(ANTSEED_CATALOG)
     assert s.offers_sync("antseed_cheap")
     assert s.snapshot_stats()["suppressed_no_funds"] == 0
@@ -1506,6 +1783,7 @@ def test_funds_gate_fails_OPEN_when_the_status_is_unparseable(tmp_path):
 
 def test_funds_gate_fails_OPEN_when_the_store_is_unreadable(tmp_path, monkeypatch):
     import host_store
+
     s = _antseed_source(tmp_path)
     monkeypatch.setattr(host_store, "buyer_status", lambda pid: None)
     assert s.offers_sync("antseed_cheap"), "a store error must not kill routing"
@@ -1524,6 +1802,7 @@ def test_dropped_unmapped_stat_is_gone(tmp_path):
 
 # ---- wedge detection + stats surfacing ---------------------------------------
 
+
 def test_wallet_health_flags_a_wedged_provider(tmp_path, caplog):
     """Offers were ranked, yet every routed attempt failed. The funds gate cannot
     see that (the escrow is healthy), so it gets its own flag: a dead proxy, a
@@ -1536,10 +1815,12 @@ def test_wallet_health_flags_a_wedged_provider(tmp_path, caplog):
     catching it, and a second buyer proxy's attempts were invisible."""
     from sources.antseed import WEDGE_CONSECUTIVE_FAILURES
     from conftest import seed_route_obs
+
     s = _antseed_source(tmp_path)
     s.offers_sync("antseed_cheap")
-    seed_route_obs("antseed_cheap", "qwen3-235b-a22b", "peerA", ok=False,
-                   n=WEDGE_CONSECUTIVE_FAILURES)
+    seed_route_obs(
+        "antseed_cheap", "qwen3-235b-a22b", "peerA", ok=False, n=WEDGE_CONSECUTIVE_FAILURES
+    )
     with caplog.at_level("WARNING"):
         assert s._refresh_wallet_health() == "wedged"
     assert "antseed wedged" in caplog.text
@@ -1553,16 +1834,19 @@ def test_wallet_health_reads_every_buyer_proxy_not_just_the_source_name(tmp_path
     forever and the source would report `unknown`."""
     from sources.antseed import WEDGE_CONSECUTIVE_FAILURES
     from conftest import seed_route_obs
+
     s = _antseed_source(tmp_path)
     s.offers_sync("antseed_cheap")
     # Nothing under `antseed` (the source name); everything under a real proxy.
-    seed_route_obs("antseed_free", "qwen3-235b-a22b", "peerA", ok=False,
-                   n=WEDGE_CONSECUTIVE_FAILURES)
+    seed_route_obs(
+        "antseed_free", "qwen3-235b-a22b", "peerA", ok=False, n=WEDGE_CONSECUTIVE_FAILURES
+    )
     assert s._refresh_wallet_health() == "wedged"
 
 
 def test_wallet_health_is_ok_when_some_attempts_succeed(tmp_path):
     from conftest import seed_route_obs
+
     s = _antseed_source(tmp_path)
     s.offers_sync("antseed_cheap")
     seed_route_obs("antseed_cheap", "qwen3-235b-a22b", "peerA", ok=False, n=9)
@@ -1575,10 +1859,12 @@ def test_wallet_health_does_not_blame_a_suppressed_provider(tmp_path):
     # blamed on us handing out unpayable routes.
     from sources.antseed import WEDGE_CONSECUTIVE_FAILURES
     from conftest import seed_route_obs
+
     s = _antseed_source(tmp_path, available="0.1")
     s.offers_sync("antseed_cheap")
-    seed_route_obs("antseed_cheap", "qwen3-235b-a22b", "peerA", ok=False,
-                   n=WEDGE_CONSECUTIVE_FAILURES)
+    seed_route_obs(
+        "antseed_cheap", "qwen3-235b-a22b", "peerA", ok=False, n=WEDGE_CONSECUTIVE_FAILURES
+    )
     assert s._refresh_wallet_health() == "suppressed"
 
 
@@ -1589,6 +1875,7 @@ def test_suppression_is_a_current_state_not_a_lifetime_counter(tmp_path):
     problem — when the real cause was staleness or an idle hour. The counter is
     still there (it counts), but the classification reads the flag."""
     from conftest import seed_buyer_status
+
     s = _antseed_source(tmp_path, available="0.1")
     s.offers_sync("antseed_cheap")
     assert s.snapshot_stats()["suppressed_no_funds"] == 1
@@ -1596,12 +1883,14 @@ def test_suppression_is_a_current_state_not_a_lifetime_counter(tmp_path):
 
     # The escrow recovers and the provider goes quiet. The lifetime counter is
     # unchanged, so the old code kept saying "suppressed" forever.
-    seed_buyer_status("antseed_cheap", pinned_peer_id="peerA",
-                      deposits_available="25.0", deposits_reserved="0.0")
-    seed_buyer_status("antseed_free", pinned_peer_id="peerA",
-                      deposits_available="25.0", deposits_reserved="0.0")
+    seed_buyer_status(
+        "antseed_cheap", pinned_peer_id="peerA", deposits_available="25.0", deposits_reserved="0.0"
+    )
+    seed_buyer_status(
+        "antseed_free", pinned_peer_id="peerA", deposits_available="25.0", deposits_reserved="0.0"
+    )
     s.offers_sync("antseed_cheap")
-    s._stats["offers"] = 0                       # ranked nothing this tick
+    s._stats["offers"] = 0  # ranked nothing this tick
     assert s.snapshot_stats()["suppressed_no_funds"] == 1, "the counter still counts"
     assert s._refresh_wallet_health() == "idle", "but the diagnosis is current"
 
@@ -1610,6 +1899,7 @@ def test_refresh_once_surfaces_source_stats(tmp_path):
     """snapshot_stats() had no non-test caller. It rides the same refresh tick as
     `balances`, which is what puts it on /x/runtime."""
     import sources as src
+
     src.SOURCE_STATE.clear()
     s = _antseed_source(tmp_path)
     asyncio.run(src.refresh_once(FakeHost(), ANTSEED_CATALOG, s))
@@ -1620,6 +1910,7 @@ def test_refresh_once_surfaces_source_stats(tmp_path):
 
 
 # ---- credits push ------------------------------------------------------------
+
 
 class _CreditHost:
     """Records update_metrics writes — the boundary sources.push_credits uses."""
@@ -1633,40 +1924,52 @@ class _CreditHost:
 
 def test_push_credits_publishes_escrow_into_the_engine_credits_slot():
     import sources as src
+
     h = _CreditHost()
-    n = src.push_credits(h, {"antseed": {
-        "kind": "deposits_usdc", "value": 12.5, "detail": {}, "fetched_at": 1}})
+    n = src.push_credits(
+        h, {"antseed": {"kind": "deposits_usdc", "value": 12.5, "detail": {}, "fetched_at": 1}}
+    )
     assert n == 1
-    assert h.metrics[("__credits", "antseed")] == {
-        "free_credits_remaining_usd": 12.5}
+    assert h.metrics[("__credits", "antseed")] == {"free_credits_remaining_usd": 12.5}
 
 
 def test_push_credits_ignores_quota_windows_and_missing_values():
     # A subscription's used-FRACTION is not a dollar balance; publishing it as
     # credits would compare a ratio against a USD floor.
     import sources as src
+
     h = _CreditHost()
-    assert src.push_credits(h, {
-        "openai_codex": {"kind": "quota_window", "value": 0.8, "detail": {}},
-        "openrouter": {"kind": "credits_usd", "value": None, "detail": {}},
-        "x": {"kind": "credits_usd", "value": True, "detail": {}},
-    }) == 0
+    assert (
+        src.push_credits(
+            h,
+            {
+                "openai_codex": {"kind": "quota_window", "value": 0.8, "detail": {}},
+                "openrouter": {"kind": "credits_usd", "value": None, "detail": {}},
+                "x": {"kind": "credits_usd", "value": True, "detail": {}},
+            },
+        )
+        == 0
+    )
     assert h.metrics == {}
 
 
 def test_refresh_once_pushes_credits_every_tick(tmp_path):
     import sources as src
     from conftest import seed_buyer_status
+
     src.SOURCE_STATE.clear()
     s = _antseed_source(tmp_path)
-    seed_buyer_status("antseed_free", pinned_peer_id=None,
-                      deposits_available="3.25", deposits_reserved="0.0",
-                      wallet_address="0x0")
+    seed_buyer_status(
+        "antseed_free",
+        pinned_peer_id=None,
+        deposits_available="3.25",
+        deposits_reserved="0.0",
+        wallet_address="0x0",
+    )
     h = _CreditHost()
     h.catalog = lambda: ANTSEED_CATALOG
     asyncio.run(src.refresh_once(h, ANTSEED_CATALOG, s))
-    assert h.metrics[("__credits", "antseed_free")]["free_credits_remaining_usd"] \
-        == 3.25
+    assert h.metrics[("__credits", "antseed_free")]["free_credits_remaining_usd"] == 3.25
     assert src.SOURCE_STATE["antseed"]["credits_pushed"] >= 1
     src.SOURCE_STATE.clear()
 
@@ -1675,11 +1978,11 @@ def test_seed_credits_reads_only_durable_state(tmp_path):
     # Cold start must not depend on the network: credits_seed() reads the
     # buyer_status row the sidecar already wrote, nothing else.
     import sources as src
+
     s = _antseed_source(tmp_path)
     h = _CreditHost()
-    assert src.seed_credits(h, [s]) == 2         # both pinned buyer proxies
-    assert h.metrics[("__credits", "antseed_free")]["free_credits_remaining_usd"] \
-        == 25.0
+    assert src.seed_credits(h, [s]) == 2  # both pinned buyer proxies
+    assert h.metrics[("__credits", "antseed_free")]["free_credits_remaining_usd"] == 25.0
 
 
 def test_seed_credits_never_raises_on_a_broken_source():
@@ -1696,9 +1999,11 @@ def test_seed_credits_never_raises_on_a_broken_source():
 
 def test_antseed_balances_from_status_files(tmp_path):
     from conftest import seed_buyer_status
+
     s = _antseed_source(tmp_path)
-    seed_buyer_status("antseed_free", deposits_available="1.5",
-                      deposits_reserved="0.2", wallet_address="0x7C39")
+    seed_buyer_status(
+        "antseed_free", deposits_available="1.5", deposits_reserved="0.2", wallet_address="0x7C39"
+    )
     balances = asyncio.run(s.balances())
     b = balances["antseed_free"]
     assert b["kind"] == "deposits_usdc" and b["value"] == 1.5
@@ -1719,9 +2024,12 @@ def test_a_missing_or_stale_status_publishes_zero_credits_rather_than_nothing(ho
     import host_store
     from conftest import require_host_store, seed_buyer_status
     from sources.antseed import AntSeedSource, STALE_AFTER_S
+
     require_host_store()
-    catalog = {"providers": {"antseed": {
-        "discovery": "marketplace", "discovery_id": "antseed"}}, "models": {}}
+    catalog = {
+        "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
+        "models": {},
+    }
     s = AntSeedSource(catalog)
 
     # No row at all.
@@ -1732,11 +2040,14 @@ def test_a_missing_or_stale_status_publishes_zero_credits_rather_than_nothing(ho
     # A row the sidecar stopped updating, still reporting a healthy escrow.
     seed_buyer_status("antseed", deposits_available="42.0", deposits_reserved="0.0")
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
-                     (int((_time.time() - STALE_AFTER_S - 60) * 1000), "antseed"))
+        conn.execute(
+            "UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
+            (int((_time.time() - STALE_AFTER_S - 60) * 1000), "antseed"),
+        )
     out = asyncio.run(s.balances())
-    assert out["antseed"]["value"] == 0.0, \
+    assert out["antseed"]["value"] == 0.0, (
         "a stale row must not publish the escrow it happens to remember"
+    )
     assert out["antseed"]["detail"]["reason"] == "stale buyer_status"
 
     # ...and a fresh row publishes the truth again.
@@ -1754,22 +2065,28 @@ def test_credits_seed_skips_a_stale_row_so_the_cold_start_gate_stays_closed(host
     import host_store
     from conftest import require_host_store, seed_buyer_status
     from sources.antseed import AntSeedSource, STALE_AFTER_S
+
     require_host_store()
-    catalog = {"providers": {"antseed": {
-        "discovery": "marketplace", "discovery_id": "antseed"}}, "models": {}}
+    catalog = {
+        "providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed"}},
+        "models": {},
+    }
     s = AntSeedSource(catalog)
 
     seed_buyer_status("antseed", deposits_available="12.5", deposits_reserved="1.0")
     assert s.credits_seed() == {"antseed": 12.5}
 
     with host_store._get_pool().connection() as conn:
-        conn.execute("UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
-                     (int((_time.time() - STALE_AFTER_S - 1) * 1000), "antseed"))
+        conn.execute(
+            "UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
+            (int((_time.time() - STALE_AFTER_S - 1) * 1000), "antseed"),
+        )
     assert s.credits_seed() == {}, "a stale row must not seed the gate open"
 
 
 def test_wallet_rpc_url_default_and_disable(monkeypatch):
     from sources import antseed as a
+
     monkeypatch.delenv("ANTSEED_WALLET_RPC_URL", raising=False)
     assert a._wallet_rpc_url() == a._DEFAULT_BASE_RPC
     monkeypatch.setenv("ANTSEED_WALLET_RPC_URL", "")  # copied template -> still default
@@ -1783,6 +2100,7 @@ def test_wallet_rpc_url_default_and_disable(monkeypatch):
 
 def test_fetch_chain_balances_rejects_bad_address():
     from sources import antseed as a
+
     # a short/non-0x address never triggers a network call (returns {} offline).
     assert asyncio.run(a._fetch_chain_balances(a._DEFAULT_BASE_RPC, "0x7C39")) == {}
     assert asyncio.run(a._fetch_chain_balances(a._DEFAULT_BASE_RPC, "")) == {}
@@ -1790,22 +2108,32 @@ def test_fetch_chain_balances_rejects_bad_address():
 
 def test_fetch_chain_balances_parses_eth_and_usdc(monkeypatch):
     from sources import antseed as a
+
     addr = "0x" + "ab" * 20  # valid 42-char address
 
     class _Resp:
-        def raise_for_status(self): pass
+        def raise_for_status(self):
+            pass
+
         def json(self):
             # 1 ETH (1e18 wei) and 12.5 USDC (12_500_000 at 6 decimals).
-            return [{"id": 1, "result": hex(10 ** 18)},
-                    {"id": 2, "result": hex(12_500_000)}]
+            return [{"id": 1, "result": hex(10**18)}, {"id": 2, "result": hex(12_500_000)}]
 
     class _Client:
-        def __init__(self, *a_, **k_): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *a_): return False
-        async def post(self, url, json=None): return _Resp()
+        def __init__(self, *a_, **k_):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a_):
+            return False
+
+        async def post(self, url, json=None):
+            return _Resp()
 
     import httpx as _httpx  # the helper does its own `import httpx`; patch the module
+
     monkeypatch.setattr(_httpx, "AsyncClient", _Client)
     out = asyncio.run(a._fetch_chain_balances("https://rpc", addr))
     assert out == {"wallet_eth": 1.0, "wallet_usdc": "12.500000"}
@@ -1814,12 +2142,18 @@ def test_fetch_chain_balances_parses_eth_and_usdc(monkeypatch):
 def test_balances_enriched_with_wallet_chain(tmp_path, monkeypatch):
     from conftest import seed_buyer_status
     from sources import antseed as a
+
     s = _antseed_source(tmp_path)
-    seed_buyer_status("antseed_free", deposits_available="1.5",
-                      deposits_reserved="0.0", wallet_address="0x" + "cd" * 20)
+    seed_buyer_status(
+        "antseed_free",
+        deposits_available="1.5",
+        deposits_reserved="0.0",
+        wallet_address="0x" + "cd" * 20,
+    )
 
     async def _fake(rpc, address):
         return {"wallet_usdc": 7.0, "wallet_eth": 0.0}
+
     monkeypatch.setattr(a, "_fetch_chain_balances", _fake)
     monkeypatch.setenv("ANTSEED_WALLET_RPC_URL", a._DEFAULT_BASE_RPC)
 
@@ -1842,6 +2176,7 @@ def test_served_pairs_includes_marketplace_families():
 def test_discover_hook_serves_antseed_offers(tmp_path):
     s = _antseed_source(tmp_path)
     import serve
+
     hook = serve.make_discover_hook([s])
     r = hook("antseed_free")
     assert r["ok"] is True
@@ -1852,7 +2187,8 @@ def test_discover_hook_serves_antseed_offers(tmp_path):
     # the discovery TTL — a router that starts before the first market dump
     # would otherwise serve no antseed offers until the TTL expires)
     import host_store
-    host_store.truncate_all_for_tests()        # empty the market book
+
+    host_store.truncate_all_for_tests()  # empty the market book
     r2 = hook("antseed_free")
     assert r2["ok"] is False and "no offers" in r2["error"]
 
@@ -1890,18 +2226,22 @@ def test_discover_hook_returns_raw_offer_prices_without_mutating_raw():
 
 # ---- codex passive source ---------------------------------------------------
 
+
 def test_codex_source_aggregates_signals_into_quota_balance():
     from sources.codex import CodexSource
+
     src.SOURCE_STATE.clear()
     s = CodexSource("openai")
     now = int(time.time())
-    s.ingest("openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "37.5"}, "ts": now})
+    s.ingest(
+        "openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "37.5"}, "ts": now}
+    )
     s.ingest("openai", {"status": 429, "headers": {}, "ts": now})
     balances = asyncio.run(s.balances())
     b = balances["openai"]
     assert b["kind"] == "quota_window"
-    assert b["value"] == 0.375                      # parsed *used-percent header / 100
-    assert b["detail"]["recent_429_count"] == 1     # 429 within the recent window
+    assert b["value"] == 0.375  # parsed *used-percent header / 100
+    assert b["detail"]["recent_429_count"] == 1  # 429 within the recent window
     assert b["detail"]["last_429_at"] == now
     # passive sources publish synchronously — no refresh task exists for them
     assert src.SOURCE_STATE["codex"]["balances"]["openai"]["kind"] == "quota_window"
@@ -1909,11 +2249,12 @@ def test_codex_source_aggregates_signals_into_quota_balance():
 
 def test_codex_source_without_parseable_headers_has_none_value():
     from sources.codex import CodexSource
+
     src.SOURCE_STATE.clear()
     s = CodexSource("openai")
     s.ingest("openai", {"status": 200, "headers": {}, "ts": 1})
     b = asyncio.run(s.balances())["openai"]
-    assert b["value"] is None                       # honest: unknown fraction
+    assert b["value"] is None  # honest: unknown fraction
     assert b["detail"]["recent_429_count"] == 0
 
 
@@ -1921,11 +2262,12 @@ def test_build_source_registry_adds_codex_for_openai_codex_api_kind():
     cat = {"providers": {"openai_codex": {"api_kind": "openai_codex"}}, "models": {}}
     reg = providers.build_source_registry(cat)
     assert [s.name for s in reg] == ["codex"]
-    assert reg[0].poll_interval_s == 30             # local self-refresh tick (no endpoint probe)
+    assert reg[0].poll_interval_s == 30  # local self-refresh tick (no endpoint probe)
 
 
 def test_codex_scarcity_prices_ramp():
     from sources.codex import CodexSource
+
     src.SOURCE_STATE.clear()
     host = FakeHost()
     s = CodexSource("openai")
@@ -1940,17 +2282,20 @@ def test_codex_scarcity_prices_ramp():
     now = int(time.time())
     # 0% used (below demote start): price stays 0
     s.ingest("openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "0"}, "ts": now})
-    assert last_prices() == {"gpt-5.5": (0.0, 0.0),
-                              "gpt-5.3-codex-spark": (0.0, 0.0)}
+    assert last_prices() == {"gpt-5.5": (0.0, 0.0), "gpt-5.3-codex-spark": (0.0, 0.0)}
 
     # 75% used with start=0.5: halfway up the ramp -> 2.5 / 12.5
     host.pushed.clear()
-    s.ingest("openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "75"}, "ts": now})
+    s.ingest(
+        "openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "75"}, "ts": now}
+    )
     assert last_prices()["gpt-5.5"] == (2.5, 12.5)
 
     # 100%: full imputed price 5 / 25
     host.pushed.clear()
-    s.ingest("openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "100"}, "ts": now})
+    s.ingest(
+        "openai", {"status": 200, "headers": {"x-codex-primary-used-percent": "100"}, "ts": now}
+    )
     assert last_prices()["gpt-5.5"] == (5.0, 25.0)
 
     # header back to 0 (and no recent 429s): price decays back DOWN to 0
@@ -1961,6 +2306,7 @@ def test_codex_scarcity_prices_ramp():
 
 def test_quota_demotion_sheds_codex_from_cheap_bands():
     from llm_router_host import LLMRouterHost
+
     host = LLMRouterHost(
         router_path=ROOT / "core" / "router.lua",
         config_path=ROOT / "config.live.lua",
@@ -1972,26 +2318,30 @@ def test_quota_demotion_sheds_codex_from_cheap_bands():
     # No tiers: a caller expresses its own price ceiling in its policy
     # (cmp price_out <= cap). Same scarcity mechanism, now per-call.
     def policy(cap):
-        return ["policy",
-                ["and", ["meets_req"], ["not", ["is", "disabled"]],
-                 ["cmp", "price_out", "le", cap]],
-                ["neg", ["normalize", ["field", "price_in"]]],
-                ["argmax"], ["id"], ["always", {"action": "next_candidate"}]]
+        return [
+            "policy",
+            ["and", ["meets_req"], ["not", ["is", "disabled"]], ["cmp", "price_out", "le", cap]],
+            ["neg", ["normalize", ["field", "price_in"]]],
+            ["argmax"],
+            ["id"],
+            ["always", {"action": "next_candidate"}],
+        ]
 
     def pairs(cap):
         ranked, _ = host.rank({"policy_ir": policy(cap), "requirements": {"context": 8000}})
         return [(r["candidate"]["provider_id"], r["candidate"]["model_family"]) for r in ranked]
 
-    assert ("openai_codex", "gpt-5.3-codex-spark") in pairs(5)   # free quota: under a $5 ceiling
+    assert ("openai_codex", "gpt-5.3-codex-spark") in pairs(5)  # free quota: under a $5 ceiling
     # quota exhausted: imputed full price on every codex family (gpt-5.5 is the
     # codex ROUTE of the unified family; spark is its own family)
     for fam in ("gpt-5.5", "gpt-5.3-codex-spark"):
         host.update_metrics("openai_codex", fam, {"price_in": 5.0, "price_out": 25.0})
-    assert ("openai_codex", "gpt-5.3-codex-spark") not in pairs(5)   # $25 out > $5 ceiling
-    assert ("openai_codex", "gpt-5.5") in pairs(25)                  # admitted under a $25 ceiling
+    assert ("openai_codex", "gpt-5.3-codex-spark") not in pairs(5)  # $25 out > $5 ceiling
+    assert ("openai_codex", "gpt-5.5") in pairs(25)  # admitted under a $25 ceiling
 
 
 # ---- full-market book (dashboard) -----------------------------------------
+
 
 def test_antseed_market_book_full_market_with_tradability(tmp_path):
     s = _antseed_source(tmp_path)
@@ -2017,15 +2367,25 @@ def test_antseed_market_book_full_market_with_tradability(tmp_path):
 
 
 def test_antseed_market_book_caps_at_top3_plus_pinned(tmp_path):
-    peers = [{"peerId": f"peer-{i}", "providerPricing": {"openai": {
-        "services": {"claude-sonnet-4-6": {
-            "inputUsdPerMillion": 0.1 * (i + 1), "outputUsdPerMillion": 1}}}}}
-        for i in range(5)]
-    s = _antseed_source(tmp_path, market_body={"peers": peers},
-                        pins={"antseed_cheap": "peer-4"})
+    peers = [
+        {
+            "peerId": f"peer-{i}",
+            "providerPricing": {
+                "openai": {
+                    "services": {
+                        "claude-sonnet-4-6": {
+                            "inputUsdPerMillion": 0.1 * (i + 1),
+                            "outputUsdPerMillion": 1,
+                        }
+                    }
+                }
+            },
+        }
+        for i in range(5)
+    ]
+    s = _antseed_source(tmp_path, market_body={"peers": peers}, pins={"antseed_cheap": "peer-4"})
     book = s.market_book()
-    sellers = [r["seller"] for r in book["rows"]
-               if r["model_family"] == "claude-sonnet-4-6"]
+    sellers = [r["seller"] for r in book["rows"] if r["model_family"] == "claude-sonnet-4-6"]
     # 3 cheapest plus the pinned peer (what the router can actually call),
     # even though it is the most expensive of the five
     assert sellers == ["peer-0", "peer-1", "peer-2", "peer-4"]
@@ -2045,7 +2405,9 @@ def test_openrouter_balance_preserves_small_remainder_on_wire():
     from decimal import Decimal
     import httpx
 
-    response = httpx.Response(200, content=b'{"data":{"total_credits":100000.000000000001,"total_usage":100000}}')
+    response = httpx.Response(
+        200, content=b'{"data":{"total_credits":100000.000000000001,"total_usage":100000}}'
+    )
     balances = asyncio.run(_or_source({"/credits": response}).balances())
     assert balances["openrouter"]["value"] == Decimal("1e-12")
     host = FakeHost()

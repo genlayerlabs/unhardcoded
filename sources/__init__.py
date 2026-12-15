@@ -5,6 +5,7 @@ Strictly off the request path — a source being down never affects routing;
 the router coasts on last-known prices (or the metrics seed before the
 first refresh). See docs/superpowers/specs/2026-06-10-provider-sources-design.md.
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -22,8 +23,8 @@ _log = logging.getLogger("unhardcoded.sources")
 
 class Price(TypedDict):
     provider_id: str
-    served_model_id: str          # the provider's wire id, e.g. "openai/gpt-5.5"
-    model_family: str | None      # mapped curated family; None = unmapped
+    served_model_id: str  # the provider's wire id, e.g. "openai/gpt-5.5"
+    model_family: str | None  # mapped curated family; None = unmapped
     price_in_usd_per_mtok: float
     price_out_usd_per_mtok: float
 
@@ -38,7 +39,7 @@ class Balance(TypedDict):
 class ProviderSource(Protocol):
     name: str
     provider_ids: list[str]
-    poll_interval_s: int | None   # None = passive-only (no refresh task)
+    poll_interval_s: int | None  # None = passive-only (no refresh task)
 
     async def pricing(self) -> list[Price]: ...
     async def balances(self) -> dict[str, Balance]: ...
@@ -82,11 +83,15 @@ def push_prices(host: Any, catalog: dict, prices: list[Price]) -> int:
         provider = p.get("provider_id")
         if not family or (provider, family) not in pairs:
             continue
-        host.update_metrics(provider, family, {
-            "price_in": p["price_in_usd_per_mtok"],
-            "price_out": p["price_out_usd_per_mtok"],
-            "price_refreshed_at": now,
-        })
+        host.update_metrics(
+            provider,
+            family,
+            {
+                "price_in": p["price_in_usd_per_mtok"],
+                "price_out": p["price_out_usd_per_mtok"],
+                "price_refreshed_at": now,
+            },
+        )
         pushed += 1
     return pushed
 
@@ -112,8 +117,7 @@ def push_credits(host: Any, balances: "dict[str, Balance]") -> int:
         value = bal.get("value")
         if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
             continue
-        host.update_metrics("__credits", pid,
-                            {"free_credits_remaining_usd": float(value)})
+        host.update_metrics("__credits", pid, {"free_credits_remaining_usd": float(value)})
         pushed += 1
     return pushed
 
@@ -134,8 +138,7 @@ def seed_credits(host: Any, registry: "list[ProviderSource]") -> int:
             continue
         try:
             for pid, value in (fn() or {}).items():
-                host.update_metrics("__credits", pid,
-                                    {"free_credits_remaining_usd": float(value)})
+                host.update_metrics("__credits", pid, {"free_credits_remaining_usd": float(value)})
                 seeded += 1
         except Exception as exc:  # noqa: BLE001 — isolation is the contract
             _log.warning("credits seed failed for %s: %s", source.name, exc)
@@ -145,9 +148,15 @@ def seed_credits(host: Any, registry: "list[ProviderSource]") -> int:
 async def refresh_once(host: Any, catalog: dict, source: ProviderSource) -> None:
     """One refresh tick. Never raises: failures land in SOURCE_STATE and the
     last-known data stays in place."""
-    state = SOURCE_STATE.setdefault(source.name, {
-        "last_ok": None, "error": None, "prices_pushed": 0, "balances": {},
-    })
+    state = SOURCE_STATE.setdefault(
+        source.name,
+        {
+            "last_ok": None,
+            "error": None,
+            "prices_pushed": 0,
+            "balances": {},
+        },
+    )
     try:
         prices = await source.pricing()
         state["prices_pushed"] = push_prices(host, catalog, prices)
@@ -157,7 +166,8 @@ async def refresh_once(host: Any, catalog: dict, source: ProviderSource) -> None
         state["balances"] = {
             pid: {**bal, "value": format(bal["value"], "f")}
             if isinstance(bal.get("value"), Decimal) and bal["kind"] in _CREDIT_BALANCE_KINDS
-            else bal for pid, bal in balances.items()
+            else bal
+            for pid, bal in balances.items()
         }
         # Balances are also the credit signal the algebra gates on — push them
         # every tick, not just into the dashboard view.
@@ -184,9 +194,11 @@ async def _run_source(host: Any, catalog: dict, source: ProviderSource) -> None:
         await asyncio.sleep(source.poll_interval_s * (0.9 + 0.2 * random.random()))
 
 
-def start_refresh_tasks(host: Any, catalog: dict,
-                        registry: list[ProviderSource]) -> list[asyncio.Task]:
+def start_refresh_tasks(
+    host: Any, catalog: dict, registry: list[ProviderSource]
+) -> list[asyncio.Task]:
     """Call from an async context (FastAPI startup). First refresh runs
     immediately; cadence is per-source."""
-    return [asyncio.create_task(_run_source(host, catalog, s))
-            for s in registry if s.poll_interval_s]
+    return [
+        asyncio.create_task(_run_source(host, catalog, s)) for s in registry if s.poll_interval_s
+    ]

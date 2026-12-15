@@ -23,6 +23,7 @@ Some versions store the token fields at the top level; we accept both.
 Refresh: POST https://auth.openai.com/oauth/token with the public Codex client
 id, grant_type=refresh_token. Refreshed tokens are written back to auth.json.
 """
+
 from __future__ import annotations
 
 import json
@@ -45,6 +46,7 @@ DEVICE_CALLBACK_URL = "https://auth.openai.com/deviceauth/callback"
 
 class DeviceAuthError(RuntimeError):
     """Fatal failure in the device-code flow (not the pending state)."""
+
 
 # Refresh proactively once the token is within this margin of expiry. The Codex
 # access token is a JWT; we read its `exp` when present, else fall back to a
@@ -120,11 +122,14 @@ class CodexAuth:
             return
         post = self._http_post or _default_http_post
         try:
-            resp = post(OAUTH_TOKEN_URL, json={
-                "grant_type":    "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id":     self._client_id,
-            })
+            resp = post(
+                OAUTH_TOKEN_URL,
+                json={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": self._client_id,
+                },
+            )
         except Exception:
             return  # keep the old token; the call may still 401 and surface it
         if getattr(resp, "status_code", 0) != 200:
@@ -148,17 +153,21 @@ class CodexAuth:
         except (OSError, ValueError):
             existing = {}
         if isinstance(existing.get("tokens"), dict):
-            existing["tokens"].update({
-                k: self._tokens[k]
-                for k in ("access_token", "refresh_token", "id_token")
-                if self._tokens.get(k)
-            })
+            existing["tokens"].update(
+                {
+                    k: self._tokens[k]
+                    for k in ("access_token", "refresh_token", "id_token")
+                    if self._tokens.get(k)
+                }
+            )
         else:
-            existing.update({
-                k: self._tokens[k]
-                for k in ("access_token", "refresh_token", "id_token")
-                if self._tokens.get(k)
-            })
+            existing.update(
+                {
+                    k: self._tokens[k]
+                    for k in ("access_token", "refresh_token", "id_token")
+                    if self._tokens.get(k)
+                }
+            )
         try:
             self._path.write_text(json.dumps(existing, indent=2))
         except OSError:
@@ -171,6 +180,7 @@ _ACCOUNT_NAME_RE = None  # lazily compiled in _safe_account_name
 def _safe_account_name(name: str) -> str:
     """A filesystem-safe account slug (lowercase alnum + dash/underscore)."""
     import re
+
     slug = re.sub(r"[^a-z0-9._-]+", "-", str(name or "").strip().lower()).strip("-._")
     if not slug:
         raise ValueError("account name must contain at least one alphanumeric character")
@@ -183,6 +193,7 @@ def _fingerprint(token: str | None) -> str | None:
     if not token:
         return None
     import hashlib
+
     return hashlib.sha256(token.encode()).hexdigest()[:12]
 
 
@@ -206,6 +217,7 @@ class CodexAuthStore:
         now: "Any" = None,
     ):
         import os
+
         self._dir = Path(accounts_dir or os.getenv("CODEX_ACCOUNTS_DIR", "/codex/accounts"))
         self._legacy_path = Path(legacy_path) if legacy_path else None
         self._http_post = http_post
@@ -229,7 +241,9 @@ class CodexAuthStore:
         except OSError:
             pass
         if self._legacy_path and self._legacy_path.exists() and "default" not in found:
-            found["default"] = CodexAuth(self._legacy_path, http_post=self._http_post, now=self._now)
+            found["default"] = CodexAuth(
+                self._legacy_path, http_post=self._http_post, now=self._now
+            )
         with self._lock:
             self._accounts = found
         return sorted(found)
@@ -320,8 +334,11 @@ class CodexAuthStore:
             return self._accounts.get(_safe_account_name(name))
 
     def _account_path(self, name: str) -> Path:
-        if name == "default" and self._legacy_path is not None and \
-                not (self._dir / "default.json").exists():
+        if (
+            name == "default"
+            and self._legacy_path is not None
+            and not (self._dir / "default.json").exists()
+        ):
             return self._legacy_path
         return self._dir / f"{name}.json"
 
@@ -385,6 +402,7 @@ def _jwt_payload(token: str | None) -> dict | None:
     if not token or token.count(".") != 2:
         return None
     import base64
+
     payload_b64 = token.split(".")[1]
     payload_b64 += "=" * (-len(payload_b64) % 4)
     try:
@@ -428,8 +446,11 @@ def device_usercode_request(*, http_post=None, client_id: str = CODEX_CLIENT_ID)
         interval = int(str(data.get("interval") or "5").strip())
     except ValueError:
         interval = 5
-    return {"device_auth_id": str(device_auth_id), "user_code": str(user_code),
-            "interval": max(1, interval)}
+    return {
+        "device_auth_id": str(device_auth_id),
+        "user_code": str(user_code),
+        "interval": max(1, interval),
+    }
 
 
 def device_token_poll(device_auth_id: str, user_code: str, *, http_post=None) -> dict | None:
@@ -438,8 +459,10 @@ def device_token_poll(device_auth_id: str, user_code: str, *, http_post=None) ->
     verifier once they have; DeviceAuthError on anything else."""
     post = http_post or _default_http_post
     try:
-        resp = post(f"{DEVICE_AUTH_BASE_URL}/token",
-                    json={"device_auth_id": device_auth_id, "user_code": user_code})
+        resp = post(
+            f"{DEVICE_AUTH_BASE_URL}/token",
+            json={"device_auth_id": device_auth_id, "user_code": user_code},
+        )
     except Exception as exc:
         raise DeviceAuthError(f"device auth poll failed: {exc}") from exc
     status = getattr(resp, "status_code", 0)
@@ -450,24 +473,34 @@ def device_token_poll(device_auth_id: str, user_code: str, *, http_post=None) ->
     data = resp.json()
     if not data.get("authorization_code") or not data.get("code_verifier"):
         raise DeviceAuthError("device auth token response missing authorization_code/code_verifier")
-    return {"authorization_code": data["authorization_code"],
-            "code_verifier": data["code_verifier"]}
+    return {
+        "authorization_code": data["authorization_code"],
+        "code_verifier": data["code_verifier"],
+    }
 
 
-def device_code_exchange(authorization_code: str, code_verifier: str, *,
-                         http_post_form=None, client_id: str = CODEX_CLIENT_ID) -> dict:
+def device_code_exchange(
+    authorization_code: str,
+    code_verifier: str,
+    *,
+    http_post_form=None,
+    client_id: str = CODEX_CLIENT_ID,
+) -> dict:
     """Exchange the device-flow authorization code for tokens and return an
     auth.json-shaped dict ready for CodexAuthStore.add_account(). The token
     endpoint requires form encoding here (unlike the JSON refresh call)."""
     post = http_post_form or _default_http_post_form
     try:
-        resp = post(OAUTH_TOKEN_URL, data={
-            "grant_type":    "authorization_code",
-            "code":          authorization_code,
-            "redirect_uri":  DEVICE_CALLBACK_URL,
-            "client_id":     client_id,
-            "code_verifier": code_verifier,
-        })
+        resp = post(
+            OAUTH_TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": authorization_code,
+                "redirect_uri": DEVICE_CALLBACK_URL,
+                "client_id": client_id,
+                "code_verifier": code_verifier,
+            },
+        )
     except Exception as exc:
         raise DeviceAuthError(f"token exchange failed: {exc}") from exc
     status = getattr(resp, "status_code", 0)
@@ -482,12 +515,13 @@ def device_code_exchange(authorization_code: str, code_verifier: str, *,
         # write a half-usable account file rather than fail at call time.
         raise DeviceAuthError("token exchange id_token has no chatgpt_account_id claim")
     from datetime import datetime, timezone
+
     return {
         "tokens": {
-            "access_token":  data["access_token"],
+            "access_token": data["access_token"],
             "refresh_token": data.get("refresh_token"),
-            "id_token":      data.get("id_token"),
-            "account_id":    account_id,
+            "id_token": data.get("id_token"),
+            "account_id": account_id,
         },
         "last_refresh": datetime.now(timezone.utc).isoformat(),
     }
@@ -495,9 +529,11 @@ def device_code_exchange(authorization_code: str, code_verifier: str, *,
 
 def _default_http_post(url: str, json: dict):  # pragma: no cover - needs network
     import httpx
+
     return httpx.post(url, json=json, timeout=30.0)
 
 
 def _default_http_post_form(url: str, data: dict):  # pragma: no cover - needs network
     import httpx
+
     return httpx.post(url, data=data, timeout=30.0)
