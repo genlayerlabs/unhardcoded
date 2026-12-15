@@ -8,6 +8,7 @@ UNOFFICIAL / ToS-RISKY and undocumented — the endpoint shape can change withou
 notice. See docs/OPENAI-CODEX.md. The pure translation/aggregation helpers are
 unit-tested; the live streaming call is not (no subscription in CI).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -37,13 +38,17 @@ _QUOTA_HEADER_RE = re.compile(r"ratelimit|usage|quota|percent|reset|^retry-after
 
 def quota_headers(headers) -> dict:
     """The quota-relevant subset of a response's headers, lowercased."""
-    return {k.lower(): v for k, v in dict(headers or {}).items()
-            if _QUOTA_HEADER_RE.search(k)}
+    return {k.lower(): v for k, v in dict(headers or {}).items() if _QUOTA_HEADER_RE.search(k)}
 
 
 def _err(kind: str, status: int, latency_ms: int, message: str) -> dict:
-    return {"ok": False, "error_kind": kind, "http_status": status,
-            "latency_ms": latency_ms, "error_message": message}
+    return {
+        "ok": False,
+        "error_kind": kind,
+        "http_status": status,
+        "latency_ms": latency_ms,
+        "error_message": message,
+    }
 
 
 def _content_to_text(content: Any) -> str:
@@ -88,11 +93,13 @@ def _messages_to_input(messages: list[dict]) -> list[dict]:
         tool_calls = m.get("tool_calls")
 
         if role == "tool":
-            out.append({
-                "type": "function_call_output",
-                "call_id": m.get("tool_call_id") or m.get("call_id") or "",
-                "output": _content_to_text(m.get("content")),
-            })
+            out.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": m.get("tool_call_id") or m.get("call_id") or "",
+                    "output": _content_to_text(m.get("content")),
+                }
+            )
             continue
 
         if role == "assistant" and tool_calls:
@@ -101,12 +108,14 @@ def _messages_to_input(messages: list[dict]) -> list[dict]:
                 out.append({"role": "assistant", "content": text})
             for tc in tool_calls:
                 fn = tc.get("function") or {}
-                out.append({
-                    "type": "function_call",
-                    "call_id": tc.get("id") or "",
-                    "name": fn.get("name") or "",
-                    "arguments": fn.get("arguments") or "{}",
-                })
+                out.append(
+                    {
+                        "type": "function_call",
+                        "call_id": tc.get("id") or "",
+                        "name": fn.get("name") or "",
+                        "arguments": fn.get("arguments") or "{}",
+                    }
+                )
             continue
 
         out.append({"role": role, "content": _content_to_text(m.get("content"))})
@@ -152,11 +161,11 @@ def _to_responses_tool_choice(tc: Any) -> Any:
 def build_codex_body(request: dict) -> dict:
     """Build the Responses API request body from a router request."""
     body: dict = {
-        "model":  request["served_model_id"],
+        "model": request["served_model_id"],
         "instructions": request.get("instructions") or "You are a concise assistant.",
-        "input":  _messages_to_input(request.get("messages") or []),
-        "stream": True,   # the Codex endpoint streams SSE
-        "store": False,   # ChatGPT-account Codex endpoint requires this.
+        "input": _messages_to_input(request.get("messages") or []),
+        "stream": True,  # the Codex endpoint streams SSE
+        "store": False,  # ChatGPT-account Codex endpoint requires this.
     }
     # Forward tool definitions so the model emits NATIVE function calls
     # (response.function_call_arguments.*) instead of describing the call as text.
@@ -182,14 +191,15 @@ def build_codex_body(request: dict) -> dict:
     return body
 
 
-def build_codex_headers(token: str, account_id: str | None,
-                        extra: dict[str, str] | None = None) -> dict:
+def build_codex_headers(
+    token: str, account_id: str | None, extra: dict[str, str] | None = None
+) -> dict:
     headers = {
         "Authorization": f"Bearer {token}",
-        "Content-Type":  "application/json",
-        "Accept":        "text/event-stream",
-        "originator":    "codex_cli_rs",
-        "User-Agent":    "codex_cli_rs",
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        "originator": "codex_cli_rs",
+        "User-Agent": "codex_cli_rs",
     }
     if account_id:
         headers["chatgpt-account-id"] = account_id
@@ -227,7 +237,7 @@ def aggregate_codex_sse(lines: Iterable[str], latency_ms: int) -> dict:
         line = line.strip()
         if not line or not line.startswith("data:"):
             continue
-        payload = line[len("data:"):].strip()
+        payload = line[len("data:") :].strip()
         if payload == "[DONE]":
             break
         try:
@@ -241,7 +251,10 @@ def aggregate_codex_sse(lines: Iterable[str], latency_ms: int) -> dict:
         elif etype == "response.reasoning_summary_text.delta":
             key = (ev.get("item_id", "reasoning"), ev.get("summary_index", 0))
             summaries.setdefault(key, []).append(ev.get("delta") or "")
-        elif etype == "response.output_item.done" and (ev.get("item") or {}).get("type") == "reasoning":
+        elif (
+            etype == "response.output_item.done"
+            and (ev.get("item") or {}).get("type") == "reasoning"
+        ):
             item = ev["item"]
             reasoning_items[item.get("id", "reasoning")] = item
         elif etype == "response.output_item.added":
@@ -272,7 +285,11 @@ def aggregate_codex_sse(lines: Iterable[str], latency_ms: int) -> dict:
             if resp.get("status") == "incomplete":
                 finish_reason = "length"
         elif etype in ("response.failed", "error"):
-            msg = (ev.get("response") or ev).get("error") or ev.get("message") or "codex stream failed"
+            msg = (
+                (ev.get("response") or ev).get("error")
+                or ev.get("message")
+                or "codex stream failed"
+            )
             err = _err("server_error", 0, latency_ms, str(msg))
 
     if err is not None:
@@ -281,10 +298,14 @@ def aggregate_codex_sse(lines: Iterable[str], latency_ms: int) -> dict:
     for (iid, index), parts in summaries.items():
         if iid not in reasoning_items:
             reasoning_items[iid] = {"id": iid, "type": "reasoning", "summary": []}
-        if not any(p.get("text") == "".join(parts) for p in reasoning_items[iid].get("summary", [])):
+        if not any(
+            p.get("text") == "".join(parts) for p in reasoning_items[iid].get("summary", [])
+        ):
             # Final items are authoritative; delta-only streams remain explicitly partial.
             if not reasoning_items[iid].get("summary") or reasoning_items[iid].get("partial"):
-                reasoning_items[iid].setdefault("summary", []).append({"type": "summary_text", "text": "".join(parts)})
+                reasoning_items[iid].setdefault("summary", []).append(
+                    {"type": "summary_text", "text": "".join(parts)}
+                )
                 reasoning_items[iid]["partial"] = True
     tool_calls: "list[dict] | None" = None
     if fcorder:
@@ -292,31 +313,42 @@ def aggregate_codex_sse(lines: Iterable[str], latency_ms: int) -> dict:
         for iid in fcorder:
             c = fcalls[iid]
             args = c["done"] if c["done"] is not None else "".join(c["args"])
-            tool_calls.append({
-                "id": c["call_id"],
-                "type": "function",
-                "function": {"name": c["name"], "arguments": args or "{}"},
-            })
+            tool_calls.append(
+                {
+                    "id": c["call_id"],
+                    "type": "function",
+                    "function": {"name": c["name"], "arguments": args or "{}"},
+                }
+            )
         finish_reason = "tool_calls"
 
     return {
         "ok": True,
         "latency_ms": latency_ms,
         "response": {
-            "text":          "".join(text_parts),
-            "tool_calls":    tool_calls,
+            "text": "".join(text_parts),
+            "tool_calls": tool_calls,
             "finish_reason": finish_reason,
-            "tokens_in":     usage.get("input_tokens"),
-            "tokens_out":    usage.get("output_tokens"),
-            "tokens_total":  usage.get("total_tokens"),
+            "tokens_in": usage.get("input_tokens"),
+            "tokens_out": usage.get("output_tokens"),
+            "tokens_total": usage.get("total_tokens"),
             "tokens_cached": _cached_tokens(usage),
             "cost_reported": usage.get("cost"),
-            "raw_model":     None,
+            "raw_model": None,
             "reasoning_items": list(reasoning_items.values()),
-            "provider_message": {"reasoning_details": [
-                {"type": "reasoning.summary", "summary": part.get("text", ""), "source": "codex"}
-                for item in reasoning_items.values() for part in item.get("summary", [])
-            ]} if reasoning_items else {},
+            "provider_message": {
+                "reasoning_details": [
+                    {
+                        "type": "reasoning.summary",
+                        "summary": part.get("text", ""),
+                        "source": "codex",
+                    }
+                    for item in reasoning_items.values()
+                    for part in item.get("summary", [])
+                ]
+            }
+            if reasoning_items
+            else {},
             "tokens_reasoning": (usage.get("output_tokens_details") or {}).get("reasoning_tokens"),
         },
     }
@@ -326,14 +358,17 @@ def _codex_line_has_output_delta(line: str) -> bool:
     line = line.strip()
     if not line or not line.startswith("data:"):
         return False
-    payload = line[len("data:"):].strip()
+    payload = line[len("data:") :].strip()
     if payload == "[DONE]":
         return False
     try:
         ev = json.loads(payload)
     except ValueError:
         return False
-    return ev.get("type") in ("response.output_text.delta", "response.reasoning_summary_text.delta") and bool(ev.get("delta"))
+    return ev.get("type") in (
+        "response.output_text.delta",
+        "response.reasoning_summary_text.delta",
+    ) and bool(ev.get("delta"))
 
 
 def make_codex_async_call_provider(
@@ -359,8 +394,7 @@ def make_codex_async_call_provider(
         if observe is None:
             return
         try:
-            observe({"status": status, "headers": quota_headers(headers),
-                     "ts": int(time.time())})
+            observe({"status": status, "headers": quota_headers(headers), "ts": int(time.time())})
         except Exception:
             pass
 
@@ -396,9 +430,11 @@ def make_codex_async_call_provider(
         owns_client = client is None
         try:
             async with AsyncExitStack() as stack:
-                c = (await stack.enter_async_context(
-                    httpx.AsyncClient(timeout=timeout))
-                     if owns_client else client)
+                c = (
+                    await stack.enter_async_context(httpx.AsyncClient(timeout=timeout))
+                    if owns_client
+                    else client
+                )
                 stream_kwargs = {
                     "json": body,
                     "headers": headers,
@@ -409,9 +445,12 @@ def make_codex_async_call_provider(
                 if not owns_client:
                     stream_kwargs["timeout"] = timeout
                 try:
-                    resp = await before_first_output(stack.enter_async_context(
-                        c.stream("POST", url, **stream_kwargs)),
-                        first_timeout_s, t0, _saw_output)
+                    resp = await before_first_output(
+                        stack.enter_async_context(c.stream("POST", url, **stream_kwargs)),
+                        first_timeout_s,
+                        t0,
+                        _saw_output,
+                    )
                 except (asyncio.TimeoutError, TimeoutError):
                     if not status_seen:
                         _notify(0)
@@ -433,7 +472,8 @@ def make_codex_async_call_provider(
                 while True:
                     try:
                         line = await before_first_output(
-                            stream_lines.__anext__(), first_timeout_s, t0, _saw_output)
+                            stream_lines.__anext__(), first_timeout_s, t0, _saw_output
+                        )
                     except StopAsyncIteration:
                         break
                     except (asyncio.TimeoutError, TimeoutError):

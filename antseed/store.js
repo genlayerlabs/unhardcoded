@@ -16,12 +16,18 @@ const UPSERT_BUYER_STATUS = `INSERT INTO buyer_status
     connection_state=EXCLUDED.connection_state,
     fetched_at=EXCLUDED.fetched_at`;
 
-const str = (v) => (v === null || v === undefined) ? null : String(v);
+const str = (v) => (v === null || v === undefined ? null : String(v));
 
 function buyerStatusRow(d, pid) {
-  return [pid, str(d.pinnedPeerId), str(d.depositsAvailable),
-          str(d.depositsReserved), str(d.walletAddress),
-          str(d.connectionState), Date.now()];
+  return [
+    pid,
+    str(d.pinnedPeerId),
+    str(d.depositsAvailable),
+    str(d.depositsReserved),
+    str(d.walletAddress),
+    str(d.connectionState),
+    Date.now(),
+  ];
 }
 
 module.exports = { UPSERT_BUYER_STATUS, buyerStatusRow };

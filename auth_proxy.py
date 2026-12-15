@@ -91,9 +91,12 @@ CLOUD_BUDGET_RESERVATION_USD = _reservation_usd()
 KEY_BUDGET_RESERVATION_TTL_S = 900.0
 UPSTREAM_MAX_CONNECTIONS = max(1, int(os.getenv("UPSTREAM_MAX_CONNECTIONS", "100")))
 UPSTREAM_MAX_KEEPALIVE_CONNECTIONS = max(
-    1, int(os.getenv("UPSTREAM_MAX_KEEPALIVE_CONNECTIONS", "40")))
+    1, int(os.getenv("UPSTREAM_MAX_KEEPALIVE_CONNECTIONS", "40"))
+)
 RECENT_LIMIT = int(os.getenv("DASHBOARD_RECENT_LIMIT", "200"))
-DASHBOARD_STATS_RECENT_LIMIT = max(1, min(int(os.getenv("DASHBOARD_STATS_RECENT_LIMIT", "100")), 100))
+DASHBOARD_STATS_RECENT_LIMIT = max(
+    1, min(int(os.getenv("DASHBOARD_STATS_RECENT_LIMIT", "100")), 100)
+)
 DASHBOARD_TRUSTED_USER_HEADER = os.getenv("DASHBOARD_TRUSTED_USER_HEADER", "").strip()
 DASHBOARD_TRUSTED_USER_SECRET = os.getenv("DASHBOARD_TRUSTED_USER_SECRET", "")
 DASHBOARD_PASSWORD_SHA256 = os.getenv("DASHBOARD_PASSWORD_SHA256", "")
@@ -116,19 +119,28 @@ DASHBOARD_POLICY_CONFIG_PATH = os.getenv("DASHBOARD_POLICY_CONFIG_PATH", "config
 DASHBOARD_POLICY_METRICS_PATH = os.getenv("DASHBOARD_POLICY_METRICS_PATH", "metrics.live.lua")
 DASHBOARD_POLICY_DIR = os.getenv("DASHBOARD_POLICY_DIR", "policies")
 ROUTER_CONTEXT_LENGTH = int(os.getenv("ROUTER_CONTEXT_LENGTH", "200000"))
-ROUTE_HEALTH_ROUTES = [r.strip() for r in os.getenv("DASHBOARD_ROUTE_HEALTH_ROUTES", "profile:default").split(",") if r.strip()]
-SYNTHETIC_PROBES_ENABLED = os.getenv("DASHBOARD_SYNTHETIC_PROBES_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-RUN_COST_BACKFILL = os.getenv("RUN_COST_BACKFILL", "1").lower() not in {
-    "0", "false", "no", "off"}
+ROUTE_HEALTH_ROUTES = [
+    r.strip()
+    for r in os.getenv("DASHBOARD_ROUTE_HEALTH_ROUTES", "profile:default").split(",")
+    if r.strip()
+]
+SYNTHETIC_PROBES_ENABLED = os.getenv("DASHBOARD_SYNTHETIC_PROBES_ENABLED", "1").lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+RUN_COST_BACKFILL = os.getenv("RUN_COST_BACKFILL", "1").lower() not in {"0", "false", "no", "off"}
 SYNTHETIC_PROBE_INTERVAL_S = float(os.getenv("DASHBOARD_SYNTHETIC_PROBE_INTERVAL_S", "300"))
-SYNTHETIC_PROBE_INITIAL_DELAY_S = float(os.getenv("DASHBOARD_SYNTHETIC_PROBE_INITIAL_DELAY_S", "45"))
+SYNTHETIC_PROBE_INITIAL_DELAY_S = float(
+    os.getenv("DASHBOARD_SYNTHETIC_PROBE_INITIAL_DELAY_S", "45")
+)
 SYNTHETIC_PROBE_TIMEOUT_S = float(os.getenv("DASHBOARD_SYNTHETIC_PROBE_TIMEOUT_S", "45"))
 SYNTHETIC_PROBE_CALLER = os.getenv("DASHBOARD_SYNTHETIC_PROBE_CALLER", "dashboard-probe")
 # Optional namespace for control-plane-resolved callers (e.g. "cp:") so tenant
 # slugs can't merge attribution with operator-minted consumer names. Default off:
 # calls.caller == tenant slug, which is what the control plane's usage reads key on.
 CONTROL_PLANE_CALLER_PREFIX = os.getenv("CONTROL_PLANE_CALLER_PREFIX", "")
-
 
 
 def _load_caller_map(raw: str, name: str) -> Dict[str, str]:
@@ -147,17 +159,13 @@ def _bootstrap_caller_key_hashes(raw: str) -> Dict[str, str]:
     """Load GitOps keys as hashes so the dashboard can never reveal them."""
     return {
         hashlib.sha256(token.encode()).hexdigest(): owner
-        for token, owner in _load_caller_map(
-            raw, "CALLER_KEYS_BOOTSTRAP_JSON").items()
+        for token, owner in _load_caller_map(raw, "CALLER_KEYS_BOOTSTRAP_JSON").items()
     }
 
 
-CALLER_KEYS: Dict[str, str] = _load_caller_map(
-    CALLER_KEYS_JSON, "CALLER_KEYS_JSON")
-CALLER_KEY_HASHES: Dict[str, str] = _bootstrap_caller_key_hashes(
-    CALLER_KEYS_BOOTSTRAP_JSON)
-CALLER_KEY_HASHES.update(_load_caller_map(
-    CALLER_KEYS_SHA256_JSON, "CALLER_KEYS_SHA256_JSON"))
+CALLER_KEYS: Dict[str, str] = _load_caller_map(CALLER_KEYS_JSON, "CALLER_KEYS_JSON")
+CALLER_KEY_HASHES: Dict[str, str] = _bootstrap_caller_key_hashes(CALLER_KEYS_BOOTSTRAP_JSON)
+CALLER_KEY_HASHES.update(_load_caller_map(CALLER_KEYS_SHA256_JSON, "CALLER_KEYS_SHA256_JSON"))
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 log = logging.getLogger("llm-router-auth-proxy")
@@ -180,10 +188,13 @@ async def _forward_provider_fact(provider_id: str, name: str, body: bytes) -> Re
         try:
             response = await _client.put(
                 f"{UPSTREAM}/internal/provider-facts/{provider_path}/{name}",
-                content=body, headers=_router_admin_headers(), timeout=10.0,
+                content=body,
+                headers=_router_admin_headers(),
+                timeout=10.0,
             )
-            return Response(response.content, status_code=response.status_code,
-                            media_type="application/json")
+            return Response(
+                response.content, status_code=response.status_code, media_type="application/json"
+            )
         except httpx.RequestError:
             pass
     return JSONResponse({"error": "provider_fact_store_unavailable"}, status_code=503)
@@ -198,13 +209,23 @@ async def _forward_connection_check(tenant_id: str, provider_id: str, scope: dic
         try:
             async with asyncio.timeout(7):
                 response = await _connection_check_client.post(
-                    UPSTREAM + path, params=scope, headers=_router_admin_headers(),
+                    UPSTREAM + path,
+                    params=scope,
+                    headers=_router_admin_headers(),
                 )
         except (httpx.RequestError, TimeoutError):
             return JSONResponse({"error": "connection_check_unavailable"}, status_code=503)
-    headers = {"Retry-After": response.headers["retry-after"]} if "retry-after" in response.headers else {}
-    return Response(response.content, status_code=response.status_code,
-                    headers=headers, media_type="application/json")
+    headers = (
+        {"Retry-After": response.headers["retry-after"]}
+        if "retry-after" in response.headers
+        else {}
+    )
+    return Response(
+        response.content,
+        status_code=response.status_code,
+        headers=headers,
+        media_type="application/json",
+    )
 
 
 app.state.forward_connection_check = _forward_connection_check
@@ -298,8 +319,7 @@ async def _capacity_acquire() -> bool:
         _pending_requests += 1
     try:
         if queued:
-            await asyncio.wait_for(
-                _capacity.acquire(), timeout=CAPACITY_QUEUE_TIMEOUT_S)
+            await asyncio.wait_for(_capacity.acquire(), timeout=CAPACITY_QUEUE_TIMEOUT_S)
         else:
             await _capacity.acquire()
     except (asyncio.TimeoutError, TimeoutError):
@@ -368,37 +388,46 @@ def _prometheus_metrics() -> str:
     ]
     for status, count in sorted(requests.items()):
         lines.append(f'llm_router_requests_total{{status="{status}"}} {count}')
-    lines.extend([
-        "# HELP llm_router_rejections_total Requests rejected before upstream.",
-        "# TYPE llm_router_rejections_total counter",
-    ])
+    lines.extend(
+        [
+            "# HELP llm_router_rejections_total Requests rejected before upstream.",
+            "# TYPE llm_router_rejections_total counter",
+        ]
+    )
     for reason, count in sorted(rejects.items()):
         safe = re.sub(r"[^A-Za-z0-9_.:-]", "_", reason)
         lines.append(f'llm_router_rejections_total{{reason="{safe}"}} {count}')
-    lines.extend([
-        "# HELP llm_router_store_errors_total Admission-store failures.",
-        "# TYPE llm_router_store_errors_total counter",
-    ])
+    lines.extend(
+        [
+            "# HELP llm_router_store_errors_total Admission-store failures.",
+            "# TYPE llm_router_store_errors_total counter",
+        ]
+    )
     for kind, count in sorted(store_errors.items()):
         safe = re.sub(r"[^A-Za-z0-9_.:-]", "_", kind)
         lines.append(f'llm_router_store_errors_total{{kind="{safe}"}} {count}')
-    lines.extend([
-        "# HELP llm_router_request_duration_seconds End-to-end upstream request latency.",
-        "# TYPE llm_router_request_duration_seconds histogram",
-    ])
+    lines.extend(
+        [
+            "# HELP llm_router_request_duration_seconds End-to-end upstream request latency.",
+            "# TYPE llm_router_request_duration_seconds histogram",
+        ]
+    )
     for bound in _duration_buckets:
         lines.append(
             f'llm_router_request_duration_seconds_bucket{{le="{bound:g}"}} '
-            f'{duration_buckets.get(bound, 0)}')
-    lines.extend([
-        f'llm_router_request_duration_seconds_bucket{{le="+Inf"}} {duration_count}',
-        f"llm_router_request_duration_seconds_sum {duration_sum:.6f}",
-        f"llm_router_request_duration_seconds_count {duration_count}",
-        "# HELP llm_router_process_uptime_seconds Auth-proxy process uptime.",
-        "# TYPE llm_router_process_uptime_seconds gauge",
-        f"llm_router_process_uptime_seconds {max(0.0, time.time() - _started_wall):.3f}",
-        "",
-    ])
+            f"{duration_buckets.get(bound, 0)}"
+        )
+    lines.extend(
+        [
+            f'llm_router_request_duration_seconds_bucket{{le="+Inf"}} {duration_count}',
+            f"llm_router_request_duration_seconds_sum {duration_sum:.6f}",
+            f"llm_router_request_duration_seconds_count {duration_count}",
+            "# HELP llm_router_process_uptime_seconds Auth-proxy process uptime.",
+            "# TYPE llm_router_process_uptime_seconds gauge",
+            f"llm_router_process_uptime_seconds {max(0.0, time.time() - _started_wall):.3f}",
+            "",
+        ]
+    )
     try:
         readings = host_store.provider_funding(managed_only=True)
     except Exception:
@@ -412,8 +441,12 @@ def _prometheus_metrics() -> str:
             groups = _funding_groups(providers)
             rows = funding.statuses(providers, groups, readings, overrides)
             name = "llm_router_funding_alert_state"
-            lines.extend([f"# HELP {name} Current operator funding alert by account.",
-                          f"# TYPE {name} gauge"])
+            lines.extend(
+                [
+                    f"# HELP {name} Current operator funding alert by account.",
+                    f"# TYPE {name} gauge",
+                ]
+            )
             for row in rows:
                 account = json.dumps(row["account"], ensure_ascii=False)
                 lines.append(f'{name}{{account={account},state="{row["alert_state"]}"}} 1')
@@ -422,8 +455,11 @@ def _prometheus_metrics() -> str:
     for metric, field, help_text in (
         ("balance", "balance", "Latest operator balance in the units of kind."),
         ("balance_fetched_timestamp_seconds", "fetched_at", "Last successful balance observation."),
-        ("payment_required_timestamp_seconds", "exhausted_at",
-         "Unix time of the last unresolved payment_required call. Zero means no active failure."),
+        (
+            "payment_required_timestamp_seconds",
+            "exhausted_at",
+            "Unix time of the last unresolved payment_required call. Zero means no active failure.",
+        ),
     ):
         name = f"llm_router_provider_{metric}"
         lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
@@ -434,7 +470,7 @@ def _prometheus_metrics() -> str:
             labels = f'provider="{provider}"'
             if field != "exhausted_at":
                 labels += f',kind="{row["balance_kind"]}"'
-            lines.append(f'{name}{{{labels}}} {row[field]}')
+            lines.append(f"{name}{{{labels}}} {row[field]}")
     lines.append("")
     return "\n".join(lines)
 
@@ -505,13 +541,19 @@ def _reset_stats_for_tests() -> None:
 
 
 def _consumers() -> list[str]:
-    return sorted(set(CALLER_KEYS.values()) | set(CALLER_KEY_HASHES.values()) | set(_load_issued_keys().keys()))
+    return sorted(
+        set(CALLER_KEYS.values())
+        | set(CALLER_KEY_HASHES.values())
+        | set(_load_issued_keys().keys())
+    )
 
 
 def _safe_consumer_name(raw: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_.:-]+", "-", (raw or "").strip()).strip("-._:")
     if not name or len(name) > 80:
-        raise ValueError("consumer must be 1-80 chars: letters, numbers, dot, underscore, colon, or dash")
+        raise ValueError(
+            "consumer must be 1-80 chars: letters, numbers, dot, underscore, colon, or dash"
+        )
     return name
 
 
@@ -530,6 +572,7 @@ def _provider_env_error(key: str, value: str) -> str | None:
     infrastructure/security variable, and no control characters: a newline in
     the value would inject arbitrary extra KEY=value lines."""
     from provider_overlay import AUTH_ENV_RE, is_forbidden_auth_env
+
     if not AUTH_ENV_RE.match(key or "") or is_forbidden_auth_env(key):
         return f"auth_env {key!r} is not an allowed provider credential name"
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in f"{key}{value}"):
@@ -604,7 +647,9 @@ def _clean_route_list(value: Any) -> list[str]:
     return out
 
 
-def _optional_int(value: Any, *, min_value: int = 0, max_value: int | None = 1_000_000) -> int | None:
+def _optional_int(
+    value: Any, *, min_value: int = 0, max_value: int | None = 1_000_000
+) -> int | None:
     if value is None or value == "":
         return None
     try:
@@ -616,8 +661,9 @@ def _optional_int(value: Any, *, min_value: int = 0, max_value: int | None = 1_0
     return max(min_value, ivalue)
 
 
-def _optional_float(value: Any, *, min_value: float = 0.0,
-                    max_value: float = 1_000_000.0) -> float | None:
+def _optional_float(
+    value: Any, *, min_value: float = 0.0, max_value: float = 1_000_000.0
+) -> float | None:
     if value is None or value == "":
         return None
     try:
@@ -655,18 +701,39 @@ def _normalize_consumer_record(consumer: str, record: Any) -> dict[str, Any]:
     if record is None:
         record = {}
     elif not isinstance(record, dict):
-        return {"status": "inactive", "allowed_routes": [], "rate_per_min": None, "burst": None, "keys": [], "updated_at": now}
+        return {
+            "status": "inactive",
+            "allowed_routes": [],
+            "rate_per_min": None,
+            "burst": None,
+            "keys": [],
+            "updated_at": now,
+        }
     status = str(record.get("status") or "active").strip().lower()
     if status not in {"active", "inactive"}:
         status = "inactive"
     keys = []
     if "keys" in record and not isinstance(record.get("keys"), list):
-        return {"status": "inactive", "allowed_routes": [], "rate_per_min": None, "burst": None, "keys": [], "updated_at": now}
+        return {
+            "status": "inactive",
+            "allowed_routes": [],
+            "rate_per_min": None,
+            "burst": None,
+            "keys": [],
+            "updated_at": now,
+        }
     raw_keys = record.get("keys") or []
     for item in raw_keys:
         normalized = _normalize_key_record(item)
         if not normalized:
-            return {"status": "inactive", "allowed_routes": [], "rate_per_min": None, "burst": None, "keys": [], "updated_at": now}
+            return {
+                "status": "inactive",
+                "allowed_routes": [],
+                "rate_per_min": None,
+                "burst": None,
+                "keys": [],
+                "updated_at": now,
+            }
         keys.append(normalized)
     # Backward compatibility with the older {consumer: {sha256_prefix, created_at, viewer}} shape.
     legacy = _normalize_key_record(record)
@@ -676,10 +743,22 @@ def _normalize_consumer_record(consumer: str, record: Any) -> dict[str, Any]:
         if owner == consumer:
             digest = hashlib.sha256(token.encode()).hexdigest()
             if not any(digest.startswith(k["sha256_prefix"]) for k in keys):
-                keys.append({"sha256_prefix": digest[:12], "status": "active", "storage": "CALLER_KEYS_JSON"})
+                keys.append(
+                    {
+                        "sha256_prefix": digest[:12],
+                        "status": "active",
+                        "storage": "CALLER_KEYS_JSON",
+                    }
+                )
     for digest, owner in CALLER_KEY_HASHES.items():
         if owner == consumer and not any(digest.startswith(k["sha256_prefix"]) for k in keys):
-            keys.append({"sha256_prefix": digest[:12], "status": "active", "storage": "CALLER_KEYS_SHA256_JSON"})
+            keys.append(
+                {
+                    "sha256_prefix": digest[:12],
+                    "status": "active",
+                    "storage": "CALLER_KEYS_SHA256_JSON",
+                }
+            )
     rate_per_min = _optional_int(record.get("rate_per_min"), min_value=1)
     burst = _optional_int(record.get("burst"), min_value=1)
     return {
@@ -697,31 +776,41 @@ def _normalize_consumer_record(consumer: str, record: Any) -> dict[str, Any]:
 
 def _issued_consumer_records() -> dict[str, dict[str, Any]]:
     issued = _load_issued_keys()
-    consumers = sorted(set(CALLER_KEYS.values()) | set(CALLER_KEY_HASHES.values()) | set(issued.keys()))
+    consumers = sorted(
+        set(CALLER_KEYS.values()) | set(CALLER_KEY_HASHES.values()) | set(issued.keys())
+    )
     return {name: _normalize_consumer_record(name, issued.get(name)) for name in consumers}
 
 
 def _write_issued_consumer_records(
-        records: dict[str, dict[str, Any]], *,
-        key_digests: dict[str, str] | None = None,
-        delete_key_digests: list[tuple[str, str]] | None = None) -> bool:
+    records: dict[str, dict[str, Any]],
+    *,
+    key_digests: dict[str, str] | None = None,
+    delete_key_digests: list[tuple[str, str]] | None = None,
+) -> bool:
     """Persist the consumer records; returns True on success, False on a
     persistence failure — a swallowed failure would let a key rotation/revocation
     be reported as saved while still working after a restart (a security hole)."""
     compact = {}
     for consumer, record in sorted(records.items()):
         normalized = _normalize_consumer_record(consumer, record)
-        if normalized["status"] == "active" and not normalized["allowed_routes"] and normalized["rate_per_min"] is None and normalized["burst"] is None and not normalized["keys"]:
+        if (
+            normalized["status"] == "active"
+            and not normalized["allowed_routes"]
+            and normalized["rate_per_min"] is None
+            and normalized["burst"] is None
+            and not normalized["keys"]
+        ):
             continue
         compact[consumer] = normalized
     return host_store.set_consumer_keys(
-        compact, key_digests=key_digests,
-        delete_key_digests=delete_key_digests)
+        compact, key_digests=key_digests, delete_key_digests=delete_key_digests
+    )
 
 
 def _exact_consumer_key_digests(
-        *, hashes: dict[str, str] | None = None,
-        plaintext: dict[str, str] | None = None) -> dict[str, str]:
+    *, hashes: dict[str, str] | None = None, plaintext: dict[str, str] | None = None
+) -> dict[str, str]:
     """Build the complete shared resolver map without retaining plaintext."""
     out = dict(CALLER_KEY_HASHES if hashes is None else hashes)
     for token, owner in (CALLER_KEYS if plaintext is None else plaintext).items():
@@ -729,8 +818,7 @@ def _exact_consumer_key_digests(
     return out
 
 
-def _publish_local_consumer_map(name: str, mapping: dict[str, str],
-                                target: dict[str, str]) -> None:
+def _publish_local_consumer_map(name: str, mapping: dict[str, str], target: dict[str, str]) -> None:
     """Refresh this process and best-effort PVC mirror after a DB commit.
 
     PostgreSQL is the cross-replica authority.  A PVC write failure must not
@@ -756,9 +844,16 @@ def _consumer_meta(consumer: str) -> dict[str, Any]:
 
 
 def _consumer_store_unavailable() -> JSONResponse:
-    return JSONResponse(status_code=503, content={"error": {
-        "message": "consumer key store is temporarily unavailable",
-        "type": "server_error", "code": "consumer_store_unavailable"}})
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": {
+                "message": "consumer key store is temporarily unavailable",
+                "type": "server_error",
+                "code": "consumer_store_unavailable",
+            }
+        },
+    )
 
 
 def _writable_consumer_records() -> dict[str, dict[str, Any]] | None:
@@ -783,13 +878,19 @@ def _active_key_rows(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     for key in keys:
         row = dict(key)
-        if row.get("status") == "active" and row.get("expires_at") and int(row["expires_at"]) <= now:
+        if (
+            row.get("status") == "active"
+            and row.get("expires_at")
+            and int(row["expires_at"]) <= now
+        ):
             row["status"] = "expired"
         rows.append(row)
     return rows
 
 
-def _consumer_key_rows(by_caller_stats: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _consumer_key_rows(
+    by_caller_stats: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     records = _issued_consumer_records()
     plaintext_counts: dict[str, int] = defaultdict(int)
     hash_counts: dict[str, int] = defaultdict(int)
@@ -800,40 +901,48 @@ def _consumer_key_rows(by_caller_stats: dict[str, dict[str, Any]] | None = None)
     rows = []
     for name in _consumers():
         meta = records.get(name, _normalize_consumer_record(name, {}))
-        rows.append({
-            "consumer": name,
-            "configured": name in set(CALLER_KEYS.values()) or name in set(CALLER_KEY_HASHES.values()),
-            "status": meta.get("status", "active"),
-            "allowed_routes": meta.get("allowed_routes") or [],
-            "rate_per_min": meta.get("rate_per_min"),
-            "burst": meta.get("burst"),
-            "batch": meta.get("batch"),
-            "member_id": meta.get("member_id"),
-            "budget_usd": meta.get("budget_usd"),
-            "effective_rate_per_min": meta.get("rate_per_min") or RATE_PER_MIN,
-            "effective_burst": meta.get("burst") or BURST,
-            "issued_metadata": name in records,
-            "stored_raw_key": plaintext_counts.get(name, 0) > 0,
-            "plaintext_key_count": plaintext_counts.get(name, 0),
-            "hash_key_count": hash_counts.get(name, 0),
-            "keys": _active_key_rows(meta.get("keys") or []),
-            "stats": (by_caller_stats or {}).get(name) or _counter_snapshot(_stats["by_caller"].get(name, _counter())),
-        })
+        rows.append(
+            {
+                "consumer": name,
+                "configured": name in set(CALLER_KEYS.values())
+                or name in set(CALLER_KEY_HASHES.values()),
+                "status": meta.get("status", "active"),
+                "allowed_routes": meta.get("allowed_routes") or [],
+                "rate_per_min": meta.get("rate_per_min"),
+                "burst": meta.get("burst"),
+                "batch": meta.get("batch"),
+                "member_id": meta.get("member_id"),
+                "budget_usd": meta.get("budget_usd"),
+                "effective_rate_per_min": meta.get("rate_per_min") or RATE_PER_MIN,
+                "effective_burst": meta.get("burst") or BURST,
+                "issued_metadata": name in records,
+                "stored_raw_key": plaintext_counts.get(name, 0) > 0,
+                "plaintext_key_count": plaintext_counts.get(name, 0),
+                "hash_key_count": hash_counts.get(name, 0),
+                "keys": _active_key_rows(meta.get("keys") or []),
+                "stats": (by_caller_stats or {}).get(name)
+                or _counter_snapshot(_stats["by_caller"].get(name, _counter())),
+            }
+        )
     return rows
 
 
 def _plaintext_key_rows_for_consumer(consumer: str) -> list[dict[str, Any]]:
     rows = []
-    for token, owner in sorted(CALLER_KEYS.items(), key=lambda item: hashlib.sha256(item[0].encode()).hexdigest()):
+    for token, owner in sorted(
+        CALLER_KEYS.items(), key=lambda item: hashlib.sha256(item[0].encode()).hexdigest()
+    ):
         if owner != consumer:
             continue
         digest = hashlib.sha256(token.encode()).hexdigest()
-        rows.append({
-            "consumer": owner,
-            "api_key": token,
-            "sha256_prefix": digest[:12],
-            "storage": "CALLER_KEYS_JSON",
-        })
+        rows.append(
+            {
+                "consumer": owner,
+                "api_key": token,
+                "sha256_prefix": digest[:12],
+                "storage": "CALLER_KEYS_JSON",
+            }
+        )
     return rows
 
 
@@ -878,8 +987,7 @@ def _caller_auth(token: str | None) -> dict[str, Any]:
     if not caller:
         caller, store_ok = host_store.consumer_for_digest(digest)
         if not store_ok:
-            return {"ok": False, "digest": digest,
-                    "error_code": "caller_auth_unavailable"}
+            return {"ok": False, "digest": digest, "error_code": "caller_auth_unavailable"}
         storage = "host_store" if caller else None
     if not caller:
         return {"ok": False, "error_code": "caller_auth"}
@@ -887,14 +995,31 @@ def _caller_auth(token: str | None) -> dict[str, Any]:
     # dashboard aggregation still uses the full-table helper separately.
     issued, metadata_ok = host_store.get_consumer_key(caller)
     if not metadata_ok:
-        return {"ok": False, "caller": caller, "digest": digest,
-                "storage": storage, "error_code": "caller_auth_unavailable"}
+        return {
+            "ok": False,
+            "caller": caller,
+            "digest": digest,
+            "storage": storage,
+            "error_code": "caller_auth_unavailable",
+        }
     meta = _normalize_consumer_record(caller, issued)
     if meta.get("status") != "active":
-        return {"ok": False, "caller": caller, "digest": digest, "storage": storage, "error_code": "caller_inactive"}
+        return {
+            "ok": False,
+            "caller": caller,
+            "digest": digest,
+            "storage": storage,
+            "error_code": "caller_inactive",
+        }
     allowed, key_error = _key_record_allows(digest, meta)
     if not allowed:
-        return {"ok": False, "caller": caller, "digest": digest, "storage": storage, "error_code": key_error}
+        return {
+            "ok": False,
+            "caller": caller,
+            "digest": digest,
+            "storage": storage,
+            "error_code": key_error,
+        }
     return {"ok": True, "caller": caller, "digest": digest, "storage": storage, "meta": meta}
 
 
@@ -924,11 +1049,21 @@ async def _caller_auth_async(token: str | None) -> dict[str, Any]:
         # (or sets CONTROL_PLANE_CALLER_PREFIX — which also renames the tenant's
         # usage caller). A key-less local record stays a kill-switch/override.
         control_plane_client.log_collision_once(caller)
-        return {"ok": False, "caller": caller, "digest": digest,
-                "storage": "control_plane", "error_code": "caller_name_collision"}
+        return {
+            "ok": False,
+            "caller": caller,
+            "digest": digest,
+            "storage": "control_plane",
+            "error_code": "caller_name_collision",
+        }
     if meta.get("status") != "active":
-        return {"ok": False, "caller": caller, "digest": digest,
-                "storage": "control_plane", "error_code": "caller_inactive"}
+        return {
+            "ok": False,
+            "caller": caller,
+            "digest": digest,
+            "storage": "control_plane",
+            "error_code": "caller_inactive",
+        }
     if meta.get("rate_per_min") is None:
         meta["rate_per_min"] = resolved.rate_per_min
     if meta.get("burst") is None:
@@ -937,17 +1072,17 @@ async def _caller_auth_async(token: str | None) -> dict[str, Any]:
         meta["rate_limit_guidance"] = resolved.rate_limit_guidance
     if resolved.rate_limit_help_url is not None:
         meta["rate_limit_help_url"] = resolved.rate_limit_help_url
-    out = {"ok": True, "caller": caller, "digest": digest,
-           "storage": "control_plane", "meta": meta}
+    out = {"ok": True, "caller": caller, "digest": digest, "storage": "control_plane", "meta": meta}
     if resolved.tenant_id is not None:
         out["tenant_id"] = resolved.tenant_id
     if resolved.scope_version == 2:
-        out.update(scope_version=2, project_id=resolved.project_id, environment_id=resolved.environment_id)
+        out.update(
+            scope_version=2, project_id=resolved.project_id, environment_id=resolved.environment_id
+        )
     return out
 
 
-def _rate_ok(caller: str, meta: dict[str, Any] | None = None) \
-        -> tuple[bool, bool, float]:
+def _rate_ok(caller: str, meta: dict[str, Any] | None = None) -> tuple[bool, bool, float]:
     meta = meta or _consumer_meta(caller)
     rate_per_min = int(meta.get("rate_per_min") or RATE_PER_MIN)
     burst = int(meta.get("burst") or BURST)
@@ -955,19 +1090,27 @@ def _rate_ok(caller: str, meta: dict[str, Any] | None = None) \
 
 
 def _caller_rate_limit_response(meta: dict[str, Any], retry_after_s: float) -> JSONResponse:
-    error = {"message": "caller rate limit exceeded", "type": "rate_limit_error",
-             "code": "caller_rate_limit"}
+    error = {
+        "message": "caller rate limit exceeded",
+        "type": "rate_limit_error",
+        "code": "caller_rate_limit",
+    }
     if guidance := meta.get("rate_limit_guidance"):
         error["guidance"] = guidance
     if help_url := meta.get("rate_limit_help_url"):
         error["help_url"] = help_url
-    return JSONResponse(status_code=429, headers={"Retry-After": str(max(1, math.ceil(retry_after_s)))},
-                        content={"error": error})
+    return JSONResponse(
+        status_code=429,
+        headers={"Retry-After": str(max(1, math.ceil(retry_after_s)))},
+        content={"error": error},
+    )
 
 
 # Settles run off the event loop: a slow store must not stall every request on
 # this worker. Scoped calls retain their precharge if reconciliation is lost.
-_SETTLE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="budget-settle")
+_SETTLE_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="budget-settle"
+)
 _settle_slots = BoundedSemaphore(256)
 _pending_settles: set[concurrent.futures.Future] = set()
 SETTLE_RETRY_DELAYS_S = (0.5, 2.0, 5.0, 15.0, 60.0)
@@ -984,6 +1127,7 @@ def _submit_settle(reservation_id: str, cost: Decimal | float | None, caller: st
             _metric_store_error("key_budget")
             time.sleep(delay)
         _log({"event": "key_budget_settle_failed", "caller": caller})
+
     if not _settle_slots.acquire(blocking=False):
         _metric_store_error("key_budget")
         _log({"event": "key_budget_settle_queue_full", "caller": caller})
@@ -1039,8 +1183,7 @@ def _route_matches(pattern: str, route: str) -> bool:
     return False
 
 
-def _route_allowed(caller: str, route: str | None,
-                   meta: dict[str, Any] | None = None) -> bool:
+def _route_allowed(caller: str, route: str | None, meta: dict[str, Any] | None = None) -> bool:
     meta = meta if meta is not None else _consumer_meta(caller)
     allowed_routes = meta.get("allowed_routes") or []
     if not allowed_routes:
@@ -1054,7 +1197,6 @@ def _log(event: dict) -> None:
     log.info(json.dumps(event, sort_keys=True, separators=(",", ":")))
 
 
-
 def _b64e(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -1063,7 +1205,9 @@ def _b64d(raw: str) -> bytes:
     return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
 
 
-def _make_dashboard_session(user: str, *, role: str = "admin", consumer: str | None = None, key_sha256: str | None = None) -> str:
+def _make_dashboard_session(
+    user: str, *, role: str = "admin", consumer: str | None = None, key_sha256: str | None = None
+) -> str:
     if not DASHBOARD_SESSION_SECRET:
         raise RuntimeError("DASHBOARD_SESSION_SECRET is not configured")
     payload = {"u": user, "r": role, "e": int(time.time()) + DASHBOARD_COOKIE_MAX_AGE}
@@ -1083,7 +1227,9 @@ def _dashboard_session_context(request: Request) -> dict[str, Any] | None:
     if "." not in raw:
         return None
     body, sig = raw.rsplit(".", 1)
-    expected = hmac.new(DASHBOARD_SESSION_SECRET.encode(), body.encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(
+        DASHBOARD_SESSION_SECRET.encode(), body.encode(), hashlib.sha256
+    ).hexdigest()
     if not control_plane_client.secret_equal(sig, expected):
         return None
     try:
@@ -1101,8 +1247,20 @@ def _dashboard_session_context(request: Request) -> dict[str, Any] | None:
         key_sha256 = str(payload.get("k", "")).strip().lower()
         if not consumer or not re.fullmatch(r"[a-f0-9]{64}", key_sha256):
             return None
-        return {"role": "consumer", "user": user, "viewer": f"consumer:{consumer}", "consumer": consumer, "key_sha256": key_sha256}
-    return {"role": "admin", "user": user, "viewer": f"dashboard:{user}", "consumer": None, "key_sha256": None}
+        return {
+            "role": "consumer",
+            "user": user,
+            "viewer": f"consumer:{consumer}",
+            "consumer": consumer,
+            "key_sha256": key_sha256,
+        }
+    return {
+        "role": "admin",
+        "user": user,
+        "viewer": f"dashboard:{user}",
+        "consumer": None,
+        "key_sha256": None,
+    }
 
 
 def _dashboard_session_user(request: Request) -> str | None:
@@ -1116,14 +1274,31 @@ def _dashboard_password_ok(password: str) -> bool:
     got = hashlib.sha256(password.encode()).hexdigest()
     return control_plane_client.secret_equal(got, DASHBOARD_PASSWORD_SHA256)
 
+
 def _require_dashboard_context(request: Request) -> dict[str, Any] | None:
     if DASHBOARD_NO_AUTH:
-        return {"role": "admin", "user": "local-dev", "viewer": "dashboard:local-dev", "consumer": None, "key_sha256": None}
+        return {
+            "role": "admin",
+            "user": "local-dev",
+            "viewer": "dashboard:local-dev",
+            "consumer": None,
+            "key_sha256": None,
+        }
     if DASHBOARD_TRUSTED_USER_HEADER:
         trusted_user = (request.headers.get(DASHBOARD_TRUSTED_USER_HEADER) or "").strip()
         trusted_secret = (request.headers.get("x-dashboard-trusted-secret") or "").strip()
-        if trusted_user and DASHBOARD_TRUSTED_USER_SECRET and control_plane_client.secret_equal(trusted_secret, DASHBOARD_TRUSTED_USER_SECRET):
-            return {"role": "admin", "user": trusted_user, "viewer": f"dashboard:{trusted_user}", "consumer": None, "key_sha256": None}
+        if (
+            trusted_user
+            and DASHBOARD_TRUSTED_USER_SECRET
+            and control_plane_client.secret_equal(trusted_secret, DASHBOARD_TRUSTED_USER_SECRET)
+        ):
+            return {
+                "role": "admin",
+                "user": trusted_user,
+                "viewer": f"dashboard:{trusted_user}",
+                "consumer": None,
+                "key_sha256": None,
+            }
     return _dashboard_session_context(request)
 
 
@@ -1132,12 +1307,32 @@ def _require_dashboard_auth(request: Request) -> str | None:
     return str(ctx.get("viewer")) if ctx else None
 
 
-def _require_admin_dashboard_auth(request: Request) -> tuple[dict[str, Any] | None, Response | None]:
+def _require_admin_dashboard_auth(
+    request: Request,
+) -> tuple[dict[str, Any] | None, Response | None]:
     ctx = _require_dashboard_context(request)
     if not ctx:
-        return None, JSONResponse(status_code=401, content={"error": {"message": "unauthorized dashboard caller", "type": "auth_error", "code": "dashboard_auth"}})
+        return None, JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "unauthorized dashboard caller",
+                    "type": "auth_error",
+                    "code": "dashboard_auth",
+                }
+            },
+        )
     if ctx.get("role") != "admin":
-        return None, JSONResponse(status_code=403, content={"error": {"message": "admin dashboard session required", "type": "auth_error", "code": "dashboard_admin_required"}})
+        return None, JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "message": "admin dashboard session required",
+                    "type": "auth_error",
+                    "code": "dashboard_admin_required",
+                }
+            },
+        )
     return ctx, None
 
 
@@ -1153,7 +1348,6 @@ def _require_admin_dashboard_caller(request: Request) -> tuple[str | None, Respo
     return str(ctx.get("viewer")), None
 
 
-
 def _mask_remote(remote: str | None) -> str | None:
     if not remote:
         return None
@@ -1162,6 +1356,7 @@ def _mask_remote(remote: str | None) -> str | None:
         return None
     try:
         import ipaddress
+
         ip = ipaddress.ip_address(host)
         if ip.version == 4:
             parts = host.split(".")
@@ -1181,13 +1376,24 @@ def _read_login_history() -> list[dict[str, Any]]:
     return host_store.recent_logins(RECENT_LIMIT)
 
 
-def _record_dashboard_login(*, request: Request, role: str, user: str, consumer: str | None = None, key_sha256: str | None = None) -> None:
-    key_prefix = key_sha256[:12] if key_sha256 and re.fullmatch(r"[a-f0-9]{64}", key_sha256) else None
+def _record_dashboard_login(
+    *,
+    request: Request,
+    role: str,
+    user: str,
+    consumer: str | None = None,
+    key_sha256: str | None = None,
+) -> None:
+    key_prefix = (
+        key_sha256[:12] if key_sha256 and re.fullmatch(r"[a-f0-9]{64}", key_sha256) else None
+    )
     row = {
         "ts": int(time.time()),
         "event": "dashboard_login",
         "role": role,
-        "viewer": f"consumer:{consumer}" if role == "consumer" and consumer else f"dashboard:{user}",
+        "viewer": f"consumer:{consumer}"
+        if role == "consumer" and consumer
+        else f"dashboard:{user}",
         "consumer": consumer,
         "key_sha256_prefix": key_prefix,
         "remote_masked": _mask_remote(request.client.host if request.client else None),
@@ -1195,7 +1401,6 @@ def _record_dashboard_login(*, request: Request, role: str, user: str, consumer:
     }
     row = {k: v for k, v in row.items() if v is not None}
     host_store.insert_login(row)
-
 
 
 def _provider_raw_credential(name: str) -> tuple[str | None, str | None]:
@@ -1218,6 +1423,7 @@ def _provider_raw_credential(name: str) -> tuple[str | None, str | None]:
     if auth.get("kind") == "oauth" or provider.get("api_kind") == "openai_codex":
         try:
             from codex_auth import CodexAuth
+
             token = CodexAuth(os.getenv("CODEX_AUTH_PATH") or None).access_token()
             return "oauth", (token or None)
         except Exception:
@@ -1225,7 +1431,9 @@ def _provider_raw_credential(name: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str = "admin") -> dict[str, Any]:
+def _provider_credentials_snapshot(
+    *, timeframe: str = "all", viewer_role: str = "admin"
+) -> dict[str, Any]:
     """Admin-only provider credential/status/usage view. Never returns raw env values."""
     if viewer_role != "admin":
         return {"rows": [], "privacy": {"admin_only": True, "hidden_for_consumer_sessions": True}}
@@ -1255,7 +1463,8 @@ def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str =
     if timeframe == "recent":
         overlay = _snapshot_cached_compute(
             ("provider_recent",),
-            lambda: host_store.usage_rows_page(limit=DASHBOARD_STATS_RECENT_LIMIT))
+            lambda: host_store.usage_rows_page(limit=DASHBOARD_STATS_RECENT_LIMIT),
+        )
     elif timeframe != "runtime":
         # SQL per-provider rollup over the window (was: load every retained row
         # and fold in Python), TTL-cached; only the not-yet-landed runtime rows
@@ -1268,9 +1477,12 @@ def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str =
             counters[name] = _counter_from_sql(c)
             if int(c.get("priced") or 0):
                 cost_by_provider[name] = round(float(c.get("cost_usd") or 0.0), 6)
-            last_event[name] = {"ts": c.get("last_ts"), "status": c.get("last_status"),
-                                "requested_model": c.get("last_route"),
-                                "model_family": c.get("last_model_family")}
+            last_event[name] = {
+                "ts": c.get("last_ts"),
+                "status": c.get("last_status"),
+                "requested_model": c.get("last_route"),
+                "model_family": c.get("last_model_family"),
+            }
         overlay = _unlanded_recent_requests(since)
     else:
         with _stats_lock:
@@ -1278,7 +1490,9 @@ def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str =
         if since is not None:
             overlay = [r for r in overlay if int(r.get("ts") or 0) >= since]
     with _stats_lock:
-        runtime_by_provider = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_provider"].items())}
+        runtime_by_provider = {
+            k: _counter_snapshot(v) for k, v in sorted(_stats["by_provider"].items())
+        }
     for row in overlay:
         provider = str(row.get("provider") or "unknown")
         cost, _meta = _cost_for_event(row, prices)
@@ -1312,48 +1526,60 @@ def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str =
         if timeframe in {"runtime", "recent"} and not counter.get("requests"):
             counter = runtime_by_provider.get(name, counter)
         latest = last_event.get(name, {})
-        rows.append({
-            "provider": name,
-            "tier": provider.get("tier"),
-            "api_kind": provider.get("api_kind"),
-            "base_url": provider.get("base_url"),
-            "auth_kind": auth_kind,
-            "auth_env": auth_env,
-            "credential_status": status,
-            "key_present": key_present,
-            "key_fingerprint": key_fingerprint,
-            "usage": counter,
-            "estimated_cost_usd": round(cost_by_provider.get(name, 0.0), 6),
-            "last_status": latest.get("status"),
-            "last_route": latest.get("requested_model") or latest.get("route"),
-            "last_model_family": latest.get("model_family"),
-            "last_seen": latest.get("ts") or counter.get("last_seen"),
-            "notes": provider.get("notes"),
-        })
+        rows.append(
+            {
+                "provider": name,
+                "tier": provider.get("tier"),
+                "api_kind": provider.get("api_kind"),
+                "base_url": provider.get("base_url"),
+                "auth_kind": auth_kind,
+                "auth_env": auth_env,
+                "credential_status": status,
+                "key_present": key_present,
+                "key_fingerprint": key_fingerprint,
+                "usage": counter,
+                "estimated_cost_usd": round(cost_by_provider.get(name, 0.0), 6),
+                "last_status": latest.get("status"),
+                "last_route": latest.get("requested_model") or latest.get("route"),
+                "last_model_family": latest.get("model_family"),
+                "last_seen": latest.get("ts") or counter.get("last_seen"),
+                "notes": provider.get("notes"),
+            }
+        )
     known = {r["provider"] for r in rows}
     for name, counter in sorted(counters.items()):
         if name in known or name == "unknown":
             continue
         latest = last_event.get(name, {})
-        rows.append({
-            "provider": name,
-            "tier": None,
-            "api_kind": None,
-            "base_url": None,
-            "auth_kind": "unknown",
-            "auth_env": None,
-            "credential_status": "seen_in_usage_only",
-            "key_present": None,
-            "key_fingerprint": None,
-            "usage": _counter_snapshot(counter),
-            "estimated_cost_usd": round(cost_by_provider.get(name, 0.0), 6),
-            "last_status": latest.get("status"),
-            "last_route": latest.get("requested_model") or latest.get("route"),
-            "last_model_family": latest.get("model_family"),
-            "last_seen": latest.get("ts"),
-            "notes": "Provider appeared in usage but is not in current config.",
-        })
-    rows.sort(key=lambda r: (0 if r.get("credential_status") in {"configured", "oauth_configured", "no_auth_required"} else 1, -int((r.get("usage") or {}).get("requests") or 0), str(r.get("provider"))))
+        rows.append(
+            {
+                "provider": name,
+                "tier": None,
+                "api_kind": None,
+                "base_url": None,
+                "auth_kind": "unknown",
+                "auth_env": None,
+                "credential_status": "seen_in_usage_only",
+                "key_present": None,
+                "key_fingerprint": None,
+                "usage": _counter_snapshot(counter),
+                "estimated_cost_usd": round(cost_by_provider.get(name, 0.0), 6),
+                "last_status": latest.get("status"),
+                "last_route": latest.get("requested_model") or latest.get("route"),
+                "last_model_family": latest.get("model_family"),
+                "last_seen": latest.get("ts"),
+                "notes": "Provider appeared in usage but is not in current config.",
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            0
+            if r.get("credential_status") in {"configured", "oauth_configured", "no_auth_required"}
+            else 1,
+            -int((r.get("usage") or {}).get("requests") or 0),
+            str(r.get("provider")),
+        )
+    )
     return {
         "schema_version": 1,
         "kind": "router_provider_credentials",
@@ -1369,9 +1595,15 @@ def _provider_credentials_snapshot(*, timeframe: str = "all", viewer_role: str =
     }
 
 
-def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None = None, viewer_role: str = "admin") -> dict[str, Any]:
+def _login_connections_snapshot(
+    *, timeframe: str = "all", consumer: str | None = None, viewer_role: str = "admin"
+) -> dict[str, Any]:
     if viewer_role != "admin":
-        return {"rows": [], "recent_dashboard_logins": [], "privacy": {"admin_only": True, "hidden_for_consumer_sessions": True}}
+        return {
+            "rows": [],
+            "recent_dashboard_logins": [],
+            "privacy": {"admin_only": True, "hidden_for_consumer_sessions": True},
+        }
     now = int(time.time())
     since = None
     if timeframe == "runtime":
@@ -1390,20 +1622,30 @@ def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None 
         runtime_recent = list(_stats["recent"])
     dedup = {}
     for row in dashboard_rows:
-        key = (row.get("ts"), row.get("viewer"), row.get("key_sha256_prefix"), row.get("remote_masked"), row.get("user_agent_hash"))
+        key = (
+            row.get("ts"),
+            row.get("viewer"),
+            row.get("key_sha256_prefix"),
+            row.get("remote_masked"),
+            row.get("user_agent_hash"),
+        )
         dedup[key] = row
     dashboard_rows = list(dedup.values())
     if since is not None:
         dashboard_rows = [r for r in dashboard_rows if int(r.get("ts") or 0) >= since]
     if consumer:
-        dashboard_rows = [r for r in dashboard_rows if r.get("consumer") == consumer or r.get("viewer") == f"consumer:{consumer}"]
+        dashboard_rows = [
+            r
+            for r in dashboard_rows
+            if r.get("consumer") == consumer or r.get("viewer") == f"consumer:{consumer}"
+        ]
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     if timeframe == "recent":
         usage_rows = _snapshot_cached_compute(
             ("connections_recent", consumer),
-            lambda: host_store.usage_rows_page(
-                caller=consumer, limit=DASHBOARD_STATS_RECENT_LIMIT))
+            lambda: host_store.usage_rows_page(caller=consumer, limit=DASHBOARD_STATS_RECENT_LIMIT),
+        )
     elif timeframe != "runtime":
         # SQL per-(caller, key-prefix) rollup over the window (was: load every
         # retained row), TTL-cached; the not-yet-landed runtime rows fold on top.
@@ -1415,12 +1657,18 @@ def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None 
             prefix = str(c.get("prefix") or "unknown")
             name = str(c.get("caller") or "unknown")
             grouped[(name, prefix)] = {
-                "kind": "api_key", "identity": name, "consumer": name,
+                "kind": "api_key",
+                "identity": name,
+                "consumer": name,
                 "key_sha256_prefix": prefix if prefix != "unknown" else None,
-                "first_seen": c.get("first_seen"), "last_seen": c.get("last_seen"),
-                "requests": int(c.get("requests") or 0), "errors": int(c.get("errors") or 0),
-                "last_status": c.get("last_status"), "last_route": c.get("last_route"),
-                "last_provider": c.get("last_provider")}
+                "first_seen": c.get("first_seen"),
+                "last_seen": c.get("last_seen"),
+                "requests": int(c.get("requests") or 0),
+                "errors": int(c.get("errors") or 0),
+                "last_status": c.get("last_status"),
+                "last_route": c.get("last_route"),
+                "last_provider": c.get("last_provider"),
+            }
         usage_rows = _unlanded_recent_requests(since)
     else:
         usage_rows = [dict(r) for r in runtime_recent if r.get("event") == "request"]
@@ -1433,7 +1681,22 @@ def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None 
         caller = str(row.get("caller") or "unknown")
         prefix = str(row.get("key_sha256_prefix") or "").strip() or "unknown"
         key = (caller, prefix)
-        item = grouped.setdefault(key, {"kind": "api_key", "identity": caller, "consumer": caller, "key_sha256_prefix": prefix if prefix != "unknown" else None, "first_seen": None, "last_seen": None, "requests": 0, "errors": 0, "last_status": None, "last_route": None, "last_provider": None})
+        item = grouped.setdefault(
+            key,
+            {
+                "kind": "api_key",
+                "identity": caller,
+                "consumer": caller,
+                "key_sha256_prefix": prefix if prefix != "unknown" else None,
+                "first_seen": None,
+                "last_seen": None,
+                "requests": 0,
+                "errors": 0,
+                "last_status": None,
+                "last_route": None,
+                "last_provider": None,
+            },
+        )
         ts = int(row.get("ts") or 0)
         item["requests"] += 1
         if int(row.get("status") or 0) >= 400:
@@ -1447,7 +1710,9 @@ def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None 
     api_rows = list(grouped.values())
     for item in api_rows:
         item["active_now"] = bool(item.get("last_seen") and now - int(item["last_seen"]) <= 3600)
-        item["error_rate"] = round(item["errors"] / item["requests"], 4) if item["requests"] else 0.0
+        item["error_rate"] = (
+            round(item["errors"] / item["requests"], 4) if item["requests"] else 0.0
+        )
 
     recent_logins = sorted(dashboard_rows, key=lambda r: int(r.get("ts") or 0), reverse=True)[:100]
     rows = sorted(api_rows, key=lambda r: int(r.get("last_seen") or 0), reverse=True)
@@ -1464,6 +1729,7 @@ def _login_connections_snapshot(*, timeframe: str = "all", consumer: str | None 
             "user_agents_hashed": True,
         },
     }
+
 
 def _run_cost_backfill() -> int:
     """One-time (idempotent) stamping of cost_usd on unpriced `calls` rows so the
@@ -1489,17 +1755,20 @@ async def startup() -> None:
     # The ingress is the owner of the operational store (consumer keys, the ledger,
     # operator-config writes); all operator state lives in Postgres now (the legacy
     # JSON backfill was retired once prod confirmed the tables were populated).
-    _capacity = (asyncio.Semaphore(MAX_INFLIGHT_REQUESTS)
-                 if MAX_INFLIGHT_REQUESTS else None)
+    _capacity = asyncio.Semaphore(MAX_INFLIGHT_REQUESTS) if MAX_INFLIGHT_REQUESTS else None
     _client = httpx.AsyncClient(
         timeout=httpx.Timeout(90.0, connect=10.0),
         limits=httpx.Limits(
             max_connections=UPSTREAM_MAX_CONNECTIONS,
-            max_keepalive_connections=UPSTREAM_MAX_KEEPALIVE_CONNECTIONS))
-    _connection_check_client = httpx.AsyncClient(timeout=7.0, limits=httpx.Limits(max_connections=2))
+            max_keepalive_connections=UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
+        ),
+    )
+    _connection_check_client = httpx.AsyncClient(
+        timeout=7.0, limits=httpx.Limits(max_connections=2)
+    )
     digests_ok = await asyncio.to_thread(
-        host_store.upsert_consumer_key_digests,
-        _exact_consumer_key_digests())
+        host_store.upsert_consumer_key_digests, _exact_consumer_key_digests()
+    )
     if not digests_ok:
         _metric_store_error("consumer_digest_startup")
         log.warning("consumer digest startup backfill failed; shared auth will fail closed")
@@ -1507,8 +1776,7 @@ async def startup() -> None:
         _probe_task = asyncio.create_task(_synthetic_probe_loop())
     # Off the event loop: batched UPDATEs, potentially many rows on first deploy.
     if RUN_COST_BACKFILL:
-        _backfill_task = asyncio.create_task(
-            asyncio.to_thread(_run_cost_backfill))
+        _backfill_task = asyncio.create_task(asyncio.to_thread(_run_cost_backfill))
 
 
 @app.on_event("shutdown")
@@ -1541,8 +1809,8 @@ async def healthz() -> Response:
 @app.get("/metrics")
 def metrics() -> Response:
     return Response(
-        content=_prometheus_metrics(),
-        media_type="text/plain; version=0.0.4; charset=utf-8")
+        content=_prometheus_metrics(), media_type="text/plain; version=0.0.4; charset=utf-8"
+    )
 
 
 @app.get("/favicon.ico")
@@ -1558,7 +1826,6 @@ async def dashboard() -> HTMLResponse:
     return HTMLResponse(_dashboard_html())
 
 
-
 @app.post("/dashboard/api/login")
 @app.post("/dashboard/login")
 async def dashboard_login(request: Request) -> Response:
@@ -1571,14 +1838,35 @@ async def dashboard_login(request: Request) -> Response:
     if api_key.strip():
         auth = _caller_auth(api_key.strip())
         if not auth.get("ok"):
-            return JSONResponse(status_code=401, content={"error": {"message": "invalid or inactive API key", "type": "auth_error", "code": auth.get("error_code") or "consumer_dashboard_login"}})
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": {
+                        "message": "invalid or inactive API key",
+                        "type": "auth_error",
+                        "code": auth.get("error_code") or "consumer_dashboard_login",
+                    }
+                },
+            )
         consumer = str(auth.get("caller") or "")
         digest = str(auth.get("digest") or "")
-        _record_dashboard_login(request=request, role="consumer", user=consumer, consumer=consumer, key_sha256=digest)
-        resp = JSONResponse(content={"ok": True, "role": "consumer", "user": consumer, "consumer": consumer, "max_age": DASHBOARD_COOKIE_MAX_AGE})
+        _record_dashboard_login(
+            request=request, role="consumer", user=consumer, consumer=consumer, key_sha256=digest
+        )
+        resp = JSONResponse(
+            content={
+                "ok": True,
+                "role": "consumer",
+                "user": consumer,
+                "consumer": consumer,
+                "max_age": DASHBOARD_COOKIE_MAX_AGE,
+            }
+        )
         resp.set_cookie(
             DASHBOARD_COOKIE_NAME,
-            _make_dashboard_session(consumer, role="consumer", consumer=consumer, key_sha256=digest),
+            _make_dashboard_session(
+                consumer, role="consumer", consumer=consumer, key_sha256=digest
+            ),
             max_age=DASHBOARD_COOKIE_MAX_AGE,
             httponly=True,
             secure=True,
@@ -1587,9 +1875,20 @@ async def dashboard_login(request: Request) -> Response:
         )
         return resp
     if not _dashboard_password_ok(password):
-        return JSONResponse(status_code=401, content={"error": {"message": "invalid dashboard password", "type": "auth_error", "code": "dashboard_login"}})
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "invalid dashboard password",
+                    "type": "auth_error",
+                    "code": "dashboard_login",
+                }
+            },
+        )
     _record_dashboard_login(request=request, role="admin", user="admin")
-    resp = JSONResponse(content={"ok": True, "role": "admin", "user": "admin", "max_age": DASHBOARD_COOKIE_MAX_AGE})
+    resp = JSONResponse(
+        content={"ok": True, "role": "admin", "user": "admin", "max_age": DASHBOARD_COOKIE_MAX_AGE}
+    )
     resp.set_cookie(
         DASHBOARD_COOKIE_NAME,
         _make_dashboard_session("admin"),
@@ -1610,7 +1909,6 @@ async def dashboard_logout() -> Response:
     return resp
 
 
-
 def _load_policy_config(*, include_overlay=True) -> dict[str, Any]:
     """Load the Lua policy catalog for dashboard display only; never returns secrets."""
     from lupa import LuaRuntime
@@ -1623,7 +1921,9 @@ def _load_policy_config(*, include_overlay=True) -> dict[str, Any]:
     core_dir = (Path.cwd() / "core").resolve()
     lua.globals()["__policy_config_path"] = str(cfg_path.resolve())
     lua.globals()["__policy_core_dir"] = str(core_dir)
-    lua.execute("package.path = __policy_core_dir .. '/?.lua;' .. __policy_core_dir .. '/?/init.lua;' .. package.path")
+    lua.execute(
+        "package.path = __policy_core_dir .. '/?.lua;' .. __policy_core_dir .. '/?/init.lua;' .. package.path"
+    )
     cfg = _to_py(lua.eval("dofile(__policy_config_path)")) or {}
     return _merge_provider_overlay(cfg) if include_overlay else cfg
 
@@ -1633,6 +1933,7 @@ def _merge_provider_overlay(cfg: dict[str, Any]) -> dict[str, Any]:
     parsed catalog so the dashboard lists them like hand-configured ones."""
     try:
         from provider_overlay import load_overlay
+
         overlay = load_overlay()
     except Exception:
         return cfg
@@ -1641,8 +1942,7 @@ def _merge_provider_overlay(cfg: dict[str, Any]) -> dict[str, Any]:
     for pid, entry in (overlay.get("providers") or {}).items():
         if pid in providers or not isinstance(entry, dict):
             continue
-        providers[pid] = {k: v for k, v in entry.items()
-                          if k not in ("served_models", "added_at")}
+        providers[pid] = {k: v for k, v in entry.items() if k not in ("served_models", "added_at")}
         providers[pid].setdefault("api_kind", "openai_compatible")
         providers[pid].setdefault("discovery", "static")
         for sm in entry.get("served_models") or []:
@@ -1691,7 +1991,9 @@ def _ranked_models_for_profile(profile_name: str) -> list[dict[str, Any]]:
         metrics_path=metrics_path if metrics_path.exists() else None,
     )
     host.init()
-    ranked, _rejected = host.rank({"profile": profile_name, "requirements": {"context": ROUTER_CONTEXT_LENGTH}})
+    ranked, _rejected = host.rank(
+        {"profile": profile_name, "requirements": {"context": ROUTER_CONTEXT_LENGTH}}
+    )
 
     grouped: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -1708,14 +2010,16 @@ def _ranked_models_for_profile(profile_name: str) -> list[dict[str, Any]]:
                 "served_by": [],
             }
             order.append(family)
-        grouped[family]["served_by"].append({
-            "order": len(grouped[family]["served_by"]) + 1,
-            "rank": idx,
-            "provider": candidate.get("provider_id"),
-            "provider_model_id": candidate.get("served_model_id"),
-            "provider_tier": candidate.get("tier"),
-            "score": row.get("score"),
-        })
+        grouped[family]["served_by"].append(
+            {
+                "order": len(grouped[family]["served_by"]) + 1,
+                "rank": idx,
+                "provider": candidate.get("provider_id"),
+                "provider_model_id": candidate.get("served_model_id"),
+                "provider_tier": candidate.get("tier"),
+                "score": row.get("score"),
+            }
+        )
     return [grouped[name] for name in order]
 
 
@@ -1750,7 +2054,9 @@ async def _fetch_live_market() -> dict[str, Any] | None:
     return None
 
 
-def _recent_provider_attempts(window_s: int = PROVIDER_HEALTH_WINDOW_S) -> dict[str, dict[str, Any]]:
+def _recent_provider_attempts(
+    window_s: int = PROVIDER_HEALTH_WINDOW_S,
+) -> dict[str, dict[str, Any]]:
     """Newest attempt outcome per provider from recent decision traces.
     _stats["recent"] is newest-first; within a row, decision_path is
     oldest-first, so scan it reversed and keep the first hit per provider."""
@@ -1791,14 +2097,19 @@ def _funding_groups(providers):
 def _funding_knobs():
     providers = _load_policy_config()["providers"]
     overrides = settings.snapshot()
-    return {key: spec
-            for account, _, kind in funding.account_readers(providers, _funding_groups(providers))
-            for key, spec in funding.knobs(account, kind, overrides).items()}
+    return {
+        key: spec
+        for account, _, kind in funding.account_readers(providers, _funding_groups(providers))
+        for key, spec in funding.knobs(account, kind, overrides).items()
+    }
 
 
 def _runway_for(provider, balance, pid):
-    if (not balance or balance.get("kind") not in funding.READERS
-            or (balance.get("detail") or {}).get("unproven")):
+    if (
+        not balance
+        or balance.get("kind") not in funding.READERS
+        or (balance.get("detail") or {}).get("unproven")
+    ):
         return None
     kind = balance["kind"]
     value = decimal_amount(balance.get("value"))
@@ -1832,18 +2143,23 @@ async def _attach_antseed_wallet(provider_keys: dict | None) -> None:
         # lost. Run the runway off the TOTAL so a fully-reserved wallet reads as
         # funded-in-use, not "empty · top up".
         total = Decimal(str(w["deposits_available"])) + reserved
-        w = {**w, "runway": _runway_for(
-            {"market_price_cap": {"input": 1, "output": 1}},
-            {"kind": "deposits_usdc", "value": total}, w.get("provider") or "antseed")}
+        w = {
+            **w,
+            "runway": _runway_for(
+                {"market_price_cap": {"input": 1, "output": 1}},
+                {"kind": "deposits_usdc", "value": total},
+                w.get("provider") or "antseed",
+            ),
+        }
     for row in provider_keys["rows"]:
         if row.get("provider") == w.get("provider"):
             row["wallet"] = w
             break
 
 
-def _provider_health_for(provider: dict[str, Any], name: str,
-                         runtime: dict[str, Any] | None,
-                         recent: dict[str, Any]) -> dict[str, Any]:
+def _provider_health_for(
+    provider: dict[str, Any], name: str, runtime: dict[str, Any] | None, recent: dict[str, Any]
+) -> dict[str, Any]:
     """Classify one provider: disconnected | failing | ok | idle.
     Carries the typed balance and a runway verdict; a paid provider with an
     empty balance is failing BEFORE any request hits the wall."""
@@ -1901,20 +2217,26 @@ def _group_live_rank(rows: list[dict]) -> list[dict[str, Any]]:
         if not family:
             continue
         if family not in grouped:
-            grouped[family] = {"name": family, "quality": row.get("quality"),
-                                "capabilities": {}, "served_by": []}
+            grouped[family] = {
+                "name": family,
+                "quality": row.get("quality"),
+                "capabilities": {},
+                "served_by": [],
+            }
             order.append(family)
-        grouped[family]["served_by"].append({
-            "order": len(grouped[family]["served_by"]) + 1,
-            "rank": idx,
-            "provider": row.get("provider"),
-            "provider_model_id": row.get("served_model_id"),
-            "provider_tier": row.get("tier"),
-            "score": row.get("score"),
-            "price_in": row.get("price_in"),
-            "price_out": row.get("price_out"),
-            "discovery": row.get("discovery"),
-        })
+        grouped[family]["served_by"].append(
+            {
+                "order": len(grouped[family]["served_by"]) + 1,
+                "rank": idx,
+                "provider": row.get("provider"),
+                "provider_model_id": row.get("served_model_id"),
+                "provider_tier": row.get("tier"),
+                "score": row.get("score"),
+                "price_in": row.get("price_in"),
+                "price_out": row.get("price_out"),
+                "discovery": row.get("discovery"),
+            }
+        )
     return [grouped[name] for name in order]
 
 
@@ -1934,8 +2256,9 @@ async def _fetch_live_ranks(profile_names: list[str]) -> dict[str, list[dict]]:
     return out
 
 
-def _policy_catalog_snapshot(runtime: dict[str, Any] | None = None,
-                             live_ranks: dict[str, list[dict]] | None = None) -> dict[str, Any]:
+def _policy_catalog_snapshot(
+    runtime: dict[str, Any] | None = None, live_ranks: dict[str, list[dict]] | None = None
+) -> dict[str, Any]:
     cfg = _load_policy_config()
     providers = cfg.get("providers") or {}
     models = cfg.get("models") or {}
@@ -1946,40 +2269,51 @@ def _policy_catalog_snapshot(runtime: dict[str, Any] | None = None,
     provider_rows = []
     for name, provider in sorted(providers.items()):
         auth = provider.get("auth")
-        auth_kind = auth.get("kind") if isinstance(auth, dict) else ("configured" if provider.get("auth_env") else "none")
-        provider_rows.append({
-            "name": name,
-            "tier": provider.get("tier"),
-            "api_kind": provider.get("api_kind"),
-            "base_url": provider.get("base_url"),
-            "auth": auth_kind,
-            "notes": provider.get("notes"),
-            "health": _provider_health_for(provider, name, runtime, recent_attempts),
-        })
+        auth_kind = (
+            auth.get("kind")
+            if isinstance(auth, dict)
+            else ("configured" if provider.get("auth_env") else "none")
+        )
+        provider_rows.append(
+            {
+                "name": name,
+                "tier": provider.get("tier"),
+                "api_kind": provider.get("api_kind"),
+                "base_url": provider.get("base_url"),
+                "auth": auth_kind,
+                "notes": provider.get("notes"),
+                "health": _provider_health_for(provider, name, runtime, recent_attempts),
+            }
+        )
 
     model_rows = []
     for name, model in sorted(models.items()):
         served_by = []
         for idx, candidate in enumerate(model.get("served_by") or [], start=1):
             provider_id = candidate.get("provider")
-            served_by.append({
-                "order": idx,
-                "provider": provider_id,
-                "provider_model_id": candidate.get("provider_model_id"),
-                "provider_tier": (providers.get(provider_id) or {}).get("tier"),
-            })
-        model_rows.append({
-            "name": name,
-            "quality": model.get("static_quality_hint"),
-            "capabilities": model.get("capabilities") or {},
-            "served_by": served_by,
-        })
+            served_by.append(
+                {
+                    "order": idx,
+                    "provider": provider_id,
+                    "provider_model_id": candidate.get("provider_model_id"),
+                    "provider_tier": (providers.get(provider_id) or {}).get("tier"),
+                }
+            )
+        model_rows.append(
+            {
+                "name": name,
+                "quality": model.get("static_quality_hint"),
+                "capabilities": model.get("capabilities") or {},
+                "served_by": served_by,
+            }
+        )
 
     # All config profiles (declarative or file-based). With tiers removed this is
     # just the `default` fallback; per-call policies arrive as policy_ir.
     file_names = _policy_file_profile_names()
-    policy_profile_names = [n for n in file_names if n in profiles] + \
-        [n for n in profiles if n not in file_names]
+    policy_profile_names = [n for n in file_names if n in profiles] + [
+        n for n in profiles if n not in file_names
+    ]
     profile_rows = []
     for name in policy_profile_names:
         profile = profiles.get(name) or {}
@@ -1987,21 +2321,27 @@ def _policy_catalog_snapshot(runtime: dict[str, Any] | None = None,
         if live:
             ranked_models = _group_live_rank(live)
             rank_source = "router"
-            note = "Live ranking from the router (/x/rank): live prices, breakers, marketplace offers."
+            note = (
+                "Live ranking from the router (/x/rank): live prices, breakers, marketplace offers."
+            )
         else:
             ranked_models = _ranked_models_for_profile(name)
             rank_source = "reconstructed"
             note = "Derived from router.rank using config.live.lua and metrics.live.lua."
-        profile_rows.append({
-            "name": name,
-            "filter": "policies/%s.lua" % name,
-            "weights": {},
-            "retry_policy": profile.get("retry_policy"),
-            "models": ranked_models,
-            "candidate_count": sum(len(model.get("served_by") or []) for model in ranked_models),
-            "selection_note": note,
-            "rank_source": rank_source,
-        })
+        profile_rows.append(
+            {
+                "name": name,
+                "filter": "policies/%s.lua" % name,
+                "weights": {},
+                "retry_policy": profile.get("retry_policy"),
+                "models": ranked_models,
+                "candidate_count": sum(
+                    len(model.get("served_by") or []) for model in ranked_models
+                ),
+                "selection_note": note,
+                "rank_source": rank_source,
+            }
+        )
 
     cfg_path = _resolved_path(DASHBOARD_POLICY_CONFIG_PATH)
     metrics_path = _resolved_path(DASHBOARD_POLICY_METRICS_PATH)
@@ -2010,18 +2350,30 @@ def _policy_catalog_snapshot(runtime: dict[str, Any] | None = None,
         "models": model_rows,
         "profiles": profile_rows,
         "profile_source": "policy_files",
-        "policy_files": ["policies/%s.lua" % name for name in policy_profile_names if name in file_names],
+        "policy_files": [
+            "policies/%s.lua" % name for name in policy_profile_names if name in file_names
+        ],
         "retry_policies": retry_policies,
         "source": str(cfg_path.resolve()),
         "metrics_source": str(metrics_path.resolve()) if metrics_path.exists() else None,
         "generated_at": int(time.time()),
     }
 
+
 @app.get("/dashboard/api/stats")
 async def dashboard_stats(request: Request) -> Response:
     ctx = _require_dashboard_context(request)
     if not ctx:
-        return JSONResponse(status_code=401, content={"error": {"message": "unauthorized dashboard caller", "type": "auth_error", "code": "dashboard_auth"}})
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "unauthorized dashboard caller",
+                    "type": "auth_error",
+                    "code": "dashboard_auth",
+                }
+            },
+        )
     caller = str(ctx.get("viewer"))
     assert _client is not None
     upstream_health: dict[str, Any]
@@ -2042,12 +2394,19 @@ async def dashboard_stats(request: Request) -> Response:
     # Uvicorn's event loop so a slow query cannot stall health checks and all
     # proxied traffic handled by this worker.
     snap = await asyncio.to_thread(
-        _stats_snapshot, viewer=caller, upstream_status=upstream_status,
-        upstream_health=upstream_health, consumer=consumer,
-        timeframe=_dashboard_timeframe(request.query_params.get("timeframe") or request.query_params.get("window")),
-        key_sha256=key_sha256, viewer_role=role,
+        _stats_snapshot,
+        viewer=caller,
+        upstream_status=upstream_status,
+        upstream_health=upstream_health,
+        consumer=consumer,
+        timeframe=_dashboard_timeframe(
+            request.query_params.get("timeframe") or request.query_params.get("window")
+        ),
+        key_sha256=key_sha256,
+        viewer_role=role,
         provider=request.query_params.get("provider"),
-        model=request.query_params.get("model"))
+        model=request.query_params.get("model"),
+    )
     await _attach_antseed_wallet(snap.get("provider_keys"))
     payload = await asyncio.to_thread(json.dumps, snap, separators=(",", ":"))
     return Response(content=payload, media_type="application/json")
@@ -2062,7 +2421,16 @@ async def _dashboard_full_snapshot(request: Request) -> Response:
     """
     ctx = _require_dashboard_context(request)
     if not ctx:
-        return JSONResponse(status_code=401, content={"error": {"message": "unauthorized dashboard caller", "type": "auth_error", "code": "dashboard_auth"}})
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "unauthorized dashboard caller",
+                    "type": "auth_error",
+                    "code": "dashboard_auth",
+                }
+            },
+        )
     caller = str(ctx.get("viewer"))
     assert _client is not None
     upstream_health: dict[str, Any]
@@ -2080,16 +2448,44 @@ async def _dashboard_full_snapshot(request: Request) -> Response:
     if (unavailable := await _consumer_view_unavailable(role)) is not None:
         return unavailable
     stats = await asyncio.to_thread(
-        _stats_snapshot, viewer=caller, upstream_status=upstream_status,
-        upstream_health=upstream_health, consumer=consumer,
-        timeframe=_dashboard_timeframe(request.query_params.get("timeframe") or request.query_params.get("window")),
-        key_sha256=key_sha256, viewer_role=role)
+        _stats_snapshot,
+        viewer=caller,
+        upstream_status=upstream_status,
+        upstream_health=upstream_health,
+        consumer=consumer,
+        timeframe=_dashboard_timeframe(
+            request.query_params.get("timeframe") or request.query_params.get("window")
+        ),
+        key_sha256=key_sha256,
+        viewer_role=role,
+    )
     try:
-        policies = _policy_catalog_snapshot() if role == "admin" else {"providers": [], "models": [], "profiles": [], "retry_policies": {}, "consumer_visible": False, "generated_at": int(time.time())}
+        policies = (
+            _policy_catalog_snapshot()
+            if role == "admin"
+            else {
+                "providers": [],
+                "models": [],
+                "profiles": [],
+                "retry_policies": {},
+                "consumer_visible": False,
+                "generated_at": int(time.time()),
+            }
+        )
         policy_error = None
     except Exception as exc:
-        policies = {"providers": [], "models": [], "profiles": [], "retry_policies": {}, "generated_at": int(time.time())}
-        policy_error = {"message": str(exc), "type": "policy_catalog_error", "code": "policy_catalog"}
+        policies = {
+            "providers": [],
+            "models": [],
+            "profiles": [],
+            "retry_policies": {},
+            "generated_at": int(time.time()),
+        }
+        policy_error = {
+            "message": str(exc),
+            "type": "policy_catalog_error",
+            "code": "policy_catalog",
+        }
     content = {
         "schema_version": 1,
         "kind": "router_dashboard_full_snapshot",
@@ -2151,7 +2547,6 @@ async def dashboard_evaluate(request: Request) -> Response:
     return await _dashboard_full_snapshot(request)
 
 
-
 @app.get("/dashboard/api/policies")
 async def dashboard_policies(request: Request) -> Response:
     ctx, error = _require_admin_dashboard_auth(request)
@@ -2161,9 +2556,21 @@ async def dashboard_policies(request: Request) -> Response:
     try:
         runtime = await _fetch_router_runtime()
         live_ranks = await _fetch_live_ranks(_policy_file_profile_names())
-        return JSONResponse(content=_policy_catalog_snapshot(runtime=runtime, live_ranks=live_ranks))
+        return JSONResponse(
+            content=_policy_catalog_snapshot(runtime=runtime, live_ranks=live_ranks)
+        )
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "policy_catalog_error", "code": "policy_catalog"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "policy_catalog_error",
+                    "code": "policy_catalog",
+                }
+            },
+        )
+
 
 @app.get("/dashboard/api/market")
 async def dashboard_market(request: Request) -> Response:
@@ -2172,9 +2579,16 @@ async def dashboard_market(request: Request) -> Response:
         return error
     data = await _fetch_live_market()
     if data is None:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": "router /x/market unavailable",
-            "type": "market_error", "code": "market"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "router /x/market unavailable",
+                    "type": "market_error",
+                    "code": "market",
+                }
+            },
+        )
     return JSONResponse(content=data)
 
 
@@ -2191,8 +2605,10 @@ def _catalog_table_markdown(market: dict | None) -> str:
     seller per family."""
     families = (market or {}).get("families") or []
     if not families:
-        return "_(live catalog unavailable — target the field vocabulary above " \
-               "and confirm families with `POST /x/rank`)_"
+        return (
+            "_(live catalog unavailable — target the field vocabulary above "
+            "and confirm families with `POST /x/rank`)_"
+        )
 
     def bench(m: dict, key: str) -> str:
         v = m.get(key)
@@ -2208,27 +2624,33 @@ def _catalog_table_markdown(market: dict | None) -> str:
         vals = [r.get(field) for r in rows if isinstance(r.get(field), (int, float))]
         return f"{min(vals):g}" if vals else "—"
 
-    cap_labels = [("cap_tools", "tools"), ("cap_reasoning", "reason"),
-                  ("cap_structured_outputs", "struct"), ("cap_seed", "seed"),
-                  ("cap_logprobs", "logprobs")]
+    cap_labels = [
+        ("cap_tools", "tools"),
+        ("cap_reasoning", "reason"),
+        ("cap_structured_outputs", "struct"),
+        ("cap_seed", "seed"),
+        ("cap_logprobs", "logprobs"),
+    ]
     # (sigma-pol/v2) no "Quality" column: quality/quality_hint were removed as
     # observable fields (they meant nothing — a hand-assigned static hint), so a
     # policy can't gate/score on them. The real model-goodness signals are the
     # benchmarks below.
-    out = ["| Family | Intel | Coding | Agentic | Arena | Modalities | Caps | $in/Mtok | $out/Mtok | Sellers |",
-           "|---|---|---|---|---|---|---|---|---|---|"]
+    out = [
+        "| Family | Intel | Coding | Agentic | Arena | Modalities | Caps | $in/Mtok | $out/Mtok | Sellers |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
     for f in families:
         m = f.get("meta") or {}
         rows = f.get("rows") or []
-        mods = "/".join(k for k in ("image", "audio", "file", "video")
-                        if m.get("in_" + k)) or "—"
+        mods = "/".join(k for k in ("image", "audio", "file", "video") if m.get("in_" + k)) or "—"
         caps = "/".join(label for key, label in cap_labels if m.get(key)) or "—"
         out.append(
             f"| `{f.get('family')}` "
             f"| {bench(m, 'bench_intelligence')} | {bench(m, 'bench_coding')} "
             f"| {bench(m, 'bench_agentic')} | {bench(m, 'bench_arena')} "
             f"| {mods} | {caps} | {price(rows, 'price_in')} "
-            f"| {price(rows, 'price_out')} | {f.get('sellers_total', '—')} |")
+            f"| {price(rows, 'price_out')} | {f.get('sellers_total', '—')} |"
+        )
     return "\n".join(out)
 
 
@@ -2240,39 +2662,47 @@ def _field_vocabulary_markdown(fields: list | None) -> str:
     says expressiveness grows through the field vocabulary, not ad-hoc ops)
     shows up here automatically instead of silently diverging."""
     if not fields:
-        return "_(field schema unavailable — the core defines the vocabulary; " \
-               "fetch it from `GET /x/fields` on this host)_"
+        return (
+            "_(field schema unavailable — the core defines the vocabulary; "
+            "fetch it from `GET /x/fields` on this host)_"
+        )
     core = sorted((f for f in fields if f.get("core")), key=lambda f: f.get("name", ""))
     ext = sorted((f for f in fields if not f.get("core")), key=lambda f: f.get("name", ""))
     out = ["| Field | Sort | Scope | Group |", "|---|---|---|---|"]
     for f in core + ext:
         scope = "core" if f.get("core") else "host"
-        out.append(f"| `{f.get('name')}` | {f.get('sort', '—')} | {scope} "
-                   f"| {f.get('group', '—')} |")
+        out.append(
+            f"| `{f.get('name')}` | {f.get('sort', '—')} | {scope} | {f.get('group', '—')} |"
+        )
     return "\n".join(out)
 
 
-def _render_skill(market: dict | None, fields: list | None = None,
-                  *, path: Path | None = None) -> str:
+def _render_skill(
+    market: dict | None, fields: list | None = None, *, path: Path | None = None
+) -> str:
     """The committed SKILL.md with the live catalog table AND the live field
     vocabulary injected at their markers — a self-contained doc to load into
     any assistant. The catalog and the vocabulary are both derived from the
     host/core at download time so the guide cannot drift from what the host
     actually serves."""
     text = (path or SKILL_PATH).read_text()
-    vocab = ("The fields below are read live from this host's core schema "
-             "(`GET /x/fields`); `core` fields exist on every conforming host, "
-             "`host` fields are this host's registered extensions. A field's "
-             "presence does not prove every route has measured data.\n\n"
-             + _field_vocabulary_markdown(fields))
+    vocab = (
+        "The fields below are read live from this host's core schema "
+        "(`GET /x/fields`); `core` fields exist on every conforming host, "
+        "`host` fields are this host's registered extensions. A field's "
+        "presence does not prove every route has measured data.\n\n"
+        + _field_vocabulary_markdown(fields)
+    )
     if FIELDS_MARKER in text:
         text = text.replace(FIELDS_MARKER, vocab, 1)
-    catalog = ("## Live catalog (this host)\n\n"
-               "Catalog snapshot at download time, not a guarantee of eligible "
-               "or reachable routes. Preview with the intended protocol and "
-               "requirements before calling. Benchmarks are 0–100 with catalog rank in parentheses "
-               "(1 = best); prices are the cheapest seller per family in "
-               "USD/Mtok.\n\n" + _catalog_table_markdown(market))
+    catalog = (
+        "## Live catalog (this host)\n\n"
+        "Catalog snapshot at download time, not a guarantee of eligible "
+        "or reachable routes. Preview with the intended protocol and "
+        "requirements before calling. Benchmarks are 0–100 with catalog rank in parentheses "
+        "(1 = best); prices are the cheapest seller per family in "
+        "USD/Mtok.\n\n" + _catalog_table_markdown(market)
+    )
     if SKILL_MARKER in text:
         return text.replace(SKILL_MARKER, catalog, 1)
     return text.rstrip() + "\n\n" + catalog + "\n"
@@ -2313,29 +2743,51 @@ async def consumer_skill(request: Request, name: str = "policy-authoring") -> Re
     auth = request.headers.get("authorization") or ""
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else auth.strip()
     if not (await _caller_auth_async(token)).get("ok"):
-        return JSONResponse(status_code=401, content={"error": {
-            "message": "invalid or inactive API key",
-            "type": "auth_error", "code": "consumer_auth"}})
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "invalid or inactive API key",
+                    "type": "auth_error",
+                    "code": "consumer_auth",
+                }
+            },
+        )
     return await _skill_response(name)
 
 
 async def _skill_response(name: str) -> Response:
     # Select only committed files; never turn a query parameter into a path.
-    paths = {"policy-authoring": SKILL_PATH,
-             "policy-optimization": OPTIMIZATION_SKILL_PATH}
+    paths = {"policy-authoring": SKILL_PATH, "policy-optimization": OPTIMIZATION_SKILL_PATH}
     if name not in paths:
-        return JSONResponse(status_code=404, content={"error": {
-            "message": "Unknown skill. Choose policy-authoring or policy-optimization.",
-            "code": "skill_not_found"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "Unknown skill. Choose policy-authoring or policy-optimization.",
+                    "code": "skill_not_found",
+                }
+            },
+        )
     try:
-        text = _render_skill(await _fetch_live_market(), await _fetch_live_fields(),
-                             path=paths[name])
+        text = _render_skill(
+            await _fetch_live_market(), await _fetch_live_fields(), path=paths[name]
+        )
     except OSError:
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "Skill file unavailable on this host.",
-            "code": "skill_unavailable"}})
-    return Response(content=text, media_type="text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": "attachment; filename=SKILL.md"})
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "Skill file unavailable on this host.",
+                    "code": "skill_unavailable",
+                }
+            },
+        )
+    return Response(
+        content=text,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=SKILL.md"},
+    )
 
 
 # ---- consumer-key validation surface ---------------------------------------
@@ -2349,12 +2801,27 @@ async def _skill_response(name: str) -> Response:
 # field vocabulary — all derived from the live catalog the skill already shows.
 async def _consumer_x_proxy(request: Request, method: str, path: str) -> Response:
     if not (await _caller_auth_async(_extract_token(request))).get("ok"):
-        return JSONResponse(status_code=401, content={"error": {
-            "message": "invalid or inactive API key",
-            "type": "auth_error", "code": "consumer_auth"}})
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "message": "invalid or inactive API key",
+                    "type": "auth_error",
+                    "code": "consumer_auth",
+                }
+            },
+        )
     if _client is None:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": "router client unavailable", "type": "router_error", "code": "router"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "router client unavailable",
+                    "type": "router_error",
+                    "code": "router",
+                }
+            },
+        )
     params = dict(request.query_params)
     try:
         if method == "POST":
@@ -2366,14 +2833,24 @@ async def _consumer_x_proxy(request: Request, method: str, path: str) -> Respons
         else:
             r = await _client.get(f"{UPSTREAM}{path}", params=params, timeout=10.0)
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse(status_code=502, content={"error": {
-            "message": f"router {path} unreachable: {exc}",
-            "type": "router_error", "code": "router"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"router {path} unreachable: {exc}",
+                    "type": "router_error",
+                    "code": "router",
+                }
+            },
+        )
     try:
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception:  # noqa: BLE001 — pass through a non-JSON router body verbatim
-        return Response(status_code=r.status_code, content=r.text,
-                        media_type=r.headers.get("content-type", "application/json"))
+        return Response(
+            status_code=r.status_code,
+            content=r.text,
+            media_type=r.headers.get("content-type", "application/json"),
+        )
 
 
 @app.get("/x/fields")
@@ -2391,10 +2868,16 @@ async def consumer_x_policy_template(request: Request, template_id: str) -> Resp
     if template_id not in {item["id"] for item in template_catalog()}:
         # Keep the forwarded path bounded, including encoded path fragments.
         if not (await _caller_auth_async(_extract_token(request))).get("ok"):
-            return JSONResponse(status_code=401, content={"error": {
-                "message": "invalid or inactive API key", "code": "consumer_auth"}})
-        return JSONResponse(status_code=404, content={"error": {
-            "message": "Unknown policy template", "code": "template_not_found"}})
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": {"message": "invalid or inactive API key", "code": "consumer_auth"}
+                },
+            )
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"message": "Unknown policy template", "code": "template_not_found"}},
+        )
     return await _consumer_x_proxy(request, "POST", f"/x/policy/templates/{template_id}")
 
 
@@ -2428,17 +2911,30 @@ async def _router_post_json(path: str, payload: dict) -> Response:
     (and behind it the core) is the validator; this just forwards bytes and
     status — including the 400s the builder UI needs to render verbatim."""
     if _client is None:
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "router client not ready", "type": "router_error",
-            "code": "upstream"}})
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "router client not ready",
+                    "type": "router_error",
+                    "code": "upstream",
+                }
+            },
+        )
     try:
         r = await _client.post(f"{UPSTREAM}{path}", json=payload, timeout=10.0)
-        return Response(content=r.content, status_code=r.status_code,
-                        media_type="application/json")
+        return Response(content=r.content, status_code=r.status_code, media_type="application/json")
     except Exception:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": f"router {path} unavailable", "type": "router_error",
-            "code": "upstream"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"router {path} unavailable",
+                    "type": "router_error",
+                    "code": "upstream",
+                }
+            },
+        )
 
 
 def _backtest_timeframe_options(value: Any) -> dict[str, Any]:
@@ -2470,27 +2966,41 @@ def _rank_candidate(row: dict[str, Any]) -> dict[str, Any]:
 
 def _rank_provider(row: dict[str, Any]) -> str | None:
     cand = _rank_candidate(row)
-    value = row.get("provider") or row.get("provider_id") or cand.get("provider_id") or cand.get("provider")
+    value = (
+        row.get("provider")
+        or row.get("provider_id")
+        or cand.get("provider_id")
+        or cand.get("provider")
+    )
     return str(value) if value else None
 
 
 def _rank_family(row: dict[str, Any]) -> str | None:
     cand = _rank_candidate(row)
-    value = row.get("model_family") or row.get("model") or cand.get("model_family") or cand.get("model")
+    value = (
+        row.get("model_family") or row.get("model") or cand.get("model_family") or cand.get("model")
+    )
     return str(value) if value else None
 
 
 def _rank_model(row: dict[str, Any]) -> str | None:
     cand = _rank_candidate(row)
-    value = row.get("served_model_id") or row.get("provider_model_id") \
-        or cand.get("served_model_id") or cand.get("provider_model_id") \
+    value = (
+        row.get("served_model_id")
+        or row.get("provider_model_id")
+        or cand.get("served_model_id")
+        or cand.get("provider_model_id")
         or _rank_family(row)
+    )
     return str(value) if value else None
 
 
-def _rank_prices(row: dict[str, Any], family: str,
-                 provider: str | None,
-                 prices: dict[tuple[str, str], dict[str, float]]) -> tuple[float | None, float | None]:
+def _rank_prices(
+    row: dict[str, Any],
+    family: str,
+    provider: str | None,
+    prices: dict[tuple[str, str], dict[str, float]],
+) -> tuple[float | None, float | None]:
     cand = _rank_candidate(row)
     offer = cand.get("offer") if isinstance(cand.get("offer"), dict) else {}
     pin = _json_number(row.get("price_in"))
@@ -2520,20 +3030,22 @@ def _rank_prices(row: dict[str, Any], family: str,
     return pin, pout
 
 
-def _counterfactual_cost(tokens_in: int, tokens_out: int,
-                         price_in: float | None,
-                         price_out: float | None) -> float | None:
+def _counterfactual_cost(
+    tokens_in: int, tokens_out: int, price_in: float | None, price_out: float | None
+) -> float | None:
     if tokens_in and price_in is None:
         return None
     if tokens_out and price_out is None:
         return None
-    cost = (tokens_in / 1_000_000.0) * (price_in or 0.0) \
-        + (tokens_out / 1_000_000.0) * (price_out or 0.0)
+    cost = (tokens_in / 1_000_000.0) * (price_in or 0.0) + (tokens_out / 1_000_000.0) * (
+        price_out or 0.0
+    )
     return round(max(0.0, cost), 6)
 
 
-def _backtest_candidate_summary(row: dict[str, Any], family: str,
-                                prices: dict[tuple[str, str], dict[str, float]]) -> dict[str, Any]:
+def _backtest_candidate_summary(
+    row: dict[str, Any], family: str, prices: dict[tuple[str, str], dict[str, float]]
+) -> dict[str, Any]:
     provider = _rank_provider(row)
     pin, pout = _rank_prices(row, family, provider, prices)
     return {
@@ -2547,30 +3059,46 @@ def _backtest_candidate_summary(row: dict[str, Any], family: str,
 
 def _backtest_rank_error_kind(data: dict[str, Any]) -> str:
     error = data.get("error") if isinstance(data.get("error"), dict) else {}
-    kind = error.get("kind") or data.get("kind") \
-        or error.get("type") or data.get("type") \
-        or error.get("code") or data.get("code") or "rank_error"
+    kind = (
+        error.get("kind")
+        or data.get("kind")
+        or error.get("type")
+        or data.get("type")
+        or error.get("code")
+        or data.get("code")
+        or "rank_error"
+    )
     return str(kind)
 
 
 async def _rank_policy_for_backtest(policy_ir: list, family: str) -> tuple[int, dict[str, Any]]:
     if _client is None:
-        return 503, {"error": {"message": "router client not ready",
-                               "type": "router_error", "code": "upstream"}}
-    payload = {"policy_ir": policy_ir,
-               "requirements": {"context": ROUTER_CONTEXT_LENGTH,
-                                "model_family": family}}
+        return 503, {
+            "error": {
+                "message": "router client not ready",
+                "type": "router_error",
+                "code": "upstream",
+            }
+        }
+    payload = {
+        "policy_ir": policy_ir,
+        "requirements": {"context": ROUTER_CONTEXT_LENGTH, "model_family": family},
+    }
     try:
         r = await _client.post(f"{UPSTREAM}/x/rank", json=payload, timeout=10.0)
         try:
             data = r.json()
         except Exception:  # noqa: BLE001
-            data = {"error": {"message": r.text, "type": "router_error",
-                              "code": "rank"}}
+            data = {"error": {"message": r.text, "type": "router_error", "code": "rank"}}
         return r.status_code, data if isinstance(data, dict) else {}
     except Exception as exc:  # noqa: BLE001
-        return 502, {"error": {"message": f"router /x/rank unavailable: {exc}",
-                               "type": "router_error", "code": "upstream"}}
+        return 502, {
+            "error": {
+                "message": f"router /x/rank unavailable: {exc}",
+                "type": "router_error",
+                "code": "upstream",
+            }
+        }
 
 
 @app.post("/dashboard/api/policy/backtest")
@@ -2585,23 +3113,45 @@ async def dashboard_policy_backtest(request: Request) -> Response:
     if not isinstance(body, dict):
         body = {}
     if "flow_ir" in body:
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "Σ_flow / flow_ir backtesting is out of scope; provide a Σ_pol policy_ir term.",
-            "type": "invalid_request_error", "code": "flow_backtest_unsupported"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "Σ_flow / flow_ir backtesting is out of scope; provide a Σ_pol policy_ir term.",
+                    "type": "invalid_request_error",
+                    "code": "flow_backtest_unsupported",
+                }
+            },
+        )
     policy_ir = body.get("policy_ir")
     if isinstance(policy_ir, list) and policy_ir and policy_ir[0] == "flow":
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "Σ_flow terms are out of scope for policy backtest; provide a Σ_pol policy_ir term.",
-            "type": "invalid_request_error", "code": "flow_backtest_unsupported"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "Σ_flow terms are out of scope for policy backtest; provide a Σ_pol policy_ir term.",
+                    "type": "invalid_request_error",
+                    "code": "flow_backtest_unsupported",
+                }
+            },
+        )
     if not isinstance(policy_ir, list):
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "policy_ir must be a Σ_pol term array",
-            "type": "invalid_request_error", "code": "policy_ir_required"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "policy_ir must be a Σ_pol term array",
+                    "type": "invalid_request_error",
+                    "code": "policy_ir_required",
+                }
+            },
+        )
 
     window_opts = _backtest_timeframe_options(body.get("timeframe") or "7d")
     consumer = str(body.get("consumer") or "").strip() or None
     grouped = host_store.policy_backtest_groups(
-        since_ts=window_opts["since_ts"], caller=consumer, limit=50)
+        since_ts=window_opts["since_ts"], caller=consumer, limit=50
+    )
     prices = _price_table()
     rank_cache: dict[str, dict[str, Any]] = {}
     groups = []
@@ -2615,8 +3165,9 @@ async def dashboard_policy_backtest(request: Request) -> Response:
     unpriced_groups = 0
 
     grouped_groups = grouped.get("groups") or []
-    rank_routes = list(dict.fromkeys(
-        str(group.get("route") or "unknown") for group in grouped_groups))
+    rank_routes = list(
+        dict.fromkeys(str(group.get("route") or "unknown") for group in grouped_groups)
+    )
     rank_results: dict[str, tuple[int, dict[str, Any]]] = {}
     if rank_routes:
         rank_semaphore = asyncio.Semaphore(8)
@@ -2626,8 +3177,9 @@ async def dashboard_policy_backtest(request: Request) -> Response:
                 status, data = await _rank_policy_for_backtest(policy_ir, route)
             return route, status, data
 
-        for route, status, data in await asyncio.gather(*(
-                _rank_route(route) for route in rank_routes)):
+        for route, status, data in await asyncio.gather(
+            *(_rank_route(route) for route in rank_routes)
+        ):
             rank_results[route] = (status, data)
             if status < 400:
                 rank_cache[route] = data
@@ -2640,42 +3192,59 @@ async def dashboard_policy_backtest(request: Request) -> Response:
         tokens_out = int(group.get("tokens_out") or 0)
         actual_cost = round(float(group.get("actual_cost_usd") or 0.0), 6)
         providers = group.get("providers") if isinstance(group.get("providers"), dict) else {}
-        provider_latency = group.get("provider_latency_ms") \
-            if isinstance(group.get("provider_latency_ms"), dict) else {}
+        provider_latency = (
+            group.get("provider_latency_ms")
+            if isinstance(group.get("provider_latency_ms"), dict)
+            else {}
+        )
         status, data = rank_results[route]
         if status >= 400:
             if first_rank_error is None:
                 first_rank_error = (status, data)
             rank_error_groups += 1
             rank_error_requests += requests
-            groups.append({
-                "route": route,
-                "requests": requests,
-                "tokens_in": tokens_in,
-                "tokens_out": tokens_out,
-                "actual": {"cost_usd": actual_cost, "providers": providers},
-                "backtest": {"winner_provider": None, "winner_model": None,
-                             "cost_usd": None, "admitted": 0,
-                             "fallbacks": []},
-                "latency": {"actual_avg_ms": group.get("actual_avg_ms"),
-                            "winner_observed_avg_ms": None},
-                "unroutable": False,
-                "rank_error": True,
-                "rank_error_status": status,
-                "rank_error_kind": _backtest_rank_error_kind(data),
-                "rank_error_code": (
-                    (data.get("error") or {}).get("code")
-                    if isinstance(data.get("error"), dict)
-                    else None
-                ) or data.get("code"),
-            })
+            groups.append(
+                {
+                    "route": route,
+                    "requests": requests,
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                    "actual": {"cost_usd": actual_cost, "providers": providers},
+                    "backtest": {
+                        "winner_provider": None,
+                        "winner_model": None,
+                        "cost_usd": None,
+                        "admitted": 0,
+                        "fallbacks": [],
+                    },
+                    "latency": {
+                        "actual_avg_ms": group.get("actual_avg_ms"),
+                        "winner_observed_avg_ms": None,
+                    },
+                    "unroutable": False,
+                    "rank_error": True,
+                    "rank_error_status": status,
+                    "rank_error_kind": _backtest_rank_error_kind(data),
+                    "rank_error_code": (
+                        (data.get("error") or {}).get("code")
+                        if isinstance(data.get("error"), dict)
+                        else None
+                    )
+                    or data.get("code"),
+                }
+            )
             continue
         ranked = rank_cache[route].get("ranked") or []
         if not isinstance(ranked, list):
             ranked = []
         winner = ranked[0] if ranked else None
-        backtest = {"winner_provider": None, "winner_model": None,
-                    "cost_usd": None, "admitted": len(ranked), "fallbacks": []}
+        backtest = {
+            "winner_provider": None,
+            "winner_model": None,
+            "cost_usd": None,
+            "admitted": len(ranked),
+            "fallbacks": [],
+        }
         unroutable = winner is None
         winner_latency = None
         if unroutable:
@@ -2695,20 +3264,27 @@ async def dashboard_policy_backtest(request: Request) -> Response:
                 "winner_model": _rank_model(winner),
                 "cost_usd": cf_cost,
                 "admitted": len(ranked),
-                "fallbacks": [_backtest_candidate_summary(r, route, prices)
-                              for r in ranked[:3] if isinstance(r, dict)],
+                "fallbacks": [
+                    _backtest_candidate_summary(r, route, prices)
+                    for r in ranked[:3]
+                    if isinstance(r, dict)
+                ],
             }
-        groups.append({
-            "route": route,
-            "requests": requests,
-            "tokens_in": tokens_in,
-            "tokens_out": tokens_out,
-            "actual": {"cost_usd": actual_cost, "providers": providers},
-            "backtest": backtest,
-            "latency": {"actual_avg_ms": group.get("actual_avg_ms"),
-                        "winner_observed_avg_ms": winner_latency},
-            "unroutable": unroutable,
-        })
+        groups.append(
+            {
+                "route": route,
+                "requests": requests,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "actual": {"cost_usd": actual_cost, "providers": providers},
+                "backtest": backtest,
+                "latency": {
+                    "actual_avg_ms": group.get("actual_avg_ms"),
+                    "winner_observed_avg_ms": winner_latency,
+                },
+                "unroutable": unroutable,
+            }
+        )
 
     if rank_error_groups > 0 and rank_successes == 0 and first_rank_error is not None:
         status, data = first_rank_error
@@ -2722,34 +3298,39 @@ async def dashboard_policy_backtest(request: Request) -> Response:
         "Costs use current list prices from /x/rank when present, otherwise the host price table.",
     ]
     if unpriced_groups:
-        caveats.append("Some admitted winners had no current list price; those groups are excluded from cost totals.")
+        caveats.append(
+            "Some admitted winners had no current list price; those groups are excluded from cost totals."
+        )
     if rank_error_groups:
         family_word = "family" if rank_error_groups == 1 else "families"
         caveats.append(
             f"{rank_error_groups} {family_word} failed to rank; "
-            "their requests are excluded from cost totals.")
-    return JSONResponse(content={
-        "window": {
-            "timeframe": window_opts["timeframe"],
-            "since_ts": window_opts["since_ts"],
-            "groups_total": int(grouped.get("groups_total") or 0),
-            "groups_shown": int(grouped.get("groups_shown") or 0),
-            "groups_truncated": int(grouped.get("groups_truncated") or 0),
-            "requests_total": int(grouped.get("requests_total") or 0),
-            "requests_covered": int(grouped.get("requests_covered") or 0),
-            "requests_truncated": int(grouped.get("requests_truncated") or 0),
-        },
-        "totals": {
-            "actual_cost_usd": round(actual_total, 6),
-            "backtest_cost_usd": round(backtest_total, 6),
-            "delta_usd": delta,
-            "delta_pct": delta_pct,
-            "unroutable_requests": unroutable_requests,
-            "rank_error_requests": rank_error_requests,
-        },
-        "groups": groups,
-        "caveats": caveats,
-    })
+            "their requests are excluded from cost totals."
+        )
+    return JSONResponse(
+        content={
+            "window": {
+                "timeframe": window_opts["timeframe"],
+                "since_ts": window_opts["since_ts"],
+                "groups_total": int(grouped.get("groups_total") or 0),
+                "groups_shown": int(grouped.get("groups_shown") or 0),
+                "groups_truncated": int(grouped.get("groups_truncated") or 0),
+                "requests_total": int(grouped.get("requests_total") or 0),
+                "requests_covered": int(grouped.get("requests_covered") or 0),
+                "requests_truncated": int(grouped.get("requests_truncated") or 0),
+            },
+            "totals": {
+                "actual_cost_usd": round(actual_total, 6),
+                "backtest_cost_usd": round(backtest_total, 6),
+                "delta_usd": delta,
+                "delta_pct": delta_pct,
+                "unroutable_requests": unroutable_requests,
+                "rank_error_requests": rank_error_requests,
+            },
+            "groups": groups,
+            "caveats": caveats,
+        }
+    )
 
 
 @app.post("/dashboard/api/policy/build")
@@ -2799,8 +3380,10 @@ async def dashboard_fields(request: Request) -> Response:
         r = await _client.get(f"{UPSTREAM}/x/fields", timeout=5.0)
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse(status_code=502, content={"error": {
-            "message": str(exc), "type": "router_error", "code": "fields"}})
+        return JSONResponse(
+            status_code=502,
+            content={"error": {"message": str(exc), "type": "router_error", "code": "fields"}},
+        )
 
 
 @app.post("/dashboard/api/policy/test")
@@ -2815,11 +3398,21 @@ async def dashboard_policy_test(request: Request) -> Response:
     policy_ir = body.get("policy_ir")
     prompt = str(body.get("prompt") or "").strip()
     if not isinstance(policy_ir, list) or not prompt:
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "policy_ir (array) and a non-empty prompt are required",
-            "type": "invalid_request_error", "code": "test_call"}})
-    payload = {"messages": [{"role": "user", "content": prompt}],
-               "policy_ir": policy_ir, "max_tokens": int(body.get("max_tokens") or 64)}
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "policy_ir (array) and a non-empty prompt are required",
+                    "type": "invalid_request_error",
+                    "code": "test_call",
+                }
+            },
+        )
+    payload = {
+        "messages": [{"role": "user", "content": prompt}],
+        "policy_ir": policy_ir,
+        "max_tokens": int(body.get("max_tokens") or 64),
+    }
     started = time.perf_counter()
     status = 502
     provider = model_family = served_model_id = text = None
@@ -2828,8 +3421,12 @@ async def dashboard_policy_test(request: Request) -> Response:
     cost_usd = None
     error_type = error_code = error_message = None
     try:
-        r = await _client.post(f"{UPSTREAM}/v1/chat/completions", json=payload,
-                               headers={"x-llm-router-caller": "dashboard-test"}, timeout=45.0)
+        r = await _client.post(
+            f"{UPSTREAM}/v1/chat/completions",
+            json=payload,
+            headers={"x-llm-router-caller": "dashboard-test"},
+            timeout=45.0,
+        )
         status = r.status_code
         data = r.json()
         provider, model_family, served_model_id, decision_trace = _extract_router_metadata(data)
@@ -2846,27 +3443,54 @@ async def dashboard_policy_test(request: Request) -> Response:
             text = ((choices[0] or {}).get("message") or {}).get("content")
         err = data.get("error") if isinstance(data, dict) else None
         if isinstance(err, dict):
-            error_type, error_code, error_message = err.get("type"), err.get("code"), err.get("message")
+            error_type, error_code, error_message = (
+                err.get("type"),
+                err.get("code"),
+                err.get("message"),
+            )
     except Exception as exc:  # noqa: BLE001
         error_message = str(exc)[:200]
         decision_trace = {"attempts": [{"error_kind": "test_error", "message": error_message}]}
     latency_ms = round((time.perf_counter() - started) * 1000, 1)
     # record as Activity (in-memory only: key_sha256=None keeps it out of
     # persistent per-consumer billing history)
-    _record_request(caller="dashboard-test", method="POST", path="/x/policy/test",
-                    status=status, latency_ms=latency_ms, provider=provider,
-                    model_family=model_family, served_model_id=served_model_id,
-                    requested_model="policy_ir", tokens_in=tokens_in, tokens_out=tokens_out,
-                    tokens_total=tokens_total, cost_usd=cost_usd, decision_trace=decision_trace,
-                    error_type=error_type, error_code=error_code,
-                    error_message=_safe_dashboard_message(error_message, limit=300) if error_message else None,
-                    key_sha256=None)
-    return JSONResponse(content={
-        "ok": 200 <= status < 300, "status": status, "text": text,
-        "provider": provider, "model_family": model_family, "served_model_id": served_model_id,
-        "cost_usd": cost_usd, "tokens_total": tokens_total, "tokens_in": tokens_in,
-        "tokens_out": tokens_out, "latency_ms": latency_ms, "decision_trace": decision_trace,
-        "error": error_message})
+    _record_request(
+        caller="dashboard-test",
+        method="POST",
+        path="/x/policy/test",
+        status=status,
+        latency_ms=latency_ms,
+        provider=provider,
+        model_family=model_family,
+        served_model_id=served_model_id,
+        requested_model="policy_ir",
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tokens_total=tokens_total,
+        cost_usd=cost_usd,
+        decision_trace=decision_trace,
+        error_type=error_type,
+        error_code=error_code,
+        error_message=_safe_dashboard_message(error_message, limit=300) if error_message else None,
+        key_sha256=None,
+    )
+    return JSONResponse(
+        content={
+            "ok": 200 <= status < 300,
+            "status": status,
+            "text": text,
+            "provider": provider,
+            "model_family": model_family,
+            "served_model_id": served_model_id,
+            "cost_usd": cost_usd,
+            "tokens_total": tokens_total,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "latency_ms": latency_ms,
+            "decision_trace": decision_trace,
+            "error": error_message,
+        }
+    )
 
 
 @app.post("/dashboard/api/flow/normalize")
@@ -2889,11 +3513,21 @@ async def dashboard_flow_test(request: Request) -> Response:
     flow_ir = body.get("flow_ir")
     prompt = str(body.get("prompt") or "").strip()
     if not isinstance(flow_ir, list) or not prompt:
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "flow_ir (array) and a non-empty prompt are required",
-            "type": "invalid_request_error", "code": "test_call"}})
-    payload = {"messages": [{"role": "user", "content": prompt}],
-               "flow_ir": flow_ir, "max_tokens": int(body.get("max_tokens") or 64)}
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "flow_ir (array) and a non-empty prompt are required",
+                    "type": "invalid_request_error",
+                    "code": "test_call",
+                }
+            },
+        )
+    payload = {
+        "messages": [{"role": "user", "content": prompt}],
+        "flow_ir": flow_ir,
+        "max_tokens": int(body.get("max_tokens") or 64),
+    }
     started = time.perf_counter()
     status = 502
     provider = model_family = served_model_id = text = None
@@ -2902,8 +3536,12 @@ async def dashboard_flow_test(request: Request) -> Response:
     cost_usd = None
     error_type = error_code = error_message = None
     try:
-        r = await _client.post(f"{UPSTREAM}/v1/chat/completions", json=payload,
-                               headers={"x-llm-router-caller": "dashboard-test"}, timeout=90.0)
+        r = await _client.post(
+            f"{UPSTREAM}/v1/chat/completions",
+            json=payload,
+            headers={"x-llm-router-caller": "dashboard-test"},
+            timeout=90.0,
+        )
         status = r.status_code
         data = r.json()
         provider, model_family, served_model_id, decision_trace = _extract_router_metadata(data)
@@ -2920,25 +3558,52 @@ async def dashboard_flow_test(request: Request) -> Response:
             text = ((choices[0] or {}).get("message") or {}).get("content")
         err = data.get("error") if isinstance(data, dict) else None
         if isinstance(err, dict):
-            error_type, error_code, error_message = err.get("type"), err.get("code"), err.get("message")
+            error_type, error_code, error_message = (
+                err.get("type"),
+                err.get("code"),
+                err.get("message"),
+            )
     except Exception as exc:  # noqa: BLE001
         error_message = str(exc)[:200]
         decision_trace = {"attempts": [{"error_kind": "test_error", "message": error_message}]}
     latency_ms = round((time.perf_counter() - started) * 1000, 1)
-    _record_request(caller="dashboard-test", method="POST", path="/x/flow/test",
-                    status=status, latency_ms=latency_ms, provider=provider,
-                    model_family=model_family, served_model_id=served_model_id,
-                    requested_model="flow_ir", tokens_in=tokens_in, tokens_out=tokens_out,
-                    tokens_total=tokens_total, cost_usd=cost_usd, decision_trace=decision_trace,
-                    error_type=error_type, error_code=error_code,
-                    error_message=_safe_dashboard_message(error_message, limit=300) if error_message else None,
-                    key_sha256=None)
-    return JSONResponse(content={
-        "ok": 200 <= status < 300, "status": status, "text": text,
-        "provider": provider, "model_family": model_family, "served_model_id": served_model_id,
-        "cost_usd": cost_usd, "tokens_total": tokens_total, "tokens_in": tokens_in,
-        "tokens_out": tokens_out, "latency_ms": latency_ms, "decision_trace": decision_trace,
-        "error": error_message})
+    _record_request(
+        caller="dashboard-test",
+        method="POST",
+        path="/x/flow/test",
+        status=status,
+        latency_ms=latency_ms,
+        provider=provider,
+        model_family=model_family,
+        served_model_id=served_model_id,
+        requested_model="flow_ir",
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tokens_total=tokens_total,
+        cost_usd=cost_usd,
+        decision_trace=decision_trace,
+        error_type=error_type,
+        error_code=error_code,
+        error_message=_safe_dashboard_message(error_message, limit=300) if error_message else None,
+        key_sha256=None,
+    )
+    return JSONResponse(
+        content={
+            "ok": 200 <= status < 300,
+            "status": status,
+            "text": text,
+            "provider": provider,
+            "model_family": model_family,
+            "served_model_id": served_model_id,
+            "cost_usd": cost_usd,
+            "tokens_total": tokens_total,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "latency_ms": latency_ms,
+            "decision_trace": decision_trace,
+            "error": error_message,
+        }
+    )
 
 
 @app.get("/dashboard/api/keys")
@@ -2955,9 +3620,15 @@ async def dashboard_logins(request: Request) -> Response:
     ctx, error = _require_admin_dashboard_auth(request)
     if error:
         return error
-    timeframe = _dashboard_timeframe(request.query_params.get("timeframe") or request.query_params.get("window"))
+    timeframe = _dashboard_timeframe(
+        request.query_params.get("timeframe") or request.query_params.get("window")
+    )
     consumer = (request.query_params.get("consumer") or "").strip() or None
-    return JSONResponse(content=_login_connections_snapshot(timeframe=timeframe, consumer=consumer, viewer_role="admin"))
+    return JSONResponse(
+        content=_login_connections_snapshot(
+            timeframe=timeframe, consumer=consumer, viewer_role="admin"
+        )
+    )
 
 
 @app.get("/dashboard/api/provider-keys")
@@ -2965,7 +3636,9 @@ async def dashboard_provider_keys(request: Request) -> Response:
     ctx, error = _require_admin_dashboard_auth(request)
     if error:
         return error
-    timeframe = _dashboard_timeframe(request.query_params.get("timeframe") or request.query_params.get("window"))
+    timeframe = _dashboard_timeframe(
+        request.query_params.get("timeframe") or request.query_params.get("window")
+    )
     snap = _provider_credentials_snapshot(timeframe=timeframe, viewer_role="admin")
     await _attach_antseed_wallet(snap)
     return JSONResponse(content=snap)
@@ -2986,9 +3659,27 @@ async def dashboard_key_usage(request: Request) -> Response:
             raise ValueError("api_key is required")
         options = _usage_query_options(data)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_key_usage_request"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_key_usage_request",
+                }
+            },
+        )
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request_error", "code": "invalid_json"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                }
+            },
+        )
     digest = hashlib.sha256(api_key.encode()).hexdigest()
     owner = CALLER_KEYS.get(api_key) or CALLER_KEY_HASHES.get(digest)
     with _stats_lock:
@@ -2998,8 +3689,19 @@ async def dashboard_key_usage(request: Request) -> Response:
         rows, persistent = _usage_events_for_key(digest, owner)
         has_usage = bool(rows)
     if not owner and not has_usage:
-        return JSONResponse(status_code=404, content={"error": {"message": "no configured key or recorded usage found for api_key", "type": "not_found", "code": "key_usage_not_found"}})
-    return JSONResponse(content=_key_usage_snapshot(viewer=caller, key_sha256=digest, caller=owner, options=options))
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "no configured key or recorded usage found for api_key",
+                    "type": "not_found",
+                    "code": "key_usage_not_found",
+                }
+            },
+        )
+    return JSONResponse(
+        content=_key_usage_snapshot(viewer=caller, key_sha256=digest, caller=owner, options=options)
+    )
 
 
 @app.get("/v1/usage")
@@ -3009,24 +3711,49 @@ async def key_usage(request: Request) -> Response:
     auth = await _caller_auth_async(token)
     if not auth.get("ok"):
         code = auth.get("error_code") or "caller_auth"
-        status_code = 403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
+        status_code = (
+            403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
+        )
         messages = {
             "caller_auth": "unauthorized caller",
             "caller_inactive": "caller is inactive",
             "caller_key_revoked": "caller key is revoked",
             "caller_key_expired": "caller key is expired",
         }
-        return JSONResponse(status_code=status_code, content={"error": {"message": messages.get(code, "caller not authorized"), "type": "auth_error", "code": code}})
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {
+                    "message": messages.get(code, "caller not authorized"),
+                    "type": "auth_error",
+                    "code": code,
+                }
+            },
+        )
     caller = str(auth.get("caller"))
     try:
         options = _usage_query_options(request.query_params)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_usage_window"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_usage_window",
+                }
+            },
+        )
     if (limited := await _consumer_rate_limited(caller, auth)) is not None:
         return limited
     # Postgres reads + per-row pricing: off the event loop.
-    snap = await asyncio.to_thread(_key_usage_snapshot, viewer=f"consumer:{caller}",
-                                   key_sha256=str(auth.get("digest")), caller=caller, options=options)
+    snap = await asyncio.to_thread(
+        _key_usage_snapshot,
+        viewer=f"consumer:{caller}",
+        key_sha256=str(auth.get("digest")),
+        caller=caller,
+        options=options,
+    )
     return JSONResponse(content=snap)
 
 
@@ -3040,12 +3767,21 @@ async def _consumer_rate_limited(caller: str, auth: dict[str, Any]) -> JSONRespo
     consumer read endpoints (/v1/usage, /v1/session)."""
     meta = auth.get("meta") or {}
     result = await asyncio.to_thread(_rate_ok, caller, meta)
-    allowed, store_ok, retry_after_s = result if isinstance(result, tuple) else (bool(result), True, 0.0)
+    allowed, store_ok, retry_after_s = (
+        result if isinstance(result, tuple) else (bool(result), True, 0.0)
+    )
     if not store_ok:
         _metric_store_error("rate_limit")
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "caller rate-limit state is temporarily unavailable",
-            "type": "server_error", "code": "caller_rate_limit_unavailable"}})
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "caller rate-limit state is temporarily unavailable",
+                    "type": "server_error",
+                    "code": "caller_rate_limit_unavailable",
+                }
+            },
+        )
     if not allowed:
         return _caller_rate_limit_response(meta, retry_after_s)
     return None
@@ -3063,8 +3799,15 @@ async def session_view(sid: str, request: Request) -> Response:
     auth = await _caller_auth_async(token)
     if not auth.get("ok"):
         code = auth.get("error_code") or "caller_auth"
-        status_code = 403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
-        return JSONResponse(status_code=status_code, content={"error": {"message": "caller not authorized", "type": "auth_error", "code": code}})
+        status_code = (
+            403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
+        )
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {"message": "caller not authorized", "type": "auth_error", "code": code}
+            },
+        )
     assert _client is not None
     # Forward the authed consumer key so the upstream meter scopes the read to
     # the session's OWNER (bound when the sid was first metered). A consumer must
@@ -3073,15 +3816,36 @@ async def session_view(sid: str, request: Request) -> Response:
     # never confirms that someone else's sid exists.
     caller = str(auth.get("caller") or "")
     if not _SESSION_ID_RE.fullmatch(sid):
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid session id", "type": "invalid_request_error", "code": "invalid_session_id"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid session id",
+                    "type": "invalid_request_error",
+                    "code": "invalid_session_id",
+                }
+            },
+        )
     if (limited := await _consumer_rate_limited(caller, auth)) is not None:
         return limited
     try:
-        r = await _client.get(f"{UPSTREAM}/x/session/{quote(sid, safe='')}", timeout=5.0,
-                              headers=_router_admin_headers({"x-llm-router-caller": caller}))
+        r = await _client.get(
+            f"{UPSTREAM}/x/session/{quote(sid, safe='')}",
+            timeout=5.0,
+            headers=_router_admin_headers({"x-llm-router-caller": caller}),
+        )
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception as exc:
-        return JSONResponse(status_code=502, content={"error": {"message": f"upstream: {exc}", "type": "api_error", "code": "upstream_error"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"upstream: {exc}",
+                    "type": "api_error",
+                    "code": "upstream_error",
+                }
+            },
+        )
 
 
 @app.post("/dashboard/api/consumers/{consumer}")
@@ -3096,9 +3860,27 @@ async def dashboard_update_consumer(consumer: str, request: Request) -> Response
         if not isinstance(data, dict):
             raise ValueError("JSON body must be an object")
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_consumer"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_consumer",
+                }
+            },
+        )
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request_error", "code": "invalid_json"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                }
+            },
+        )
     records = _writable_consumer_records()
     if records is None:
         return _consumer_store_unavailable()
@@ -3106,7 +3888,16 @@ async def dashboard_update_consumer(consumer: str, request: Request) -> Response
     if "status" in data:
         status = str(data.get("status") or "").strip().lower()
         if status not in {"active", "inactive"}:
-            return JSONResponse(status_code=400, content={"error": {"message": "status must be active or inactive", "type": "invalid_request_error", "code": "invalid_status"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "status must be active or inactive",
+                        "type": "invalid_request_error",
+                        "code": "invalid_status",
+                    }
+                },
+            )
         meta["status"] = status
     if "allowed_routes" in data:
         meta["allowed_routes"] = _clean_route_list(data.get("allowed_routes"))
@@ -3117,9 +3908,24 @@ async def dashboard_update_consumer(consumer: str, request: Request) -> Response
     meta["updated_at"] = int(time.time())
     records[consumer] = meta
     if not _write_issued_consumer_records(records):
-        return JSONResponse(status_code=500, content={"ok": False, "error": "failed to persist consumer settings"})
-    _log({"event": "dashboard_consumer_updated", "consumer": consumer, "viewer": caller, "status": meta.get("status")})
-    return JSONResponse(content={"ok": True, "consumer": consumer, "settings": _normalize_consumer_record(consumer, meta)})
+        return JSONResponse(
+            status_code=500, content={"ok": False, "error": "failed to persist consumer settings"}
+        )
+    _log(
+        {
+            "event": "dashboard_consumer_updated",
+            "consumer": consumer,
+            "viewer": caller,
+            "status": meta.get("status"),
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "consumer": consumer,
+            "settings": _normalize_consumer_record(consumer, meta),
+        }
+    )
 
 
 @app.post("/dashboard/api/keys/revoke")
@@ -3137,9 +3943,27 @@ async def dashboard_revoke_key(request: Request) -> Response:
         if not re.fullmatch(r"[a-f0-9]{8,64}", prefix):
             raise ValueError("sha256_prefix must be 8-64 lowercase hex chars")
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_key"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_key",
+                }
+            },
+        )
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request_error", "code": "invalid_json"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                }
+            },
+        )
     records = _writable_consumer_records()
     if records is None:
         return _consumer_store_unavailable()
@@ -3147,35 +3971,70 @@ async def dashboard_revoke_key(request: Request) -> Response:
     now = int(time.time())
     found = False
     for key in meta.get("keys") or []:
-        if str(key.get("sha256_prefix") or "").startswith(prefix) or prefix.startswith(str(key.get("sha256_prefix") or "")):
+        if str(key.get("sha256_prefix") or "").startswith(prefix) or prefix.startswith(
+            str(key.get("sha256_prefix") or "")
+        ):
             key["status"] = "revoked"
             key["revoked_at"] = now
             found = True
-    new_hashes = {digest: owner for digest, owner in CALLER_KEY_HASHES.items() if not (owner == consumer and digest.startswith(prefix))}
+    new_hashes = {
+        digest: owner
+        for digest, owner in CALLER_KEY_HASHES.items()
+        if not (owner == consumer and digest.startswith(prefix))
+    }
     removed = len(CALLER_KEY_HASHES) - len(new_hashes)
     if removed:
         found = True
-    new_plaintext = {token: owner for token, owner in CALLER_KEYS.items() if not (owner == consumer and hashlib.sha256(token.encode()).hexdigest().startswith(prefix))}
+    new_plaintext = {
+        token: owner
+        for token, owner in CALLER_KEYS.items()
+        if not (owner == consumer and hashlib.sha256(token.encode()).hexdigest().startswith(prefix))
+    }
     removed_plaintext = len(CALLER_KEYS) - len(new_plaintext)
     if removed_plaintext:
         found = True
     if not found:
-        return JSONResponse(status_code=404, content={"error": {"message": "key prefix not found for consumer", "type": "not_found", "code": "key_not_found"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "key prefix not found for consumer",
+                    "type": "not_found",
+                    "code": "key_not_found",
+                }
+            },
+        )
     meta["updated_at"] = now
     records[consumer] = meta
-    if not _write_issued_consumer_records(
-            records, delete_key_digests=[(consumer, prefix)]):
-        return JSONResponse(status_code=500, content={"ok": False, "error": "failed to persist key revocation"})
+    if not _write_issued_consumer_records(records, delete_key_digests=[(consumer, prefix)]):
+        return JSONResponse(
+            status_code=500, content={"ok": False, "error": "failed to persist key revocation"}
+        )
     # Publish the local/PVC mirror only after the shared authority commits.  A
     # failed SQL write must never revoke on one replica while others accept it.
     if removed:
-        _publish_local_consumer_map(
-            "CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
+        _publish_local_consumer_map("CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
     if removed_plaintext:
-        _publish_local_consumer_map(
-            "CALLER_KEYS_JSON", new_plaintext, CALLER_KEYS)
-    _log({"event": "dashboard_key_revoked", "consumer": consumer, "viewer": caller, "sha256_prefix": prefix, "removed_hashes": removed, "removed_plaintext": removed_plaintext})
-    return JSONResponse(content={"ok": True, "consumer": consumer, "sha256_prefix": prefix, "removed_hashes": removed, "removed_plaintext": removed_plaintext})
+        _publish_local_consumer_map("CALLER_KEYS_JSON", new_plaintext, CALLER_KEYS)
+    _log(
+        {
+            "event": "dashboard_key_revoked",
+            "consumer": consumer,
+            "viewer": caller,
+            "sha256_prefix": prefix,
+            "removed_hashes": removed,
+            "removed_plaintext": removed_plaintext,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "consumer": consumer,
+            "sha256_prefix": prefix,
+            "removed_hashes": removed,
+            "removed_plaintext": removed_plaintext,
+        }
+    )
 
 
 @app.post("/dashboard/api/provider-keys/add")
@@ -3190,7 +4049,16 @@ async def dashboard_add_provider(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "provider_add"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "provider_add",
+                }
+            },
+        )
     pid = str(body.get("id") or "").strip().lower()
     auth_env = str(body.get("auth_env") or "").strip()
     key = str(body.get("key") or "").strip()
@@ -3204,41 +4072,81 @@ async def dashboard_add_provider(request: Request) -> Response:
     }
     try:
         from provider_overlay import load_overlay, save_overlay, validate_entry
-        catalog = _load_policy_config()   # includes existing overlay entries
+
+        catalog = _load_policy_config()  # includes existing overlay entries
         errors = validate_entry(pid, entry, catalog, key_supplied=bool(key))
         if not key:
             errors.append("key is required")
         elif (env_error := _provider_env_error(auth_env, key)) is not None:
             errors.append(env_error)
         if errors:
-            return JSONResponse(status_code=400, content={"error": {"message": "; ".join(errors), "type": "invalid_request", "code": "provider_add"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "; ".join(errors),
+                        "type": "invalid_request",
+                        "code": "provider_add",
+                    }
+                },
+            )
         _upsert_env_line(Path(DASHBOARD_KEY_ENV_PATH), auth_env, key)
         overlay = load_overlay()
         overlay.setdefault("providers", {})[pid] = entry
         if not save_overlay(overlay):
-            return JSONResponse(status_code=500, content={"error": {"message": "failed to persist provider overlay", "type": "provider_add_error", "code": "provider_add"}})
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "error": {
+                        "message": "failed to persist provider overlay",
+                        "type": "provider_add_error",
+                        "code": "provider_add",
+                    }
+                },
+            )
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "provider_add_error", "code": "provider_add"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {"message": str(exc), "type": "provider_add_error", "code": "provider_add"}
+            },
+        )
     # hot-apply on the running router; on failure the provider still applies
     # at the next router restart (overlay + env are already persisted)
     applied_live = False
     apply_error = None
     try:
         if _client is not None:
-            r = await _client.post(f"{UPSTREAM}/x/providers", json={
-                "id": pid, **{k: v for k, v in entry.items() if k != "added_at"},
-                "key": key}, timeout=10.0, headers=_router_admin_headers())
+            r = await _client.post(
+                f"{UPSTREAM}/x/providers",
+                json={"id": pid, **{k: v for k, v in entry.items() if k != "added_at"}, "key": key},
+                timeout=10.0,
+                headers=_router_admin_headers(),
+            )
             applied_live = r.status_code == 200
             if not applied_live:
                 apply_error = f"router /x/providers returned {r.status_code}"
     except Exception as exc:
         apply_error = str(exc)
-    _log({"event": "dashboard_provider_added", "provider": pid, "viewer": caller,
-          "auth_env": auth_env, "applied_live": applied_live})
-    return JSONResponse(content={
-        "ok": True, "provider": pid, "applied_live": applied_live,
-        "note": None if applied_live else
-        f"saved, but live apply failed ({apply_error}); the provider will load on the next router restart"})
+    _log(
+        {
+            "event": "dashboard_provider_added",
+            "provider": pid,
+            "viewer": caller,
+            "auth_env": auth_env,
+            "applied_live": applied_live,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "provider": pid,
+            "applied_live": applied_live,
+            "note": None
+            if applied_live
+            else f"saved, but live apply failed ({apply_error}); the provider will load on the next router restart",
+        }
+    )
 
 
 @app.post("/dashboard/api/provider-keys/update")
@@ -3254,53 +4162,142 @@ async def dashboard_update_provider_key(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "provider_update",
+                }
+            },
+        )
     pid = str(body.get("provider") or body.get("id") or "").strip()
     key = str(body.get("key") or "").strip()
     if not pid:
-        return JSONResponse(status_code=400, content={"error": {"message": "provider is required", "type": "invalid_request", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "provider is required",
+                    "type": "invalid_request",
+                    "code": "provider_update",
+                }
+            },
+        )
     if not key:
-        return JSONResponse(status_code=400, content={"error": {"message": "key is required", "type": "invalid_request", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "key is required",
+                    "type": "invalid_request",
+                    "code": "provider_update",
+                }
+            },
+        )
     try:
         cfg = _load_policy_config()
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "provider_update_error", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "provider_update_error",
+                    "code": "provider_update",
+                }
+            },
+        )
     provider = (cfg.get("providers") or {}).get(pid)
     if not isinstance(provider, dict):
-        return JSONResponse(status_code=404, content={"error": {"message": f"provider {pid!r} not found", "type": "not_found", "code": "provider_not_found"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": f"provider {pid!r} not found",
+                    "type": "not_found",
+                    "code": "provider_not_found",
+                }
+            },
+        )
     auth_env = str(provider.get("auth_env") or "").strip()
     if not auth_env:
-        return JSONResponse(status_code=400, content={"error": {"message": f"provider {pid!r} has no auth_env (e.g. oauth/codex); use the Codex account flow instead", "type": "invalid_request", "code": "provider_no_auth_env"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": f"provider {pid!r} has no auth_env (e.g. oauth/codex); use the Codex account flow instead",
+                    "type": "invalid_request",
+                    "code": "provider_no_auth_env",
+                }
+            },
+        )
     if (env_error := _provider_env_error(auth_env, key)) is not None:
-        return JSONResponse(status_code=400, content={"error": {"message": env_error, "type": "invalid_request", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": env_error,
+                    "type": "invalid_request",
+                    "code": "provider_update",
+                }
+            },
+        )
     try:
         _upsert_env_line(Path(DASHBOARD_KEY_ENV_PATH), auth_env, key)
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "provider_update_error", "code": "provider_update"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "provider_update_error",
+                    "code": "provider_update",
+                }
+            },
+        )
     # hot-apply on the running router; on failure the key still loads from
     # .env.secrets at the next router restart (now that it's persisted)
     applied_live = False
     apply_error = None
     try:
         if _client is not None:
-            r = await _client.post(f"{UPSTREAM}/x/provider-key", json={
-                "provider": pid, "auth_env": auth_env, "key": key}, timeout=10.0,
-                headers=_router_admin_headers())
+            r = await _client.post(
+                f"{UPSTREAM}/x/provider-key",
+                json={"provider": pid, "auth_env": auth_env, "key": key},
+                timeout=10.0,
+                headers=_router_admin_headers(),
+            )
             applied_live = r.status_code == 200
             if not applied_live:
                 apply_error = f"router /x/provider-key returned {r.status_code}"
     except Exception as exc:
         apply_error = str(exc)
-    _log({"event": "dashboard_provider_key_updated", "provider": pid, "viewer": caller,
-          "auth_env": auth_env, "applied_live": applied_live})
-    return JSONResponse(content={
-        "ok": True, "provider": pid, "applied_live": applied_live,
-        "note": None if applied_live else
-        f"saved, but live apply failed ({apply_error}); the key will load on the next router restart"})
+    _log(
+        {
+            "event": "dashboard_provider_key_updated",
+            "provider": pid,
+            "viewer": caller,
+            "auth_env": auth_env,
+            "applied_live": applied_live,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "provider": pid,
+            "applied_live": applied_live,
+            "note": None
+            if applied_live
+            else f"saved, but live apply failed ({apply_error}); the key will load on the next router restart",
+        }
+    )
 
 
-async def _wallet_proxy(request: Request, op: str, *, body: dict | None = None,
-                        timeout: float = 135.0) -> Response:
+async def _wallet_proxy(
+    request: Request, op: str, *, body: dict | None = None, timeout: float = 135.0
+) -> Response:
     """Admin-only proxy to the router's /x/wallet/* — which runs the AntSeed buyer
     deposit/withdraw/refresh/reclaim on the sidecar and returns the refreshed
     wallet. Lets the operator fund and reclaim the hot-wallet from the catalog
@@ -3309,22 +4306,52 @@ async def _wallet_proxy(request: Request, op: str, *, body: dict | None = None,
     if error:
         return error
     if _client is None:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": "router client unavailable", "type": "wallet_error", "code": "wallet"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "router client unavailable",
+                    "type": "wallet_error",
+                    "code": "wallet",
+                }
+            },
+        )
     try:
-        r = await _client.post(f"{UPSTREAM}/x/wallet/{op}", json=(body or {}), timeout=timeout,
-                               headers=_router_admin_headers())
+        r = await _client.post(
+            f"{UPSTREAM}/x/wallet/{op}",
+            json=(body or {}),
+            timeout=timeout,
+            headers=_router_admin_headers(),
+        )
     except Exception as exc:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": f"router /x/wallet/{op} unreachable: {exc}",
-            "type": "wallet_error", "code": "wallet"}})
-    _log({"event": "dashboard_wallet_op", "op": op, "viewer": caller,
-          "status": r.status_code, "amount": (body or {}).get("amount")})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"router /x/wallet/{op} unreachable: {exc}",
+                    "type": "wallet_error",
+                    "code": "wallet",
+                }
+            },
+        )
+    _log(
+        {
+            "event": "dashboard_wallet_op",
+            "op": op,
+            "viewer": caller,
+            "status": r.status_code,
+            "amount": (body or {}).get("amount"),
+        }
+    )
     try:
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": (r.text or "")[:300], "type": "wallet_error", "code": "wallet"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {"message": (r.text or "")[:300], "type": "wallet_error", "code": "wallet"}
+            },
+        )
 
 
 @app.post("/dashboard/api/wallet/deposit")
@@ -3333,7 +4360,9 @@ async def dashboard_wallet_deposit(request: Request) -> Response:
         body = await request.json()
     except Exception:
         body = {}
-    return await _wallet_proxy(request, "deposit", body={"amount": str(body.get("amount", "")).strip()})
+    return await _wallet_proxy(
+        request, "deposit", body={"amount": str(body.get("amount", "")).strip()}
+    )
 
 
 @app.post("/dashboard/api/wallet/withdraw")
@@ -3342,7 +4371,9 @@ async def dashboard_wallet_withdraw(request: Request) -> Response:
         body = await request.json()
     except Exception:
         body = {}
-    return await _wallet_proxy(request, "withdraw", body={"amount": str(body.get("amount", "")).strip()})
+    return await _wallet_proxy(
+        request, "withdraw", body={"amount": str(body.get("amount", "")).strip()}
+    )
 
 
 @app.post("/dashboard/api/wallet/refresh")
@@ -3382,15 +4413,30 @@ async def dashboard_wallet_get(request: Request) -> Response:
     if error:
         return error
     if _client is None:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": "router client unavailable", "type": "wallet_error", "code": "wallet"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "router client unavailable",
+                    "type": "wallet_error",
+                    "code": "wallet",
+                }
+            },
+        )
     try:
         r = await _client.get(f"{UPSTREAM}/x/wallet", timeout=10.0, headers=_router_admin_headers())
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception as exc:
-        return JSONResponse(status_code=502, content={"error": {
-            "message": f"router /x/wallet unreachable: {exc}",
-            "type": "wallet_error", "code": "wallet"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"router /x/wallet unreachable: {exc}",
+                    "type": "wallet_error",
+                    "code": "wallet",
+                }
+            },
+        )
 
 
 @app.get("/dashboard/api/provider-keys/reveal")
@@ -3400,19 +4446,39 @@ async def dashboard_reveal_provider_key(request: Request) -> Response:
         return error
     name = str(request.query_params.get("provider") or "").strip()
     kind, value = _provider_raw_credential(name)
-    _log({"event": "dashboard_provider_key_revealed", "provider": name,
-          "viewer": caller, "kind": kind, "found": bool(value)})
+    _log(
+        {
+            "event": "dashboard_provider_key_revealed",
+            "provider": name,
+            "viewer": caller,
+            "kind": kind,
+            "found": bool(value),
+        }
+    )
     if not value:
-        return JSONResponse(status_code=404, content={"error": {
-            "message": f"no recoverable credential for provider {name!r}",
-            "type": "not_found", "code": "provider_key_reveal"}})
-    return JSONResponse(content={
-        "provider": name, "kind": kind, "value": value,
-        "fingerprint": hashlib.sha256(value.encode()).hexdigest()[:12]})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": f"no recoverable credential for provider {name!r}",
+                    "type": "not_found",
+                    "code": "provider_key_reveal",
+                }
+            },
+        )
+    return JSONResponse(
+        content={
+            "provider": name,
+            "kind": kind,
+            "value": value,
+            "fingerprint": hashlib.sha256(value.encode()).hexdigest()[:12],
+        }
+    )
 
 
 def _codex_store():
     from codex_auth import CodexAuthStore
+
     return CodexAuthStore(CODEX_ACCOUNTS_DIR, legacy_path=CODEX_AUTH_PATH)
 
 
@@ -3494,12 +4560,22 @@ async def dashboard_list_codex_accounts(request: Request) -> Response:
         selection = store.selection()
         active = store.active_label()  # an account name, or "balanced"
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "codex_list_error", "code": "codex_accounts"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {"message": str(exc), "type": "codex_list_error", "code": "codex_accounts"}
+            },
+        )
     for a in accounts:
-        a["active"] = (a["name"] == active)
-    return JSONResponse(content={"accounts": accounts, "active": active,
-                                 "selection": selection,
-                                 "activity": await _codex_activity()})
+        a["active"] = a["name"] == active
+    return JSONResponse(
+        content={
+            "accounts": accounts,
+            "active": active,
+            "selection": selection,
+            "activity": await _codex_activity(),
+        }
+    )
 
 
 @app.post("/dashboard/api/codex/select")
@@ -3513,19 +4589,45 @@ async def dashboard_select_codex_account(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "codex_select"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "codex_select",
+                }
+            },
+        )
     mode = str(body.get("mode") or "").strip()
     account = body.get("account")
     try:
         selection = _codex_store().set_selection(mode, account)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request", "code": "codex_select"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {"message": str(exc), "type": "invalid_request", "code": "codex_select"}
+            },
+        )
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "codex_select_error", "code": "codex_select"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {"message": str(exc), "type": "codex_select_error", "code": "codex_select"}
+            },
+        )
     # The router reads the selection live from the shared accounts dir; a reload
     # is only needed for new accounts, but trigger one anyway so it's immediate.
     applied_live, _ = await _reload_codex_router()
-    _log({"event": "dashboard_codex_account_selected", "selection": selection, "viewer": caller, "applied_live": applied_live})
+    _log(
+        {
+            "event": "dashboard_codex_account_selected",
+            "selection": selection,
+            "viewer": caller,
+            "applied_live": applied_live,
+        }
+    )
     return JSONResponse(content={"ok": True, "selection": selection})
 
 
@@ -3540,28 +4642,78 @@ async def dashboard_add_codex_account(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "codex_add"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "codex_add",
+                }
+            },
+        )
     name = str(body.get("name") or "").strip()
     auth_json = body.get("auth_json")
     if isinstance(auth_json, str):
         try:
             auth_json = json.loads(auth_json)
         except Exception:
-            return JSONResponse(status_code=400, content={"error": {"message": "auth_json is not valid JSON", "type": "invalid_request", "code": "codex_add"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "auth_json is not valid JSON",
+                        "type": "invalid_request",
+                        "code": "codex_add",
+                    }
+                },
+            )
     if not isinstance(auth_json, dict):
-        return JSONResponse(status_code=400, content={"error": {"message": "auth_json (object or JSON string) is required", "type": "invalid_request", "code": "codex_add"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "auth_json (object or JSON string) is required",
+                    "type": "invalid_request",
+                    "code": "codex_add",
+                }
+            },
+        )
     try:
         slug = _codex_store().add_account(name, auth_json)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request", "code": "codex_add"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {"message": str(exc), "type": "invalid_request", "code": "codex_add"}
+            },
+        )
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "codex_add_error", "code": "codex_add"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {"message": str(exc), "type": "codex_add_error", "code": "codex_add"}
+            },
+        )
     applied_live, apply_error = await _reload_codex_router()
-    _log({"event": "dashboard_codex_account_added", "account": slug, "viewer": caller, "applied_live": applied_live})
-    return JSONResponse(content={
-        "ok": True, "account": slug, "applied_live": applied_live,
-        "note": None if applied_live else
-        f"saved, but live reload failed ({apply_error}); the account will load on the next router restart"})
+    _log(
+        {
+            "event": "dashboard_codex_account_added",
+            "account": slug,
+            "viewer": caller,
+            "applied_live": applied_live,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "account": slug,
+            "applied_live": applied_live,
+            "note": None
+            if applied_live
+            else f"saved, but live reload failed ({apply_error}); the account will load on the next router restart",
+        }
+    )
 
 
 @app.delete("/dashboard/api/codex/accounts/{name}")
@@ -3573,38 +4725,71 @@ async def dashboard_delete_codex_account(request: Request, name: str) -> Respons
     try:
         existed = _codex_store().delete_account(name)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request", "code": "codex_delete"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {"message": str(exc), "type": "invalid_request", "code": "codex_delete"}
+            },
+        )
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": {"message": str(exc), "type": "codex_delete_error", "code": "codex_delete"}})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {"message": str(exc), "type": "codex_delete_error", "code": "codex_delete"}
+            },
+        )
     if not existed:
-        return JSONResponse(status_code=404, content={"error": {"message": f"codex account {name!r} not found", "type": "not_found", "code": "codex_account_not_found"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": f"codex account {name!r} not found",
+                    "type": "not_found",
+                    "code": "codex_account_not_found",
+                }
+            },
+        )
     applied_live, apply_error = await _reload_codex_router()
-    _log({"event": "dashboard_codex_account_deleted", "account": name, "viewer": caller, "applied_live": applied_live})
+    _log(
+        {
+            "event": "dashboard_codex_account_deleted",
+            "account": name,
+            "viewer": caller,
+            "applied_live": applied_live,
+        }
+    )
     return JSONResponse(content={"ok": True, "account": name, "applied_live": applied_live})
 
 
 # ---- Codex onboarding invites (server-side OAuth device flow) --------------
 # Spec: docs/superpowers/specs/2026-07-22-codex-oauth-invite-design.md
 
+
 def _invite_store():
     from codex_invites import CodexInviteStore
+
     return CodexInviteStore(CODEX_ACCOUNTS_DIR)
 
 
 def _request_origin(request: Request) -> str:
     """Public origin for links we hand out, honoring the ingress's
     X-Forwarded-* headers; falls back to the request's own scheme/host."""
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http")
-    host = (request.headers.get("x-forwarded-host") or request.headers.get("host")
-            or request.url.netloc)
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    host = (
+        request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    )
     return f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}"
 
 
 def _invite_view(inv: dict, origin: str) -> dict:
-    return {"name": inv["name"], "status": inv.get("status"),
-            "url": f"{origin}/codex/onboard/{inv['token']}",
-            "created_at": inv.get("created_at"), "expires_at": inv.get("expires_at"),
-            "used_at": inv.get("used_at")}
+    return {
+        "name": inv["name"],
+        "status": inv.get("status"),
+        "url": f"{origin}/codex/onboard/{inv['token']}",
+        "created_at": inv.get("created_at"),
+        "expires_at": inv.get("expires_at"),
+        "used_at": inv.get("used_at"),
+    }
 
 
 @app.post("/dashboard/api/codex/invites")
@@ -3617,13 +4802,29 @@ async def dashboard_create_codex_invite(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "codex_invite"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "codex_invite",
+                }
+            },
+        )
     try:
         inv = _invite_store().create(str(body.get("name") or ""))
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request", "code": "codex_invite"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {"message": str(exc), "type": "invalid_request", "code": "codex_invite"}
+            },
+        )
     _log({"event": "dashboard_codex_invite_created", "account": inv["name"], "viewer": caller})
-    return JSONResponse(content={"ok": True, **_invite_view({**inv, "status": "pending"}, _request_origin(request))})
+    return JSONResponse(
+        content={"ok": True, **_invite_view({**inv, "status": "pending"}, _request_origin(request))}
+    )
 
 
 @app.get("/dashboard/api/codex/invites")
@@ -3632,7 +4833,9 @@ async def dashboard_list_codex_invites(request: Request) -> Response:
     if error:
         return error
     origin = _request_origin(request)
-    return JSONResponse(content={"invites": [_invite_view(i, origin) for i in _invite_store().list()]})
+    return JSONResponse(
+        content={"invites": [_invite_view(i, origin) for i in _invite_store().list()]}
+    )
 
 
 @app.delete("/dashboard/api/codex/invites/{token}")
@@ -3641,7 +4844,16 @@ async def dashboard_revoke_codex_invite(request: Request, token: str) -> Respons
     if error:
         return error
     if not _invite_store().revoke(token):
-        return JSONResponse(status_code=404, content={"error": {"message": "invite not found", "type": "not_found", "code": "codex_invite_not_found"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "invite not found",
+                    "type": "not_found",
+                    "code": "codex_invite_not_found",
+                }
+            },
+        )
     _log({"event": "dashboard_codex_invite_revoked", "viewer": caller})
     return JSONResponse(content={"ok": True})
 
@@ -3667,46 +4879,89 @@ async def codex_onboard_page(token: str) -> Response:
 @app.post("/codex/onboard/{token}/start")
 async def codex_onboard_start(token: str) -> Response:
     import codex_auth
+
     store, inv, status = _live_invite(token)
     if inv is None or status == "expired":
-        return JSONResponse(status_code=404, content={"error": {"message": "invite link expired", "type": "not_found", "code": "codex_onboard"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "invite link expired",
+                    "type": "not_found",
+                    "code": "codex_onboard",
+                }
+            },
+        )
     if status == "used":
-        return JSONResponse(status_code=409, content={"error": {"message": "invite already used", "type": "invalid_request", "code": "codex_onboard_used"}})
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "message": "invite already used",
+                    "type": "invalid_request",
+                    "code": "codex_onboard_used",
+                }
+            },
+        )
     try:
         device = await asyncio.to_thread(codex_auth.device_usercode_request)
     except codex_auth.DeviceAuthError as exc:
-        return JSONResponse(status_code=502, content={"error": {"message": str(exc), "type": "device_auth_error", "code": "codex_onboard_start"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "device_auth_error",
+                    "code": "codex_onboard_start",
+                }
+            },
+        )
     store.set_device(token, device)
     _log({"event": "codex_invite_signin_started", "account": inv["name"]})
-    return JSONResponse(content={"user_code": device["user_code"],
-                                 "verification_url": codex_auth.DEVICE_VERIFY_URL,
-                                 "interval": device["interval"]})
+    return JSONResponse(
+        content={
+            "user_code": device["user_code"],
+            "verification_url": codex_auth.DEVICE_VERIFY_URL,
+            "interval": device["interval"],
+        }
+    )
 
 
 @app.get("/codex/onboard/{token}/status")
 async def codex_onboard_status(token: str) -> Response:
     import codex_auth
+
     store, inv, status = _live_invite(token)
     if inv is None or status == "expired":
         # Same shape as an unknown token: no oracle distinguishing the two.
-        return JSONResponse(status_code=404, content={"error": {"message": "invite link expired", "type": "not_found", "code": "codex_onboard"}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "message": "invite link expired",
+                    "type": "not_found",
+                    "code": "codex_onboard",
+                }
+            },
+        )
     if status == "used":
         return JSONResponse(content={"status": "connected", "name": inv["name"]})
     if status == "pending":
         if inv.get("device_auth_id"):
-            store.clear_device(token)   # device code timed out; allow a fresh start
+            store.clear_device(token)  # device code timed out; allow a fresh start
         return JSONResponse(content={"status": "pending"})
     # status == "awaiting": at most one upstream poll per interval
     if not store.due_for_poll(token):
         return JSONResponse(content={"status": "awaiting"})
     try:
         result = await asyncio.to_thread(
-            codex_auth.device_token_poll, inv["device_auth_id"], inv["user_code"])
+            codex_auth.device_token_poll, inv["device_auth_id"], inv["user_code"]
+        )
         if result is None:
             return JSONResponse(content={"status": "awaiting"})
         auth_json = await asyncio.to_thread(
-            codex_auth.device_code_exchange,
-            result["authorization_code"], result["code_verifier"])
+            codex_auth.device_code_exchange, result["authorization_code"], result["code_verifier"]
+        )
     except codex_auth.DeviceAuthError as exc:
         store.clear_device(token)
         _log({"event": "codex_invite_device_error", "account": inv["name"], "error": str(exc)})
@@ -3730,6 +4985,7 @@ def _onboard_dead_html() -> str:
 
 def _onboard_html(name: str, connected: bool = False) -> str:
     import html as _html
+
     safe = _html.escape(name)
     idle_cls = "hidden" if connected else ""
     done_cls = "" if connected else "hidden"
@@ -3800,15 +5056,25 @@ def _cost_accuracy_rows(routes, ema, _mult_of, *, min_calls=20, threshold=0.15):
             list_out = float(m.get("price_out"))
         except (TypeError, ValueError):
             continue
-        if list_in < 0 or list_out < 0:        # unpriced sentinel / +inf
+        if list_in < 0 or list_out < 0:  # unpriced sentinel / +inf
             continue
         uncached = max(0, r["tokens_in"] - r["tokens_cached"])
-        expected = (uncached * list_in
-                    + r["tokens_cached"] * list_in * float(CACHE_READ_FACTOR)
-                    + r["tokens_out"] * list_out) / 1e6
-        agg = roll.setdefault(r["provider"], {
-            "provider": r["provider"], "calls": 0, "tokens_total": 0,
-            "measured_usd": 0.0, "expected_usd": 0.0, "n_reported": 0})
+        expected = (
+            uncached * list_in
+            + r["tokens_cached"] * list_in * float(CACHE_READ_FACTOR)
+            + r["tokens_out"] * list_out
+        ) / 1e6
+        agg = roll.setdefault(
+            r["provider"],
+            {
+                "provider": r["provider"],
+                "calls": 0,
+                "tokens_total": 0,
+                "measured_usd": 0.0,
+                "expected_usd": 0.0,
+                "n_reported": 0,
+            },
+        )
         agg["calls"] += r["calls"]
         agg["tokens_total"] += r["tokens_in"] + r["tokens_out"]
         agg["measured_usd"] += r["cost_usd"]
@@ -3826,16 +5092,21 @@ def _cost_accuracy_rows(routes, ema, _mult_of, *, min_calls=20, threshold=0.15):
         # signal is real, else the badge is non-actionable and trains the operator
         # to ignore it.
         signal = "reported" if 2 * a["n_reported"] >= a["calls"] else "derived"
-        rows.append({
-            "provider": a["provider"], "calls": a["calls"], "signal": signal,
-            "measured_usd_per_mtok": round(a["measured_usd"] / mtok, 4),
-            "expected_usd_per_mtok": round(a["expected_usd"] / mtok, 4),
-            "measured_usd": round(a["measured_usd"], 4),
-            "expected_usd": round(a["expected_usd"], 4),
-            "deviation": round(deviation, 3),
-            "warn": signal == "reported" and a["calls"] >= min_calls
-            and abs(deviation - 1) >= threshold,
-        })
+        rows.append(
+            {
+                "provider": a["provider"],
+                "calls": a["calls"],
+                "signal": signal,
+                "measured_usd_per_mtok": round(a["measured_usd"] / mtok, 4),
+                "expected_usd_per_mtok": round(a["expected_usd"] / mtok, 4),
+                "measured_usd": round(a["measured_usd"], 4),
+                "expected_usd": round(a["expected_usd"], 4),
+                "deviation": round(deviation, 3),
+                "warn": signal == "reported"
+                and a["calls"] >= min_calls
+                and abs(deviation - 1) >= threshold,
+            }
+        )
     rows.sort(key=lambda x: abs(x["deviation"] - 1), reverse=True)
     return rows
 
@@ -3863,8 +5134,9 @@ async def dashboard_cost_accuracy(request: Request) -> Response:
         return settings.get(key) if key in settings.SCHEMA else 1.0
 
     rows = _cost_accuracy_rows(host_store.cost_by_route(window_s), ema, mult_of)
-    return JSONResponse(content={"rows": rows, "window_s": window_s,
-                                 "generated_at": int(time.time())})
+    return JSONResponse(
+        content={"rows": rows, "window_s": window_s, "generated_at": int(time.time())}
+    )
 
 
 @app.get("/dashboard/api/config")
@@ -3877,8 +5149,12 @@ async def dashboard_get_config(request: Request) -> Response:
     await asyncio.to_thread(settings.reload)
     knobs = await asyncio.to_thread(_funding_knobs)
     runtime = await _fetch_router_runtime()
-    return JSONResponse(content={"knobs": settings.current(knobs),
-                                 "funding_accounts": (runtime or {}).get("funding_accounts")})
+    return JSONResponse(
+        content={
+            "knobs": settings.current(knobs),
+            "funding_accounts": (runtime or {}).get("funding_accounts"),
+        }
+    )
 
 
 @app.post("/dashboard/api/config")
@@ -3892,29 +5168,69 @@ async def dashboard_set_config(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request", "code": "config"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request",
+                    "code": "config",
+                }
+            },
+        )
     updates = body.get("updates") if isinstance(body, dict) else None
     if not isinstance(updates, dict):
-        return JSONResponse(status_code=400, content={"error": {"message": "expected {updates: {key: value}}", "type": "invalid_request", "code": "config"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "expected {updates: {key: value}}",
+                    "type": "invalid_request",
+                    "code": "config",
+                }
+            },
+        )
     knobs = await asyncio.to_thread(_funding_knobs)
     applied, errors = await asyncio.to_thread(settings.validate_and_write, updates, knobs)
     if errors:
-        return JSONResponse(status_code=400, content={"error": {"message": "; ".join(errors), "type": "invalid_request", "code": "config_invalid"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "; ".join(errors),
+                    "type": "invalid_request",
+                    "code": "config_invalid",
+                }
+            },
+        )
     applied_live = False
     note = None
     try:
         if _client is not None:
-            r = await _client.post(f"{UPSTREAM}/x/config/reload", timeout=10.0,
-                                     headers=_router_admin_headers())
+            r = await _client.post(
+                f"{UPSTREAM}/x/config/reload", timeout=10.0, headers=_router_admin_headers()
+            )
             applied_live = r.status_code == 200
             if not applied_live:
                 note = f"router /x/config/reload returned {r.status_code}"
     except Exception as exc:
         note = str(exc)
-    _log({"event": "dashboard_config_updated", "viewer": caller,
-          "keys": sorted(updates), "applied_live": applied_live})
-    return JSONResponse(content={"ok": True, "knobs": settings.current(knobs),
-                                 "applied_live": applied_live, "note": note})
+    _log(
+        {
+            "event": "dashboard_config_updated",
+            "viewer": caller,
+            "keys": sorted(updates),
+            "applied_live": applied_live,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "knobs": settings.current(knobs),
+            "applied_live": applied_live,
+            "note": note,
+        }
+    )
 
 
 @app.get("/dashboard/api/keys/reveal")
@@ -3925,17 +5241,38 @@ async def dashboard_reveal_keys(request: Request) -> Response:
     try:
         consumer = _safe_consumer_name(request.query_params.get("consumer", ""))
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_consumer"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_consumer",
+                }
+            },
+        )
     plaintext_rows = _plaintext_key_rows_for_consumer(consumer)
     hash_only_count = sum(1 for owner in CALLER_KEY_HASHES.values() if owner == consumer)
-    _log({"event": "dashboard_key_revealed", "consumer": consumer, "viewer": caller, "plaintext_key_count": len(plaintext_rows), "hash_only_count": hash_only_count})
-    return JSONResponse(content={
-        "consumer": consumer,
-        "keys": plaintext_rows,
-        "hash_only_count": hash_only_count,
-        "message": None if plaintext_rows else "No recoverable raw key is stored for this application. Hash-only keys cannot be revealed; generate a replacement key and copy it once.",
-        "warning": "Admin-only endpoint. Raw keys are returned only for legacy plaintext CALLER_KEYS_JSON entries; provider credentials and hash-only consumer keys are not exposed.",
-    })
+    _log(
+        {
+            "event": "dashboard_key_revealed",
+            "consumer": consumer,
+            "viewer": caller,
+            "plaintext_key_count": len(plaintext_rows),
+            "hash_only_count": hash_only_count,
+        }
+    )
+    return JSONResponse(
+        content={
+            "consumer": consumer,
+            "keys": plaintext_rows,
+            "hash_only_count": hash_only_count,
+            "message": None
+            if plaintext_rows
+            else "No recoverable raw key is stored for this application. Hash-only keys cannot be revealed; generate a replacement key and copy it once.",
+            "warning": "Admin-only endpoint. Raw keys are returned only for legacy plaintext CALLER_KEYS_JSON entries; provider credentials and hash-only consumer keys are not exposed.",
+        }
+    )
 
 
 @app.get("/dashboard/api/keys/list")
@@ -3950,36 +5287,50 @@ async def dashboard_list_keys(request: Request) -> Response:
     try:
         consumer = _safe_consumer_name(request.query_params.get("consumer", ""))
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_consumer"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_consumer",
+                }
+            },
+        )
     records = _issued_consumer_records()
     meta = records.get(consumer, _normalize_consumer_record(consumer, {}))
     recoverable_prefixes = {
         hashlib.sha256(token.encode()).hexdigest()[:12]
-        for token, owner in CALLER_KEYS.items() if owner == consumer
+        for token, owner in CALLER_KEYS.items()
+        if owner == consumer
     }
     keys = []
     for row in _active_key_rows(meta.get("keys") or []):
         prefix = str(row.get("sha256_prefix") or "")
-        keys.append({
-            "sha256_prefix": prefix,
-            "status": row.get("status") or "active",
-            "created_at": row.get("created_at"),
-            "expires_at": row.get("expires_at"),
-            "replaced_at": row.get("replaced_at"),
-            "revoked_at": row.get("revoked_at"),
-            "recoverable": prefix in recoverable_prefixes,
-        })
-    return JSONResponse(content={
-        "consumer": consumer,
-        "status": meta.get("status") or "inactive",
-        "allowed_routes": meta.get("allowed_routes") or [],
-        "rate_per_min": meta.get("rate_per_min"),
-        "burst": meta.get("burst"),
-        "batch": meta.get("batch"),
-        "member_id": meta.get("member_id"),
-        "budget_usd": meta.get("budget_usd"),
-        "keys": keys,
-    })
+        keys.append(
+            {
+                "sha256_prefix": prefix,
+                "status": row.get("status") or "active",
+                "created_at": row.get("created_at"),
+                "expires_at": row.get("expires_at"),
+                "replaced_at": row.get("replaced_at"),
+                "revoked_at": row.get("revoked_at"),
+                "recoverable": prefix in recoverable_prefixes,
+            }
+        )
+    return JSONResponse(
+        content={
+            "consumer": consumer,
+            "status": meta.get("status") or "inactive",
+            "allowed_routes": meta.get("allowed_routes") or [],
+            "rate_per_min": meta.get("rate_per_min"),
+            "burst": meta.get("burst"),
+            "batch": meta.get("batch"),
+            "member_id": meta.get("member_id"),
+            "budget_usd": meta.get("budget_usd"),
+            "keys": keys,
+        }
+    )
 
 
 @app.post("/dashboard/api/keys")
@@ -3990,16 +5341,42 @@ async def dashboard_create_key(request: Request) -> Response:
     caller = str(ctx.get("viewer"))
     try:
         data = await request.json()
-        consumer = _safe_consumer_name(str(data.get("consumer", ""))) if isinstance(data, dict) else ""
+        consumer = (
+            _safe_consumer_name(str(data.get("consumer", ""))) if isinstance(data, dict) else ""
+        )
         rotate = bool(data.get("rotate")) if isinstance(data, dict) else False
-        grace_period_s = _optional_int(data.get("grace_period_s"), min_value=0, max_value=90 * 24 * 3600) if isinstance(data, dict) else None
-        rotate_prefix = str(data.get("sha256_prefix") or "").strip().lower() if isinstance(data, dict) else ""
+        grace_period_s = (
+            _optional_int(data.get("grace_period_s"), min_value=0, max_value=90 * 24 * 3600)
+            if isinstance(data, dict)
+            else None
+        )
+        rotate_prefix = (
+            str(data.get("sha256_prefix") or "").strip().lower() if isinstance(data, dict) else ""
+        )
         if rotate_prefix and not re.fullmatch(r"[a-f0-9]{8,64}", rotate_prefix):
             raise ValueError("sha256_prefix must be 8-64 lowercase hex chars")
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "invalid_request_error", "code": "invalid_consumer"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_consumer",
+                }
+            },
+        )
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON body", "type": "invalid_request_error", "code": "invalid_json"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                }
+            },
+        )
     now = int(time.time())
     token = f"{DASHBOARD_KEY_PREFIX}_{secrets.token_urlsafe(32)}"
     token_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -4017,28 +5394,61 @@ async def dashboard_create_key(request: Request) -> Response:
             key_prefix = str(key.get("sha256_prefix") or "")
             if key_prefix == token_hash[:12]:
                 continue
-            if rotate_prefix and not (key_prefix.startswith(rotate_prefix) or rotate_prefix.startswith(key_prefix)):
+            if rotate_prefix and not (
+                key_prefix.startswith(rotate_prefix) or rotate_prefix.startswith(key_prefix)
+            ):
                 continue
             if key.get("status") == "active" and not key.get("expires_at"):
                 key["expires_at"] = expires_at
                 key["replaced_at"] = now
                 rotated_any = True
         if rotate_prefix and not rotated_any:
-            return JSONResponse(status_code=404, content={"error": {"message": "sha256_prefix does not match an active key for this consumer", "type": "not_found", "code": "key_not_found"}})
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": {
+                        "message": "sha256_prefix does not match an active key for this consumer",
+                        "type": "not_found",
+                        "code": "key_not_found",
+                    }
+                },
+            )
     new_hashes = dict(CALLER_KEY_HASHES)
     new_hashes[token_hash] = consumer
     meta.setdefault("keys", [])
-    meta["keys"].append({"sha256_prefix": token_hash[:12], "status": "active", "created_at": now, "viewer": caller})
+    meta["keys"].append(
+        {"sha256_prefix": token_hash[:12], "status": "active", "created_at": now, "viewer": caller}
+    )
     meta["status"] = meta.get("status") or "active"
     meta["updated_at"] = now
     records[consumer] = meta
-    if not _write_issued_consumer_records(
-            records, key_digests={token_hash: consumer}):
-        return JSONResponse(status_code=500, content={"ok": False, "error": "failed to persist the issued key"})
-    _publish_local_consumer_map(
-        "CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
-    _log({"event": "dashboard_key_created", "consumer": consumer, "viewer": caller, "rotate": rotate, "rotated_prefix": rotate_prefix or None})
-    return JSONResponse(content={"ok": True, "consumer": consumer, "api_key": token, "sha256_prefix": token_hash[:12], "rotate": rotate, "grace_period_s": None if not rotate else (DEFAULT_ROTATION_GRACE_S if grace_period_s is None else grace_period_s), "warning": "Copy now. The raw key is shown once and only hashed key metadata is persisted."})
+    if not _write_issued_consumer_records(records, key_digests={token_hash: consumer}):
+        return JSONResponse(
+            status_code=500, content={"ok": False, "error": "failed to persist the issued key"}
+        )
+    _publish_local_consumer_map("CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
+    _log(
+        {
+            "event": "dashboard_key_created",
+            "consumer": consumer,
+            "viewer": caller,
+            "rotate": rotate,
+            "rotated_prefix": rotate_prefix or None,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "consumer": consumer,
+            "api_key": token,
+            "sha256_prefix": token_hash[:12],
+            "rotate": rotate,
+            "grace_period_s": None
+            if not rotate
+            else (DEFAULT_ROTATION_GRACE_S if grace_period_s is None else grace_period_s),
+            "warning": "Copy now. The raw key is shown once and only hashed key metadata is persisted.",
+        }
+    )
 
 
 @app.post("/dashboard/api/keys/batch")
@@ -4063,25 +5473,48 @@ async def dashboard_create_key_batch(request: Request) -> Response:
             raise ValueError("count must be between 1 and 50")
         if budget_usd is None:
             raise ValueError("budget_usd must be a positive number")
-        members = [(f"{idx:03d}", _safe_consumer_name(f"{batch}-{idx:03d}"))
-                   for idx in range(1, count + 1)]
+        members = [
+            (f"{idx:03d}", _safe_consumer_name(f"{batch}-{idx:03d}")) for idx in range(1, count + 1)
+        ]
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"error": {
-            "message": str(exc), "type": "invalid_request_error",
-            "code": "invalid_key_batch"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "invalid_request_error",
+                    "code": "invalid_key_batch",
+                }
+            },
+        )
     except Exception:
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "invalid JSON body", "type": "invalid_request_error",
-            "code": "invalid_json"}})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "invalid JSON body",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                }
+            },
+        )
 
     records = _writable_consumer_records()
     if records is None:
         return _consumer_store_unavailable()
     collisions = [consumer for _, consumer in members if consumer in records]
     if collisions:
-        return JSONResponse(status_code=409, content={"error": {
-            "message": "batch consumers already exist", "type": "conflict",
-            "code": "consumer_batch_exists", "consumers": collisions[:10]}})
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "message": "batch consumers already exist",
+                    "type": "conflict",
+                    "code": "consumer_batch_exists",
+                    "consumers": collisions[:10],
+                }
+            },
+        )
 
     now = int(time.time())
     viewer = str(ctx.get("viewer"))
@@ -4092,36 +5525,72 @@ async def dashboard_create_key_batch(request: Request) -> Response:
         token = f"{DASHBOARD_KEY_PREFIX}_{secrets.token_urlsafe(32)}"
         digest = hashlib.sha256(token.encode()).hexdigest()
         new_hashes[digest] = consumer
-        meta = _normalize_consumer_record(consumer, {
-            "status": "active", "batch": batch, "member_id": member_id,
-            "budget_usd": budget_usd, "rate_per_min": rate_per_min,
-            "burst": burst, "allowed_routes": allowed_routes,
-            "keys": [{"sha256_prefix": digest[:12], "status": "active",
-                      "created_at": now, "viewer": viewer}],
-            "updated_at": now})
+        meta = _normalize_consumer_record(
+            consumer,
+            {
+                "status": "active",
+                "batch": batch,
+                "member_id": member_id,
+                "budget_usd": budget_usd,
+                "rate_per_min": rate_per_min,
+                "burst": burst,
+                "allowed_routes": allowed_routes,
+                "keys": [
+                    {
+                        "sha256_prefix": digest[:12],
+                        "status": "active",
+                        "created_at": now,
+                        "viewer": viewer,
+                    }
+                ],
+                "updated_at": now,
+            },
+        )
         records[consumer] = meta
-        issued.append({"batch": batch, "member_id": member_id,
-                       "consumer": consumer, "api_key": token,
-                       "sha256_prefix": digest[:12], "budget_usd": budget_usd})
+        issued.append(
+            {
+                "batch": batch,
+                "member_id": member_id,
+                "consumer": consumer,
+                "api_key": token,
+                "sha256_prefix": digest[:12],
+                "budget_usd": budget_usd,
+            }
+        )
 
     created_hashes = {
-        digest: owner for digest, owner in new_hashes.items()
-        if digest not in old_hashes
+        digest: owner for digest, owner in new_hashes.items() if digest not in old_hashes
     }
-    if not _write_issued_consumer_records(
-            records, key_digests=created_hashes):
-        return JSONResponse(status_code=500, content={"error": {
-            "message": "failed to persist key batch", "type": "server_error",
-            "code": "key_batch_persistence"}})
-    _publish_local_consumer_map(
-        "CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
-    _log({"event": "dashboard_key_batch_created", "batch": batch,
-          "count": count, "budget_usd": budget_usd, "viewer": viewer})
-    return JSONResponse(content={"ok": True, "batch": batch, "count": count,
-                                 "keys": issued,
-                                 "warning": "Copy or download now. Raw keys are shown only once."})
-
-
+    if not _write_issued_consumer_records(records, key_digests=created_hashes):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "message": "failed to persist key batch",
+                    "type": "server_error",
+                    "code": "key_batch_persistence",
+                }
+            },
+        )
+    _publish_local_consumer_map("CALLER_KEYS_SHA256_JSON", new_hashes, CALLER_KEY_HASHES)
+    _log(
+        {
+            "event": "dashboard_key_batch_created",
+            "batch": batch,
+            "count": count,
+            "budget_usd": budget_usd,
+            "viewer": viewer,
+        }
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "batch": batch,
+            "count": count,
+            "keys": issued,
+            "warning": "Copy or download now. Raw keys are shown only once.",
+        }
+    )
 
 
 def _ollama_show_response(model: str | None) -> dict[str, Any]:
@@ -4131,7 +5600,12 @@ def _ollama_show_response(model: str | None) -> dict[str, Any]:
         "modelfile": f"FROM {name}\nPARAMETER num_ctx {ROUTER_CONTEXT_LENGTH}\n",
         "parameters": f"num_ctx {ROUTER_CONTEXT_LENGTH}",
         "template": "",
-        "details": {"family": "llm-router", "families": ["llm-router"], "parameter_size": "router", "quantization_level": "router"},
+        "details": {
+            "family": "llm-router",
+            "families": ["llm-router"],
+            "parameter_size": "router",
+            "quantization_level": "router",
+        },
         "model_info": {
             "router.context_length": ROUTER_CONTEXT_LENGTH,
             "llm-router.context_length": ROUTER_CONTEXT_LENGTH,
@@ -4144,6 +5618,7 @@ def _record_probe(**event: Any) -> None:
     now = int(time.time())
     with _stats_lock:
         _stats["recent"].appendleft({"ts": now, "event": "probe", **event})
+
 
 def _record_synthetic_probe_result(**event: Any) -> None:
     route = str(event.get("route") or event.get("requested_model") or "").strip()
@@ -4161,13 +5636,17 @@ def _record_synthetic_probe_result(**event: Any) -> None:
         "provider": event.get("provider"),
         "model_family": event.get("model_family"),
         "served_model_id": event.get("served_model_id"),
-        "decision_trace": event.get("decision_trace") if isinstance(event.get("decision_trace"), dict) else None,
+        "decision_trace": event.get("decision_trace")
+        if isinstance(event.get("decision_trace"), dict)
+        else None,
     }
     with _stats_lock:
         _stats["synthetic_route_health"][route] = row
 
 
-def _extract_router_metadata(parsed: Any) -> tuple[str | None, str | None, str | None, dict[str, Any] | None]:
+def _extract_router_metadata(
+    parsed: Any,
+) -> tuple[str | None, str | None, str | None, dict[str, Any] | None]:
     if not isinstance(parsed, dict):
         return None, None, None, None
     xr = parsed.get("x_router")
@@ -4194,18 +5673,42 @@ async def _synthetic_probe_once(route: str) -> None:
             "max_tokens": 16,
         }
         headers = {"x-llm-router-caller": SYNTHETIC_PROBE_CALLER}
-        r = await _client.post(f"{UPSTREAM}/v1/chat/completions", json=payload, headers=headers, timeout=SYNTHETIC_PROBE_TIMEOUT_S)
+        r = await _client.post(
+            f"{UPSTREAM}/v1/chat/completions",
+            json=payload,
+            headers=headers,
+            timeout=SYNTHETIC_PROBE_TIMEOUT_S,
+        )
         status = r.status_code
         try:
-            provider, model_family, served_model_id, decision_trace = _extract_router_metadata(r.json())
+            provider, model_family, served_model_id, decision_trace = _extract_router_metadata(
+                r.json()
+            )
         except Exception:
             pass
     except Exception as exc:
         decision_trace = {"attempts": [{"error_kind": "probe_error", "message": str(exc)[:160]}]}
     finally:
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        _record_synthetic_probe_result(route=route, status=status, latency_ms=latency_ms, provider=provider, model_family=model_family, served_model_id=served_model_id, decision_trace=decision_trace)
-        _log({"event": "synthetic_probe", "route": route, "status": status, "latency_ms": latency_ms, "provider": provider, "model_family": model_family})
+        _record_synthetic_probe_result(
+            route=route,
+            status=status,
+            latency_ms=latency_ms,
+            provider=provider,
+            model_family=model_family,
+            served_model_id=served_model_id,
+            decision_trace=decision_trace,
+        )
+        _log(
+            {
+                "event": "synthetic_probe",
+                "route": route,
+                "status": status,
+                "latency_ms": latency_ms,
+                "provider": provider,
+                "model_family": model_family,
+            }
+        )
 
 
 async def _synthetic_probe_loop() -> None:
@@ -4215,6 +5718,7 @@ async def _synthetic_probe_loop() -> None:
         for route in ROUTE_HEALTH_ROUTES:
             await _synthetic_probe_once(route)
         await asyncio.sleep(max(SYNTHETIC_PROBE_INTERVAL_S, 1.0))
+
 
 _PROXY_SEGMENT_RE = re.compile(r"[A-Za-z0-9_.:@+~-]+")
 _PROXY_PROFILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -4232,24 +5736,44 @@ def _proxy_path(request: Request) -> str | None:
     if not segs or any(s in (".", "..") or not _PROXY_SEGMENT_RE.fullmatch(s) for s in segs):
         return None
     if (segs[0] in ("v1", "api") and len(segs) > 1) or (
-            len(segs) > 2 and segs[1] == "v1" and segs[0] != "x" and _PROXY_PROFILE_RE.fullmatch(segs[0])):
+        len(segs) > 2
+        and segs[1] == "v1"
+        and segs[0] != "x"
+        and _PROXY_PROFILE_RE.fullmatch(segs[0])
+    ):
         return "/".join(segs)
     return None
 
 
-def _published_route_outcome(status: int, error_type: str | None, error_code: str | None,
-                             trace: dict | None, incomplete_stream: bool) -> tuple[str, bool]:
-    attempts = [step for step in (trace or {}).get("decision_path") or []
-                if isinstance(step, dict) and step.get("event") == "attempted"]
+def _published_route_outcome(
+    status: int,
+    error_type: str | None,
+    error_code: str | None,
+    trace: dict | None,
+    incomplete_stream: bool,
+) -> tuple[str, bool]:
+    attempts = [
+        step
+        for step in (trace or {}).get("decision_path") or []
+        if isinstance(step, dict) and step.get("event") == "attempted"
+    ]
     # The engine resets the attempt index when it advances to another candidate.
     fallback = any(step.get("attempt") == 1 for step in attempts[1:])
-    if status == 504 or (isinstance(error_code, str)
-                         and error_code.removeprefix("exhausted: ") == "timeout"):
+    if status == 504 or (
+        isinstance(error_code, str) and error_code.removeprefix("exhausted: ") == "timeout"
+    ):
         return "timeout", fallback
     failed = status >= 400 or bool(error_type or error_code)
-    gateway_error = status in (502, 503) and error_code not in ("no_candidates", "exhausted: no_candidates")
-    if incomplete_stream or gateway_error or error_type == "proxy_error" or (
-            failed and any(step.get("error_kind") for step in attempts)):
+    gateway_error = status in (502, 503) and error_code not in (
+        "no_candidates",
+        "exhausted: no_candidates",
+    )
+    if (
+        incomplete_stream
+        or gateway_error
+        or error_type == "proxy_error"
+        or (failed and any(step.get("error_kind") for step in attempts))
+    ):
         return "upstream_error", fallback
     if 200 <= status < 300 and not failed:
         return "success", fallback
@@ -4262,7 +5786,12 @@ async def proxy(path: str, request: Request) -> Response:
     if path is None:
         # Router-internal diagnostics (/x/*) and anything off the consumer API
         # surface: never proxied to callers.
-        return JSONResponse(status_code=404, content={"error": {"message": "not found", "type": "invalid_request_error", "code": None}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {"message": "not found", "type": "invalid_request_error", "code": None}
+            },
+        )
     started = time.perf_counter()
     token = _extract_token(request)
     auth = await _caller_auth_async(token)
@@ -4273,9 +5802,27 @@ async def proxy(path: str, request: Request) -> Response:
             status_code = 503
             _metric_store_error("consumer_auth")
         else:
-            status_code = 403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
-        _record_reject(reason=code, path="/" + path, caller=caller, status=status_code, remote=request.client.host if request.client else None)
-        _log({"event": "reject", "reason": code, "path": "/" + path, "caller": caller, "remote": request.client.host if request.client else None})
+            status_code = (
+                403
+                if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"}
+                else 401
+            )
+        _record_reject(
+            reason=code,
+            path="/" + path,
+            caller=caller,
+            status=status_code,
+            remote=request.client.host if request.client else None,
+        )
+        _log(
+            {
+                "event": "reject",
+                "reason": code,
+                "path": "/" + path,
+                "caller": caller,
+                "remote": request.client.host if request.client else None,
+            }
+        )
         messages = {
             "caller_auth": "unauthorized caller",
             "caller_inactive": "caller is inactive",
@@ -4284,7 +5831,16 @@ async def proxy(path: str, request: Request) -> Response:
             "caller_auth_unavailable": "caller authentication is temporarily unavailable",
         }
         error_type = "server_error" if status_code == 503 else "auth_error"
-        return JSONResponse(status_code=status_code, content={"error": {"message": messages.get(code, "caller not authorized"), "type": error_type, "code": code}})
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {
+                    "message": messages.get(code, "caller not authorized"),
+                    "type": error_type,
+                    "code": code,
+                }
+            },
+        )
 
     caller = str(caller)
     consumer_meta = auth.get("meta") or {}
@@ -4295,43 +5851,116 @@ async def proxy(path: str, request: Request) -> Response:
         # SaaS keys address published routes only. Raw policies, profiles and
         # pins cannot replace the workspace's published restrictions.
         import re
+
         try:
             payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError()
         except ValueError:
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "Provide a JSON request object.", "type": "invalid_request_error"}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "Provide a JSON request object.",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         raw_model = payload.get("model") or payload.get("name")
         use_key_default = raw_model in (None, "", "auto")
-        if (request.method != "POST" or path not in {"v1/chat/completions", "v1/responses"}
-                or not (use_key_default or re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route or ""))):
-            return JSONResponse(status_code=400, content={"error": {
-                "message": "Use a published route, for example model='route:production'.",
-                "type": "invalid_request_error", "code": "route_required"}})
+        if (
+            request.method != "POST"
+            or path not in {"v1/chat/completions", "v1/responses"}
+            or not (
+                use_key_default
+                or re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route or "")
+            )
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "Use a published route, for example model='route:production'.",
+                        "type": "invalid_request_error",
+                        "code": "route_required",
+                    }
+                },
+            )
         from route_contract import apply_contract, PreferenceNotAllowed
+
         try:
-            scope = ({"project_id": auth["project_id"], "environment_id": auth["environment_id"],
-                      "key_digest": auth["digest"]} if auth.get("scope_version") == 2 else {})
+            scope = (
+                {
+                    "project_id": auth["project_id"],
+                    "environment_id": auth["environment_id"],
+                    "key_digest": auth["digest"],
+                }
+                if auth.get("scope_version") == 2
+                else {}
+            )
             published_route = await control_plane_client.resolve_route(
-                auth["tenant_id"], "__key_default__" if use_key_default else requested_route[6:], **scope)
+                auth["tenant_id"],
+                "__key_default__" if use_key_default else requested_route[6:],
+                **scope,
+            )
             if use_key_default:
                 requested_route = published_route.get("route")
-                if not isinstance(requested_route, str) or not re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route):
+                if not isinstance(requested_route, str) or not re.fullmatch(
+                    r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route
+                ):
                     raise control_plane_client.RouteUnavailable("The default route is unavailable.")
                 payload["model"] = requested_route
             payload, published_route = apply_contract(payload, published_route)
             body = json.dumps(payload, separators=(",", ":")).encode()
         except (PreferenceNotAllowed, ValueError) as exc:
-            return JSONResponse(status_code=400, content={'error': {
-                'message': str(exc), 'type': 'invalid_request_error', 'code': 'preference_not_allowed'}})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": str(exc),
+                        "type": "invalid_request_error",
+                        "code": "preference_not_allowed",
+                    }
+                },
+            )
         except control_plane_client.RouteUnavailable as exc:
-            return JSONResponse(status_code=503, content={"error": {
-                "message": str(exc), "type": "server_error", "code": "route_unavailable"}})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": str(exc),
+                        "type": "server_error",
+                        "code": "route_unavailable",
+                    }
+                },
+            )
     if not _route_allowed(caller, requested_route, consumer_meta):
-        _record_reject(reason="route_not_allowed", path="/" + path, caller=caller, status=403, route=requested_route)
-        _log({"event": "reject", "reason": "route_not_allowed", "caller": caller, "path": "/" + path, "route": requested_route})
-        return JSONResponse(status_code=403, content={"error": {"message": "caller is not allowed to use this route", "type": "auth_error", "code": "caller_route_not_allowed"}})
+        _record_reject(
+            reason="route_not_allowed",
+            path="/" + path,
+            caller=caller,
+            status=403,
+            route=requested_route,
+        )
+        _log(
+            {
+                "event": "reject",
+                "reason": "route_not_allowed",
+                "caller": caller,
+                "path": "/" + path,
+                "route": requested_route,
+            }
+        )
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "message": "caller is not allowed to use this route",
+                    "type": "auth_error",
+                    "code": "caller_route_not_allowed",
+                }
+            },
+        )
     tenant_id = auth.get("tenant_id")
     key_identity = (published_route or {}).get("key")
     subject = key_identity["subject"] if key_identity else None
@@ -4343,14 +5972,27 @@ async def proxy(path: str, request: Request) -> Response:
         rate_allowed, rate_store_ok, retry_after_s = bool(rate_result), True, 0.0
     if not rate_store_ok:
         _metric_store_error("rate_limit")
-        _record_reject(reason="rate_limit_unavailable", path="/" + path,
-                       caller=caller, status=503)
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "caller rate-limit state is temporarily unavailable",
-            "type": "server_error", "code": "caller_rate_limit_unavailable"}})
+        _record_reject(reason="rate_limit_unavailable", path="/" + path, caller=caller, status=503)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "caller rate-limit state is temporarily unavailable",
+                    "type": "server_error",
+                    "code": "caller_rate_limit_unavailable",
+                }
+            },
+        )
     if not rate_allowed:
-        _record_reject(reason="rate_limit", path="/" + path, caller=caller, status=429,
-                       tenant_id=tenant_id, subject=subject, refusal_code="caller_rate_limit")
+        _record_reject(
+            reason="rate_limit",
+            path="/" + path,
+            caller=caller,
+            status=429,
+            tenant_id=tenant_id,
+            subject=subject,
+            refusal_code="caller_rate_limit",
+        )
         _log({"event": "reject", "reason": "rate_limit", "caller": caller, "path": "/" + path})
         return _caller_rate_limit_response(consumer_meta, retry_after_s)
 
@@ -4361,23 +6003,55 @@ async def proxy(path: str, request: Request) -> Response:
     if key_limits.get("rate_per_min"):
         subject_rate = int(key_limits["rate_per_min"])
         rate_allowed, rate_store_ok, retry_after_s = await asyncio.to_thread(
-            host_store.consume_rate_token, f"{caller}|{key_identity['subject']}",
-            subject_rate, int(key_limits.get("burst") or subject_rate))
+            host_store.consume_rate_token,
+            f"{caller}|{key_identity['subject']}",
+            subject_rate,
+            int(key_limits.get("burst") or subject_rate),
+        )
         if not rate_store_ok:
             _metric_store_error("rate_limit")
-            _record_reject(reason="key_rate_limit_unavailable", path="/" + path,
-                           caller=caller, status=503)
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "key rate-limit state is temporarily unavailable",
-                "type": "server_error", "code": "key_rate_limit_unavailable"}})
+            _record_reject(
+                reason="key_rate_limit_unavailable", path="/" + path, caller=caller, status=503
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "key rate-limit state is temporarily unavailable",
+                        "type": "server_error",
+                        "code": "key_rate_limit_unavailable",
+                    }
+                },
+            )
         if not rate_allowed:
-            _record_reject(reason="key_rate_limit", path="/" + path, caller=caller, status=429,
-                           tenant_id=tenant_id, subject=subject, refusal_code="key_rate_limit")
-            _log({"event": "reject", "reason": "key_rate_limit", "caller": caller, "path": "/" + path})
+            _record_reject(
+                reason="key_rate_limit",
+                path="/" + path,
+                caller=caller,
+                status=429,
+                tenant_id=tenant_id,
+                subject=subject,
+                refusal_code="key_rate_limit",
+            )
+            _log(
+                {
+                    "event": "reject",
+                    "reason": "key_rate_limit",
+                    "caller": caller,
+                    "path": "/" + path,
+                }
+            )
             return JSONResponse(
                 status_code=429,
                 headers={"Retry-After": str(max(1, math.ceil(retry_after_s)))},
-                content={"error": {"message": "key rate limit exceeded", "type": "rate_limit_error", "code": "key_rate_limit"}})
+                content={
+                    "error": {
+                        "message": "key rate limit exceeded",
+                        "type": "rate_limit_error",
+                        "code": "key_rate_limit",
+                    }
+                },
+            )
 
     if path == "api/show" and request.method.upper() == "POST":
         requested_model = None
@@ -4389,30 +6063,80 @@ async def proxy(path: str, request: Request) -> Response:
             except Exception:
                 pass
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        _record_probe(caller=caller, method=request.method, path="/" + path, status=200, latency_ms=latency_ms, requested_model=requested_model, route="metadata_probe", key_sha256_prefix=str(auth.get("digest") or "")[:12] or None)
-        _log({"event": "metadata_probe", "caller": caller, "method": request.method, "path": "/" + path, "status": 200, "latency_ms": latency_ms, "requested_model": requested_model})
+        _record_probe(
+            caller=caller,
+            method=request.method,
+            path="/" + path,
+            status=200,
+            latency_ms=latency_ms,
+            requested_model=requested_model,
+            route="metadata_probe",
+            key_sha256_prefix=str(auth.get("digest") or "")[:12] or None,
+        )
+        _log(
+            {
+                "event": "metadata_probe",
+                "caller": caller,
+                "method": request.method,
+                "path": "/" + path,
+                "status": 200,
+                "latency_ms": latency_ms,
+                "requested_model": requested_model,
+            }
+        )
         return JSONResponse(content=_ollama_show_response(requested_model))
 
     budget_usd = _optional_float(consumer_meta.get("budget_usd"), min_value=0.01)
     if budget_usd is not None:
         spent_usd, spend_ok = await asyncio.to_thread(host_store.consumer_spend_usd, caller)
         if not spend_ok:
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "consumer budget state is temporarily unavailable",
-                "type": "server_error", "code": "consumer_budget_unavailable"}})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "consumer budget state is temporarily unavailable",
+                        "type": "server_error",
+                        "code": "consumer_budget_unavailable",
+                    }
+                },
+            )
         if spent_usd >= budget_usd:
-            _record_reject(reason="budget_exhausted", path="/" + path,
-                           caller=caller, status=402, route=requested_route,
-                           tenant_id=tenant_id, subject=subject, refusal_code="consumer_budget_exhausted")
-            return JSONResponse(status_code=402, content={"error": {
-                "message": "consumer budget exhausted", "type": "budget_error",
-                "code": "consumer_budget_exhausted",
-                "budget_usd": budget_usd, "spent_usd": spent_usd}})
+            _record_reject(
+                reason="budget_exhausted",
+                path="/" + path,
+                caller=caller,
+                status=402,
+                route=requested_route,
+                tenant_id=tenant_id,
+                subject=subject,
+                refusal_code="consumer_budget_exhausted",
+            )
+            return JSONResponse(
+                status_code=402,
+                content={
+                    "error": {
+                        "message": "consumer budget exhausted",
+                        "type": "budget_error",
+                        "code": "consumer_budget_exhausted",
+                        "budget_usd": budget_usd,
+                        "spent_usd": spent_usd,
+                    }
+                },
+            )
 
-    if auth.get("tenant_id") is not None and not control_plane_client.trusted_transport_ok(UPSTREAM):
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "Trusted router bridge requires HTTPS", "type": "server_error",
-            "code": "bridge_transport_unavailable"}})
+    if auth.get("tenant_id") is not None and not control_plane_client.trusted_transport_ok(
+        UPSTREAM
+    ):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "Trusted router bridge requires HTTPS",
+                    "type": "server_error",
+                    "code": "bridge_transport_unavailable",
+                }
+            },
+        )
     assert _client is not None
 
     # Budget reservation is the LAST admission step before the capacity permit;
@@ -4421,22 +6145,44 @@ async def proxy(path: str, request: Request) -> Response:
     admission_scope = admission_hold = None
     budget_limit = key_limits.get("monthly_budget_usd")
     shared_budget = key_limits.get("shared_budget")
-    if shared_budget and (path != "v1/chat/completions" or len(body) > shared_cost.MAX_BODY_BYTES
-                          or not shared_cost.supported_payload(payload)):
-        return JSONResponse(status_code=400, content={"error": {
-            "message": "A cost bound is unavailable for this request shape",
-            "type": "invalid_request_error", "code": "shared_cost_unbounded"}})
+    if shared_budget and (
+        path != "v1/chat/completions"
+        or len(body) > shared_cost.MAX_BODY_BYTES
+        or not shared_cost.supported_payload(payload)
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "A cost bound is unavailable for this request shape",
+                    "type": "invalid_request_error",
+                    "code": "shared_cost_unbounded",
+                }
+            },
+        )
     tenant_fallback = (shared_budget or {}).get("tenant_fallback_usd")
     if tenant_fallback is not None and (
-            not REQUEST_ALLOWANCES_ENABLED or "request_allowance" not in (published_route or {})):
-        return JSONResponse(status_code=503, content={"error": {
-            "message": "Request allowance is unavailable", "type": "server_error",
-            "code": "request_allowance_unavailable"}})
+        not REQUEST_ALLOWANCES_ENABLED or "request_allowance" not in (published_route or {})
+    ):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "message": "Request allowance is unavailable",
+                    "type": "server_error",
+                    "code": "request_allowance_unavailable",
+                }
+            },
+        )
     shared_allowance = key_limits.get("shared_allowance")
     if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
-        amount = (shared_budget["max_call_cost_usd"] if shared_budget else
-                  CLOUD_BUDGET_RESERVATION_USD if budget_limit is None else
-                  min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
+        amount = (
+            shared_budget["max_call_cost_usd"]
+            if shared_budget
+            else CLOUD_BUDGET_RESERVATION_USD
+            if budget_limit is None
+            else min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit))
+        )
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
 
@@ -4448,12 +6194,14 @@ async def proxy(path: str, request: Request) -> Response:
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
+
                 def release(done: asyncio.Future) -> None:
                     if done.cancelled() or done.exception() is not None:
                         return
                     result = done.result()
                     if result[1] and (result[0] is None or result[0] is True):
                         _submit_settle(reservation["id"], 0.0, caller)
+
                 task.add_done_callback(release)
                 raise
 
@@ -4461,35 +6209,73 @@ async def proxy(path: str, request: Request) -> Response:
             shared_expiry = time.time() + KEY_BUDGET_RESERVATION_TTL_S
             scope = shared_budget["scope"]
             rejected, store_ok, spent_usd, admission_hold = await _admit(
-                host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
-                None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
-                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
+                host_store.reserve_scoped_budget,
+                int(auth["tenant_id"]),
+                key_identity["subject"],
+                None,
+                budget_limit,
+                scope,
+                shared_budget["monthly_budget_usd"],
+                amount,
+                reservation["id"],
+                KEY_BUDGET_RESERVATION_TTL_S,
                 strict=shared_budget.get("require_allowance", False),
-                fallback=tenant_fallback)
+                fallback=tenant_fallback,
+            )
             admission_scope = scope
             allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
         elif shared_allowance:
             rejected, store_ok, spent_usd, admission_hold = await _admit(
-                host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
-                None, budget_limit, shared_allowance["scope"], None, amount,
-                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+                host_store.reserve_scoped_budget,
+                int(auth["tenant_id"]),
+                key_identity["subject"],
+                None,
+                budget_limit,
+                shared_allowance["scope"],
+                None,
+                amount,
+                reservation["id"],
+                KEY_BUDGET_RESERVATION_TTL_S,
+                flat=True,
+            )
             admission_scope = shared_allowance["scope"]
             allowed = rejected is None
-            allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
+            allowance_exhausted = shared_exhausted = (
+                rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
+            )
         else:
             period = time.strftime("%Y-%m", time.gmtime())
             allowed, store_ok, spent_usd, _reserved = await _admit(
-                host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
-                period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
+                host_store.reserve_subject_budget,
+                int(auth["tenant_id"]),
+                key_identity["subject"],
+                period,
+                budget_limit,
+                amount,
+                reservation["id"],
+                KEY_BUDGET_RESERVATION_TTL_S,
+            )
         if not store_ok:
             _metric_store_error("key_budget")
-            _record_reject(reason="key_budget_unavailable", path="/" + path,
-                           caller=caller, status=503, route=requested_route)
-            return JSONResponse(status_code=503, content={"error": {
-                "message": "key budget state is temporarily unavailable",
-                "type": "server_error", "code": "key_budget_unavailable"}})
+            _record_reject(
+                reason="key_budget_unavailable",
+                path="/" + path,
+                caller=caller,
+                status=503,
+                route=requested_route,
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "key budget state is temporarily unavailable",
+                        "type": "server_error",
+                        "code": "key_budget_unavailable",
+                    }
+                },
+            )
         if not allowed and tenant_fallback is not None:
             # A request slot can still authorize tenant credentials. A zero
             # envelope must never authorize a managed attempt, even a free one.
@@ -4497,22 +6283,41 @@ async def proxy(path: str, request: Request) -> Response:
         elif not allowed:
             kind = "shared" if shared_exhausted else "key"
             code = f"{kind}_budget_exhausted"
-            limit = (shared_budget["monthly_budget_usd"] if shared_exhausted and shared_budget
-                     else budget_limit)
+            limit = (
+                shared_budget["monthly_budget_usd"]
+                if shared_exhausted and shared_budget
+                else budget_limit
+            )
             if allowance_exhausted:
                 code = "shared_allowance_exhausted"
-                error = {"message": "shared allowance exhausted", "type": "budget_error",
-                         "code": code, "spent_usd": format(spent_usd, "f")}
+                error = {
+                    "message": "shared allowance exhausted",
+                    "type": "budget_error",
+                    "code": code,
+                    "spent_usd": format(spent_usd, "f"),
+                }
             else:
-                error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
-                         "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
+                error = {
+                    "message": f"{kind} budget exhausted",
+                    "type": "budget_error",
+                    "code": code,
+                    "budget_usd": float(limit),
+                    "spent_usd": round(float(spent_usd), 6),
+                }
             if shared_exhausted:
                 for field in ("guidance", "help_url"):
                     if value := (shared_budget or shared_allowance).get(field):
                         error[field] = value
-            _record_reject(reason=code, path="/" + path,
-                           caller=caller, status=402, route=requested_route,
-                           tenant_id=tenant_id, subject=subject, refusal_code=code)
+            _record_reject(
+                reason=code,
+                path="/" + path,
+                caller=caller,
+                status=402,
+                route=requested_route,
+                tenant_id=tenant_id,
+                subject=subject,
+                refusal_code=code,
+            )
             return JSONResponse(status_code=402, content={"error": error})
 
     def _settle_reservation(cost: Decimal | float | None) -> None:
@@ -4528,21 +6333,40 @@ async def proxy(path: str, request: Request) -> Response:
         raise
     if not acquired:
         _settle_reservation(0.0)
-        _record_reject(reason="router_overloaded", path="/" + path,
-                       caller=caller, status=503, route=requested_route)
+        _record_reject(
+            reason="router_overloaded",
+            path="/" + path,
+            caller=caller,
+            status=503,
+            route=requested_route,
+        )
         return JSONResponse(
             status_code=503,
             headers={"Retry-After": str(max(1, math.ceil(CAPACITY_QUEUE_TIMEOUT_S)))},
-            content={"error": {
-                "message": "router capacity is temporarily exhausted; retry shortly",
-                "type": "server_error", "code": "router_overloaded"}})
+            content={
+                "error": {
+                    "message": "router capacity is temporarily exhausted; retry shortly",
+                    "type": "server_error",
+                    "code": "router_overloaded",
+                }
+            },
+        )
 
     allowance_id = None
-    if REQUEST_ALLOWANCES_ENABLED and published_route is not None and "request_allowance" in published_route:
+    if (
+        REQUEST_ALLOWANCES_ENABLED
+        and published_route is not None
+        and "request_allowance" in published_route
+    ):
         headers = None
         try:
-            slot = asyncio.create_task(asyncio.to_thread(
-                host_store.reserve_request_allowance, auth["tenant_id"], published_route["request_allowance"]))
+            slot = asyncio.create_task(
+                asyncio.to_thread(
+                    host_store.reserve_request_allowance,
+                    auth["tenant_id"],
+                    published_route["request_allowance"],
+                )
+            )
             allowance_id, period_end = await asyncio.shield(slot)
         except host_store.InvalidRequestAllowance:
             rejection = (503, "request_allowance_unavailable", "Request allowance is unavailable")
@@ -4550,9 +6374,11 @@ async def proxy(path: str, request: Request) -> Response:
             _metric_store_error("request_allowance")
             rejection = (503, "request_allowance_unavailable", "Request allowance is unavailable")
         except asyncio.CancelledError:
+
             def release_slot(done):
                 if not done.cancelled() and done.exception() is None and done.result()[0]:
                     host_store.settle_request_allowance_async(done.result()[0], False)
+
             slot.add_done_callback(release_slot)
             _settle_reservation(0.0)
             _capacity_release()
@@ -4560,19 +6386,37 @@ async def proxy(path: str, request: Request) -> Response:
         else:
             rejection = None
             if allowance_id is None and (tenant_fallback is None or reservation is None):
-                rejection = (429, "request_allowance_exhausted", "Tenant request allowance exhausted")
+                rejection = (
+                    429,
+                    "request_allowance_exhausted",
+                    "Tenant request allowance exhausted",
+                )
                 headers = {"Retry-After": str(max(1, math.ceil(period_end - time.time())))}
         if rejection:
             _settle_reservation(0.0)
             _capacity_release()
             reject_status, code, message = rejection
-            _record_reject(reason=code, path="/" + path, caller=caller, status=reject_status,
-                           route=requested_route, tenant_id=tenant_id, subject=subject,
-                           refusal_code=code if reject_status == 429 else None)
-            return JSONResponse(status_code=reject_status, headers=headers, content={"error": {
-                "message": message, "code": code,
-                "type": "rate_limit_error" if reject_status == 429 else "server_error",
-            }})
+            _record_reject(
+                reason=code,
+                path="/" + path,
+                caller=caller,
+                status=reject_status,
+                route=requested_route,
+                tenant_id=tenant_id,
+                subject=subject,
+                refusal_code=code if reject_status == 429 else None,
+            )
+            return JSONResponse(
+                status_code=reject_status,
+                headers=headers,
+                content={
+                    "error": {
+                        "message": message,
+                        "code": code,
+                        "type": "rate_limit_error" if reject_status == 429 else "server_error",
+                    }
+                },
+            )
 
     response_served = False
     upstream_error = False
@@ -4621,7 +6465,11 @@ async def proxy(path: str, request: Request) -> Response:
             if tenant_fallback is not None:
                 # The attempt envelope includes failed attempts and conservative
                 # estimates. Only the serving credential determines settlement.
-                origin = (usage_cost_details or {}).get("credential_origin") if consume_slot and provider else None
+                origin = (
+                    (usage_cost_details or {}).get("credential_origin")
+                    if consume_slot and provider
+                    else None
+                )
                 consume_slot = origin == "tenant" and allowance_id is not None
                 shared_charge = Decimal(0)
                 outcome = "none"
@@ -4637,62 +6485,131 @@ async def proxy(path: str, request: Request) -> Response:
                         outcome = "unmeasured"
                 usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
             if published_route:
-                decision_trace = {**(decision_trace or {}), 'route': requested_route,
-                                  'route_revision': published_route['revision'],
-                                  'policy_id': (decision_trace or {}).get('policy_id') or published_route['policy_id'],
-                                  'routing_preference': published_route.get('routing_preference', 'default')}
-                if auth.get('scope_version') == 2:
-                    decision_trace.update(project_id=auth['project_id'], environment_id=auth['environment_id'])
+                decision_trace = {
+                    **(decision_trace or {}),
+                    "route": requested_route,
+                    "route_revision": published_route["revision"],
+                    "policy_id": (decision_trace or {}).get("policy_id")
+                    or published_route["policy_id"],
+                    "routing_preference": published_route.get("routing_preference", "default"),
+                }
+                if auth.get("scope_version") == 2:
+                    decision_trace.update(
+                        project_id=auth["project_id"], environment_id=auth["environment_id"]
+                    )
                 if key_identity:
-                    decision_trace.update(key_id=key_identity['id'], subject=key_identity['subject'])
+                    decision_trace.update(
+                        key_id=key_identity["id"], subject=key_identity["subject"]
+                    )
             no_candidates = False
             if published_route:
                 route_error, route_trace = responses_stream_outcome or (error_code, decision_trace)
                 no_candidates = not proxy_timeout and route_error in (
-                    "no_candidates", "exhausted: no_candidates")
+                    "no_candidates",
+                    "exhausted: no_candidates",
+                )
                 outcome, fallback = _published_route_outcome(
-                    status, error_type, "timeout" if proxy_timeout else route_error,
-                    route_trace, incomplete_stream)
+                    status,
+                    error_type,
+                    "timeout" if proxy_timeout else route_error,
+                    route_trace,
+                    incomplete_stream,
+                )
                 host_store.insert_route_outcome_async(
                     int(auth["tenant_id"]),
                     int(auth["environment_id"]) if auth.get("scope_version") == 2 else 0,
-                    requested_route, outcome_ts, outcome, fallback, first_token_ms,
-                    latency_ms if outcome == "success" else None)
+                    requested_route,
+                    outcome_ts,
+                    outcome,
+                    fallback,
+                    first_token_ms,
+                    latency_ms if outcome == "success" else None,
+                )
             _record_request(
-                caller=caller, method=request.method, path="/" + path, status=status,
-                latency_ms=latency_ms, provider=provider, model_family=model_family,
-                served_model_id=served_model_id, served_by=served_by, requested_model=requested_model,
-                session=session_id, tokens_in=tokens_in, tokens_out=tokens_out,
-                tokens_total=tokens_total, tokens_cached=tokens_cached, cost_usd=cost_usd,
-                cost_basis=cost_basis, winning_inference_cost_usd=winning_inference_cost_usd,
+                caller=caller,
+                method=request.method,
+                path="/" + path,
+                status=status,
+                latency_ms=latency_ms,
+                provider=provider,
+                model_family=model_family,
+                served_model_id=served_model_id,
+                served_by=served_by,
+                requested_model=requested_model,
+                session=session_id,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                tokens_total=tokens_total,
+                tokens_cached=tokens_cached,
+                cost_usd=cost_usd,
+                cost_basis=cost_basis,
+                winning_inference_cost_usd=winning_inference_cost_usd,
                 winning_inference_cost_basis=winning_inference_cost_basis,
-                usage_cost_details=usage_cost_details, **exact_costs,
+                usage_cost_details=usage_cost_details,
+                **exact_costs,
                 input_usd_per_million=input_usd_per_million,
-                output_usd_per_million=output_usd_per_million, decision_trace=decision_trace,
-                error_type=error_type, error_code=error_code, error_message=error_message,
-                key_sha256=auth.get("digest"), no_candidates=no_candidates,
-                **({"admission_scope": admission_scope,
-                    "admission_hold_usd": format(admission_hold, "f"),
-                    **({"admission_charge_usd": format(shared_charge, "f")}
-                       if shared_charge is not None else {})}
-                   if admission_scope is not None else {}))
+                output_usd_per_million=output_usd_per_million,
+                decision_trace=decision_trace,
+                error_type=error_type,
+                error_code=error_code,
+                error_message=error_message,
+                key_sha256=auth.get("digest"),
+                no_candidates=no_candidates,
+                **(
+                    {
+                        "admission_scope": admission_scope,
+                        "admission_hold_usd": format(admission_hold, "f"),
+                        **(
+                            {"admission_charge_usd": format(shared_charge, "f")}
+                            if shared_charge is not None
+                            else {}
+                        ),
+                    }
+                    if admission_scope is not None
+                    else {}
+                ),
+            )
             _metric_request(status, latency_ms)
-            _log({"event": "request", "caller": caller, "method": request.method, "path": "/" + path, "status": status, "latency_ms": latency_ms, "provider": provider, "model_family": model_family})
+            _log(
+                {
+                    "event": "request",
+                    "caller": caller,
+                    "method": request.method,
+                    "path": "/" + path,
+                    "status": status,
+                    "latency_ms": latency_ms,
+                    "provider": provider,
+                    "model_family": model_family,
+                }
+            )
         finally:
             try:
-                settled_cost = (decimal_amount(exact_costs["cost_usd_exact"])
-                                if "cost_usd_exact" in exact_costs else cost_usd)
+                settled_cost = (
+                    decimal_amount(exact_costs["cost_usd_exact"])
+                    if "cost_usd_exact" in exact_costs
+                    else cost_usd
+                )
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
-                    _settle_reservation(settled_cost if settled_cost is not None
-                                        else None if upstream_started else 0.0)
+                    _settle_reservation(
+                        settled_cost
+                        if settled_cost is not None
+                        else None
+                        if upstream_started
+                        else 0.0
+                    )
                 else:
-                    _settle_reservation(settled_cost if settled_cost is not None or status >= 400
-                                        else reservation["amount"] if reservation else None)
+                    _settle_reservation(
+                        settled_cost
+                        if settled_cost is not None or status >= 400
+                        else reservation["amount"]
+                        if reservation
+                        else None
+                    )
             finally:
                 if allowance_id is not None:
                     host_store.settle_request_allowance_async(allowance_id, consume_slot)
@@ -4709,12 +6626,27 @@ async def proxy(path: str, request: Request) -> Response:
             upstream_url += f"?{request.url.query}"
 
         headers = {
-            k: v for k, v in request.headers.items()
-            if k.lower() not in {"authorization", "host", "connection", "content-length",
-                                 "x-llm-router-tenant", "x-internal-secret",
-                                 shared_cost.LIMIT_HEADER, shared_cost.EXPIRY_HEADER, shared_cost.CHARGE_HEADER,
-                                 "x-unhardcoded-scope-version", "x-unhardcoded-project", "x-unhardcoded-environment",
-                                 "x-unhardcoded-route", "x-unhardcoded-revision", "x-unhardcoded-policy-id", "x-unhardcoded-preference"}
+            k: v
+            for k, v in request.headers.items()
+            if k.lower()
+            not in {
+                "authorization",
+                "host",
+                "connection",
+                "content-length",
+                "x-llm-router-tenant",
+                "x-internal-secret",
+                shared_cost.LIMIT_HEADER,
+                shared_cost.EXPIRY_HEADER,
+                shared_cost.CHARGE_HEADER,
+                "x-unhardcoded-scope-version",
+                "x-unhardcoded-project",
+                "x-unhardcoded-environment",
+                "x-unhardcoded-route",
+                "x-unhardcoded-revision",
+                "x-unhardcoded-policy-id",
+                "x-unhardcoded-preference",
+            }
         }
         headers["x-llm-router-caller"] = caller
         # Tenant identity for per-tenant provider credentials (BYO keys): set ONLY
@@ -4730,7 +6662,9 @@ async def proxy(path: str, request: Request) -> Response:
             headers["x-unhardcoded-route"] = requested_route
             headers["x-unhardcoded-revision"] = str(published_route["revision"])
             headers["x-unhardcoded-policy-id"] = published_route["policy_id"]
-            headers['x-unhardcoded-preference'] = published_route.get('routing_preference', 'default')
+            headers["x-unhardcoded-preference"] = published_route.get(
+                "routing_preference", "default"
+            )
         if body:
             try:
                 parsed_body = json.loads(body.decode("utf-8"))
@@ -4741,9 +6675,13 @@ async def proxy(path: str, request: Request) -> Response:
             except Exception:
                 pass
         if shared_budget:
-            headers[shared_cost.LIMIT_HEADER] = str(admission_hold if tenant_fallback is not None else amount)
+            headers[shared_cost.LIMIT_HEADER] = str(
+                admission_hold if tenant_fallback is not None else amount
+            )
             headers[shared_cost.EXPIRY_HEADER] = str(shared_expiry)
-        upstream_req = _client.build_request(request.method, upstream_url, content=body, headers=headers)
+        upstream_req = _client.build_request(
+            request.method, upstream_url, content=body, headers=headers
+        )
         upstream_started = True
         r = await _client.send(upstream_req, stream=True)
         status = r.status_code
@@ -4779,17 +6717,35 @@ async def proxy(path: str, request: Request) -> Response:
             drain_complete = pump_finished = False
 
             def _account(tail: bytes) -> None:
-                nonlocal provider, model_family, served_model_id, served_by, \
-                    tokens_in, tokens_out, tokens_total, tokens_cached, cost_usd, \
-                    cost_basis, input_usd_per_million, output_usd_per_million, \
-                    decision_trace, error_type, error_code, error_message
-                nonlocal winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
+                nonlocal \
+                    provider, \
+                    model_family, \
+                    served_model_id, \
+                    served_by, \
+                    tokens_in, \
+                    tokens_out, \
+                    tokens_total, \
+                    tokens_cached, \
+                    cost_usd, \
+                    cost_basis, \
+                    input_usd_per_million, \
+                    output_usd_per_million, \
+                    decision_trace, \
+                    error_type, \
+                    error_code, \
+                    error_message
+                nonlocal \
+                    winning_inference_cost_usd, \
+                    winning_inference_cost_basis, \
+                    usage_cost_details
                 nonlocal first_token_ms, incomplete_stream, responses_stream_outcome, upstream_error
                 try:
                     meta = _parse_stream_tail(tail)
                     responses_meta = meta.get("responses_outcome")
                     if allowance_id is not None:
-                        upstream_error = "error" in meta or bool(responses_meta and responses_meta[0])
+                        upstream_error = "error" in meta or bool(
+                            responses_meta and responses_meta[0]
+                        )
                     if responses_meta:
                         responses_stream_outcome = responses_meta
                         incomplete_stream = not drain_complete
@@ -4801,7 +6757,11 @@ async def proxy(path: str, request: Request) -> Response:
                         model_family = xr.get("model_family")
                         served_model_id = xr.get("served_model_id")
                         served_by = xr.get("served_by")
-                        decision_trace = xr.get("decision_trace") if isinstance(xr.get("decision_trace"), dict) else None
+                        decision_trace = (
+                            xr.get("decision_trace")
+                            if isinstance(xr.get("decision_trace"), dict)
+                            else None
+                        )
                         if isinstance(xr.get("cost_usd"), (int, float)):
                             cost_usd = float(xr["cost_usd"])
                         cost_basis = xr.get("cost_basis")
@@ -4816,7 +6776,9 @@ async def proxy(path: str, request: Request) -> Response:
                     usage = meta.get("usage")
                     if isinstance(usage, dict):
                         tokens_in = int(usage.get("prompt_tokens", usage.get("input_tokens")) or 0)
-                        tokens_out = int(usage.get("completion_tokens", usage.get("output_tokens")) or 0)
+                        tokens_out = int(
+                            usage.get("completion_tokens", usage.get("output_tokens")) or 0
+                        )
                         tokens_total = int(usage.get("total_tokens") or (tokens_in + tokens_out))
                     err = meta.get("error")
                     if isinstance(err, dict):
@@ -4825,9 +6787,15 @@ async def proxy(path: str, request: Request) -> Response:
                         error_message = err.get("message")
                 except Exception:
                     pass
-                if (client_gone_at is not None and not drain_complete and cost_usd is None
-                        and cost_basis != "unknown_total" and status < 400 and not shared_budget
-                        and not shared_allowance):
+                if (
+                    client_gone_at is not None
+                    and not drain_complete
+                    and cost_usd is None
+                    and cost_basis != "unknown_total"
+                    and status < 400
+                    and not shared_budget
+                    and not shared_allowance
+                ):
                     # Cut off before the usage event: never book a served call
                     # as free. Same floor Cloud key budgets reserve per call; an
                     # allowance scope keeps its actual (possibly clamped) precharge.
@@ -4879,7 +6847,7 @@ async def proxy(path: str, request: Request) -> Response:
                         _finish()
                     pump_finished = True
                     if client_gone_at is None:
-                        with contextlib.suppress(asyncio.TimeoutError):   # None = end of stream
+                        with contextlib.suppress(asyncio.TimeoutError):  # None = end of stream
                             await asyncio.wait_for(queue.put(failure), STREAM_DRAIN_TIMEOUT_S)
 
             pump = asyncio.create_task(_pump())
@@ -4902,8 +6870,11 @@ async def proxy(path: str, request: Request) -> Response:
                 _client_left()
 
             return StreamingResponse(
-                _passthrough(), status_code=status, media_type=content_type,
-                background=BackgroundTask(_stream_background))
+                _passthrough(),
+                status_code=status,
+                media_type=content_type,
+                background=BackgroundTask(_stream_background),
+            )
         content = await r.aread()
         await r.aclose()
         if content_type.startswith("application/json"):
@@ -4915,7 +6886,11 @@ async def proxy(path: str, request: Request) -> Response:
                     model_family = xr.get("model_family")
                     served_model_id = xr.get("served_model_id")
                     served_by = xr.get("served_by")
-                    decision_trace = xr.get("decision_trace") if isinstance(xr.get("decision_trace"), dict) else None
+                    decision_trace = (
+                        xr.get("decision_trace")
+                        if isinstance(xr.get("decision_trace"), dict)
+                        else None
+                    )
                     if isinstance(xr.get("cost_usd"), (int, float)):
                         cost_usd = float(xr["cost_usd"])
                     cost_basis = xr.get("cost_basis")
@@ -4937,7 +6912,9 @@ async def proxy(path: str, request: Request) -> Response:
                         error_message = err.get("message")
                 if isinstance(usage, dict):
                     tokens_in = int(usage.get("prompt_tokens", usage.get("input_tokens")) or 0)
-                    tokens_out = int(usage.get("completion_tokens", usage.get("output_tokens")) or 0)
+                    tokens_out = int(
+                        usage.get("completion_tokens", usage.get("output_tokens")) or 0
+                    )
                     tokens_total = int(usage.get("total_tokens") or (tokens_in + tokens_out))
             except Exception:
                 pass
@@ -4948,14 +6925,28 @@ async def proxy(path: str, request: Request) -> Response:
         proxy_timeout = isinstance(exc, httpx.TimeoutException)
         error_code = "upstream"
         error_message = str(exc)
-        return JSONResponse(status_code=502, content={"error": {"message": f"upstream proxy error: {exc}", "type": "proxy_error", "code": "upstream"}})
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": f"upstream proxy error: {exc}",
+                    "type": "proxy_error",
+                    "code": "upstream",
+                }
+            },
+        )
     finally:
         if record_in_finally:
             _finish()
 
 
-def _record_reject(*, tenant_id: int | None = None, subject: str | None = None,
-                   refusal_code: str | None = None, **event: Any) -> None:
+def _record_reject(
+    *,
+    tenant_id: int | None = None,
+    subject: str | None = None,
+    refusal_code: str | None = None,
+    **event: Any,
+) -> None:
     ts = int(time.time())
     stored = {"ts": ts, "event": "reject", **event}
     if tenant_id is not None and refusal_code is not None:
@@ -4973,8 +6964,9 @@ def _append_usage_history(row: dict[str, Any]) -> None:
     host_store.insert_call_async(row)
 
 
-def _read_usage_history(*, since: int | None = None, caller: str | None = None,
-                        events: tuple[str, ...] = ("request",)) -> list[dict[str, Any]]:
+def _read_usage_history(
+    *, since: int | None = None, caller: str | None = None, events: tuple[str, ...] = ("request",)
+) -> list[dict[str, Any]]:
     # The persistent usage rows for the dashboard timeframe stats, DERIVED from the
     # `calls` ledger now (#5: usage-history.jsonl retired). `calls` are request
     # events; `events` is kept for signature compatibility.
@@ -4991,7 +6983,7 @@ _SSE_TAIL_HARD_CAP = 4 * 1024 * 1024  # 4 MiB backstop if no event boundary appe
 
 STREAM_DRAIN_TIMEOUT_S = max(1.0, float(os.getenv("STREAM_DRAIN_TIMEOUT_S", "120")))
 STREAM_DRAIN_MAX_BYTES = max(1, int(os.getenv("STREAM_DRAIN_MAX_BYTES", str(32 * 1024 * 1024))))
-_stream_pumps: set[asyncio.Task] = set()   # strong refs: a drain outlives its request
+_stream_pumps: set[asyncio.Task] = set()  # strong refs: a drain outlives its request
 
 
 def _trim_sse_tail(tail: bytearray) -> None:
@@ -5019,9 +7011,9 @@ def _trim_sse_tail(tail: bytearray) -> None:
         idx = j
         found += 1
     if found == 3:
-        del tail[:idx + 2]
+        del tail[: idx + 2]
     if len(tail) > _SSE_TAIL_HARD_CAP:
-        del tail[:len(tail) - _SSE_TAIL_HARD_CAP]
+        del tail[: len(tail) - _SSE_TAIL_HARD_CAP]
 
 
 def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
@@ -5036,7 +7028,7 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
         line = line.strip()
         if not line.startswith("data:"):
             continue
-        data = line[len("data:"):].strip()
+        data = line[len("data:") :].strip()
         if not data or data == "[DONE]":
             continue
         try:
@@ -5074,14 +7066,20 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
 def _exact_costs(metadata):
     # Only accept the shim's fixed-scale strings. Bad optional metadata must
     # never cause a ledger insert to fail or be rounded by PostgreSQL.
-    return {field: value for field in host_store.EXACT_COST_FIELDS
-            if isinstance(value := metadata.get(field), str)
-            and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)}
+    return {
+        field: value
+        for field in host_store.EXACT_COST_FIELDS
+        if isinstance(value := metadata.get(field), str)
+        and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)
+    }
 
 
 def _usage_cost_details(metadata):
-    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS
-               if metadata.get(field) is not None}
+    details = {
+        field: metadata[field]
+        for field in host_store.USAGE_COST_DETAIL_FIELDS
+        if metadata.get(field) is not None
+    }
     for field in ("credential_origin", "decision_credential_origin"):
         if details.get(field) not in ("managed", "tenant"):
             details.pop(field, None)
@@ -5118,7 +7116,13 @@ def _record_request(**event: Any) -> None:
         # model instead of a single opaque "unknown" bucket (mirrors host_store
         # usage_aggregate's family_k fallback for the persistent view).
         family_key = event.get("model_family") or route_key
-        for group_name, key in (("by_caller", event.get("caller")), ("by_provider", event.get("provider") or "unknown"), ("by_model_family", family_key), ("by_route", route_key), ("by_served_model", served_key)):
+        for group_name, key in (
+            ("by_caller", event.get("caller")),
+            ("by_provider", event.get("provider") or "unknown"),
+            ("by_model_family", family_key),
+            ("by_route", route_key),
+            ("by_served_model", served_key),
+        ):
             c = _stats[group_name][str(key or "unknown")]
             c["requests"] += 1
             if is_error:
@@ -5132,7 +7136,12 @@ def _record_request(**event: Any) -> None:
             if cost_usd is not None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
         caller = str(event.get("caller") or "unknown")
-        for group_name, key in (("by_caller_provider", event.get("provider") or "unknown"), ("by_caller_model_family", family_key), ("by_caller_route", route_key), ("by_caller_served_model", served_key)):
+        for group_name, key in (
+            ("by_caller_provider", event.get("provider") or "unknown"),
+            ("by_caller_model_family", family_key),
+            ("by_caller_route", route_key),
+            ("by_caller_served_model", served_key),
+        ):
             c = _stats[group_name][caller][str(key or "unknown")]
             c["requests"] += 1
             if is_error:
@@ -5160,7 +7169,12 @@ def _record_request(**event: Any) -> None:
             c["last_seen"] = now
             if cost_usd is not None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
-            for group_name, key in (("by_key_provider", event.get("provider") or "unknown"), ("by_key_model_family", family_key), ("by_key_route", route_key), ("by_key_served_model", served_key)):
+            for group_name, key in (
+                ("by_key_provider", event.get("provider") or "unknown"),
+                ("by_key_model_family", family_key),
+                ("by_key_route", route_key),
+                ("by_key_served_model", served_key),
+            ):
                 kc = _stats[group_name][key_sha256][str(key or "unknown")]
                 kc["requests"] += 1
                 if is_error:
@@ -5182,6 +7196,7 @@ def _record_request(**event: Any) -> None:
         _stats["recent"].appendleft(visible_event)
     if key_sha256_prefix:
         _append_usage_history(stored_event)
+
 
 def _safe_dashboard_message(value: Any, *, limit: int = 180) -> str | None:
     if value is None:
@@ -5205,14 +7220,30 @@ def _event_error_kind(row: dict[str, Any]) -> str | None:
         if isinstance(attempt, dict) and attempt.get("error_kind"):
             return str(attempt.get("error_kind"))
     msg = str(row.get("error_message") or "")
-    for needle in ("no_candidates", "network_error", "bad_response", "bad_request", "auth_error", "rate_limit", "exhausted", "unknown"):
+    for needle in (
+        "no_candidates",
+        "network_error",
+        "bad_response",
+        "bad_request",
+        "auth_error",
+        "rate_limit",
+        "exhausted",
+        "unknown",
+    ):
         if needle in msg:
             return needle
     return None
 
 
-def _health_summary(recent: list[dict[str, Any]], route_health: list[dict[str, Any]]) -> dict[str, Any]:
-    chat_rows = [r for r in recent if r.get("event") == "request" and str(r.get("path") or "").startswith("/v1/chat/completions")]
+def _health_summary(
+    recent: list[dict[str, Any]], route_health: list[dict[str, Any]]
+) -> dict[str, Any]:
+    chat_rows = [
+        r
+        for r in recent
+        if r.get("event") == "request"
+        and str(r.get("path") or "").startswith("/v1/chat/completions")
+    ]
     request_count = len(chat_rows)
     success_count = 0
     error_kinds: dict[str, int] = defaultdict(int)
@@ -5228,21 +7259,27 @@ def _health_summary(recent: list[dict[str, Any]], route_health: list[dict[str, A
             continue
         error_kinds[kind or "unknown"] += 1
         if len(failing_recent) < 10:
-            failing_recent.append({
-                "ts": row.get("ts"),
-                "caller": row.get("caller"),
-                "route": row.get("requested_model") or row.get("route"),
-                "provider": row.get("provider"),
-                "served_model_id": row.get("served_model_id"),
-                "status": status,
-                "error_kind": kind or "unknown",
-                "error_message": _safe_dashboard_message(row.get("error_message")),
-            })
+            failing_recent.append(
+                {
+                    "ts": row.get("ts"),
+                    "caller": row.get("caller"),
+                    "route": row.get("requested_model") or row.get("route"),
+                    "provider": row.get("provider"),
+                    "served_model_id": row.get("served_model_id"),
+                    "status": status,
+                    "error_kind": kind or "unknown",
+                    "error_message": _safe_dashboard_message(row.get("error_message")),
+                }
+            )
     error_count = request_count - success_count
     success_rate = round(success_count / request_count, 4) if request_count else None
     route_failures = sum(1 for r in route_health if r.get("state") in {"fail", "warn"})
     route_count = len(route_health)
-    route_ok = route_count > 0 and route_failures == 0 and all(r.get("state") == "ok" for r in route_health)
+    route_ok = (
+        route_count > 0
+        and route_failures == 0
+        and all(r.get("state") == "ok" for r in route_health)
+    )
     if request_count and success_rate is not None and success_rate < 0.8:
         state = "down" if success_rate < 0.5 else "degraded"
     elif route_failures:
@@ -5266,7 +7303,9 @@ def _health_summary(recent: list[dict[str, Any]], route_health: list[dict[str, A
     }
 
 
-def _route_health_snapshot(recent: list[dict[str, Any]], synthetic: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _route_health_snapshot(
+    recent: list[dict[str, Any]], synthetic: dict[str, dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = dict(synthetic or {})
     for row in recent:
         route = row.get("requested_model") or row.get("route")
@@ -5278,30 +7317,51 @@ def _route_health_snapshot(recent: list[dict[str, Any]], synthetic: dict[str, di
     for route in ROUTE_HEALTH_ROUTES:
         row = latest.get(route)
         if not row:
-            out.append({"route": route, "state": "unknown", "source": None, "status": None, "provider": None, "served_model_id": None, "latency_ms": None, "last_seen": None})
+            out.append(
+                {
+                    "route": route,
+                    "state": "unknown",
+                    "source": None,
+                    "status": None,
+                    "provider": None,
+                    "served_model_id": None,
+                    "latency_ms": None,
+                    "last_seen": None,
+                }
+            )
             continue
         status = int(row.get("status") or 0)
         trace = row.get("decision_trace") if isinstance(row.get("decision_trace"), dict) else None
         attempts = []
         if isinstance(trace, dict):
             attempts = trace.get("attempts") or trace.get("decision_path") or []
-        empty_seen = any(a.get("error_kind") == "empty_response" for a in attempts if isinstance(a, dict))
+        empty_seen = any(
+            a.get("error_kind") == "empty_response" for a in attempts if isinstance(a, dict)
+        )
         error_kind = _event_error_kind(row)
-        state = "ok" if 200 <= status < 300 and not (empty_seen or error_kind) else "warn" if 200 <= status < 300 else "fail"
-        out.append({
-            "route": route,
-            "state": state,
-            "source": row.get("event"),
-            "status": status,
-            "provider": row.get("provider"),
-            "model_family": row.get("model_family"),
-            "served_model_id": row.get("served_model_id"),
-            "latency_ms": row.get("latency_ms"),
-            "last_seen": row.get("ts"),
-            "error_kind": error_kind,
-            "error_message": _safe_dashboard_message(row.get("error_message")),
-            "note": "fallback after empty response" if empty_seen else None,
-        })
+        state = (
+            "ok"
+            if 200 <= status < 300 and not (empty_seen or error_kind)
+            else "warn"
+            if 200 <= status < 300
+            else "fail"
+        )
+        out.append(
+            {
+                "route": route,
+                "state": state,
+                "source": row.get("event"),
+                "status": status,
+                "provider": row.get("provider"),
+                "model_family": row.get("model_family"),
+                "served_model_id": row.get("served_model_id"),
+                "latency_ms": row.get("latency_ms"),
+                "last_seen": row.get("ts"),
+                "error_kind": error_kind,
+                "error_message": _safe_dashboard_message(row.get("error_message")),
+                "note": "fallback after empty response" if empty_seen else None,
+            }
+        )
     return out
 
 
@@ -5355,10 +7415,26 @@ def _key_metadata_for_digest(digest: str, caller: str | None) -> dict[str, Any] 
 
 def _sanitize_key_usage_event(row: dict[str, Any]) -> dict[str, Any]:
     allowed = {
-        "ts", "event", "caller", "method", "path", "status", "latency_ms",
-        "provider", "model_family", "served_model_id", "requested_model",
-        "tokens_in", "tokens_out", "tokens_total", "error_type", "error_code",
-        "error_message", "decision_trace", "key_sha256_prefix", "cost_usd",
+        "ts",
+        "event",
+        "caller",
+        "method",
+        "path",
+        "status",
+        "latency_ms",
+        "provider",
+        "model_family",
+        "served_model_id",
+        "requested_model",
+        "tokens_in",
+        "tokens_out",
+        "tokens_total",
+        "error_type",
+        "error_code",
+        "error_message",
+        "decision_trace",
+        "key_sha256_prefix",
+        "cost_usd",
     }
     out = {k: _redact_usage_detail(v) for k, v in row.items() if k in allowed}
     if out.get("error_message") is not None:
@@ -5406,10 +7482,18 @@ def _usage_query_options(source: Any) -> dict[str, Any]:
     until = _parse_usage_time(get("until"))
     limit = _optional_int(get("limit"), min_value=1, max_value=500)
     offset = _optional_int(get("offset"), min_value=0, max_value=1_000_000) or 0
-    return {"since": since, "until": until, "window": window_label, "limit": limit or 100, "offset": offset}
+    return {
+        "since": since,
+        "until": until,
+        "window": window_label,
+        "limit": limit or 100,
+        "offset": offset,
+    }
 
 
-_price_table_cache: "tuple[tuple[str, float], dict[tuple[str, str], dict[str, float]]] | None" = None
+_price_table_cache: "tuple[tuple[str, float], dict[tuple[str, str], dict[str, float]]] | None" = (
+    None
+)
 
 
 def _price_table() -> dict[tuple[str, str], dict[str, float]]:
@@ -5436,12 +7520,17 @@ def _price_table() -> dict[tuple[str, str], dict[str, float]]:
         pin = re.search(r"price_in_usd_per_mtok\s*=\s*([0-9.]+)", body)
         pout = re.search(r"price_out_usd_per_mtok\s*=\s*([0-9.]+)", body)
         if pin and pout:
-            prices[(match.group("family"), match.group("provider"))] = {"input": float(pin.group(1)), "output": float(pout.group(1))}
+            prices[(match.group("family"), match.group("provider"))] = {
+                "input": float(pin.group(1)),
+                "output": float(pout.group(1)),
+            }
     _price_table_cache = (stamp, prices)
     return prices
 
 
-def _cost_for_event(row: dict[str, Any], prices: dict[tuple[str, str], dict[str, float]]) -> tuple[float | None, dict[str, Any] | None]:
+def _cost_for_event(
+    row: dict[str, Any], prices: dict[tuple[str, str], dict[str, float]]
+) -> tuple[float | None, dict[str, Any] | None]:
     # prefer the cost stamped at execution time (the price the ranker
     # actually used); fall back to the read-time estimate for older events
     stamped = row.get("cost_usd")
@@ -5452,7 +7541,9 @@ def _cost_for_event(row: dict[str, Any], prices: dict[tuple[str, str], dict[str,
         return max(0.0, float(stamped)), None
     # List-price inference estimates cannot fill a missing decision component.
     summary = row.get("routing_summary") or row.get("decision_trace") or {}
-    if row.get("cost_basis") == "unknown_total" or (isinstance(summary, dict) and "automatic" in summary):
+    if row.get("cost_basis") == "unknown_total" or (
+        isinstance(summary, dict) and "automatic" in summary
+    ):
         return None, None
     family = str(row.get("model_family") or "")
     provider = str(row.get("provider") or "")
@@ -5461,8 +7552,15 @@ def _cost_for_event(row: dict[str, Any], prices: dict[tuple[str, str], dict[str,
         return None, None
     tokens_in = int(row.get("tokens_in") or 0)
     tokens_out = int(row.get("tokens_out") or 0)
-    cost = round((tokens_in / 1_000_000.0) * price["input"] + (tokens_out / 1_000_000.0) * price["output"], 6)
-    return max(0.0, cost), {"model_family": family, "provider": provider, "input_usd_per_mtok": price["input"], "output_usd_per_mtok": price["output"]}
+    cost = round(
+        (tokens_in / 1_000_000.0) * price["input"] + (tokens_out / 1_000_000.0) * price["output"], 6
+    )
+    return max(0.0, cost), {
+        "model_family": family,
+        "provider": provider,
+        "input_usd_per_mtok": price["input"],
+        "output_usd_per_mtok": price["output"],
+    }
 
 
 def _add_counter(counter: dict[str, Any], row: dict[str, Any], cost: float | None = None) -> None:
@@ -5487,8 +7585,9 @@ def _add_counter(counter: dict[str, Any], row: dict[str, Any], cost: float | Non
         counter["cost_usd"] = round(float(counter.get("cost_usd") or 0) + cost, 6)
 
 
-def _usage_events_for_key(digest: str, caller: str | None,
-                          since: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+def _usage_events_for_key(
+    digest: str, caller: str | None, since: int | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     prefix = digest[:12]
     with _stats_lock:
         memory_rows = [dict(r) for r in _stats["recent"] if r.get("key_sha256_prefix") == prefix]
@@ -5508,7 +7607,9 @@ def _usage_events_for_key(digest: str, caller: str | None,
     return rows, bool(history_rows)
 
 
-def _windowed_usage_events(rows: list[dict[str, Any]], opts: dict[str, Any]) -> list[dict[str, Any]]:
+def _windowed_usage_events(
+    rows: list[dict[str, Any]], opts: dict[str, Any]
+) -> list[dict[str, Any]]:
     since = opts.get("since")
     until = opts.get("until")
     out = []
@@ -5532,10 +7633,20 @@ def _period_totals(rows: list[dict[str, Any]], *, monthly: bool) -> list[dict[st
         b = buckets.setdefault(key, {"month" if monthly else "date": key, **_counter()})
         cost, _ = _cost_for_event(row, prices)
         _add_counter(b, row, cost)
-    return [{k: v for k, v in _counter_snapshot(b).items() if k != "last_seen"} | {"month" if monthly else "date": key} for key, b in sorted(buckets.items(), reverse=True)]
+    return [
+        {k: v for k, v in _counter_snapshot(b).items() if k != "last_seen"}
+        | {"month" if monthly else "date": key}
+        for key, b in sorted(buckets.items(), reverse=True)
+    ]
 
 
-def _key_usage_snapshot(*, viewer: str, key_sha256: str, caller: str | None = None, options: dict[str, Any] | None = None) -> dict[str, Any]:
+def _key_usage_snapshot(
+    *,
+    viewer: str,
+    key_sha256: str,
+    caller: str | None = None,
+    options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     digest = str(key_sha256 or "").strip().lower()
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("key_sha256 must be a 64-character lowercase hex digest")
@@ -5543,7 +7654,9 @@ def _key_usage_snapshot(*, viewer: str, key_sha256: str, caller: str | None = No
     options = options or {"since": None, "until": None, "window": None, "limit": 100, "offset": 0}
     with _stats_lock:
         inferred_caller = caller or _stats["key_owner"].get(digest) or CALLER_KEY_HASHES.get(digest)
-    all_rows, persistent = _usage_events_for_key(digest, inferred_caller, since=options.get("since"))
+    all_rows, persistent = _usage_events_for_key(
+        digest, inferred_caller, since=options.get("since")
+    )
     rows = _windowed_usage_events(all_rows, options)
     prices = _price_table()
     counter = _counter()
@@ -5567,14 +7680,18 @@ def _key_usage_snapshot(*, viewer: str, key_sha256: str, caller: str | None = No
         _add_counter(counter, row, cost)
         _add_counter(by_provider[str(row.get("provider") or "unknown")], row, cost)
         _add_counter(by_model_family[str(row.get("model_family") or "unknown")], row, cost)
-        _add_counter(by_route[str(row.get("requested_model") or row.get("route") or "unknown")], row, cost)
+        _add_counter(
+            by_route[str(row.get("requested_model") or row.get("route") or "unknown")], row, cost
+        )
         _add_counter(by_served_model[str(row.get("served_model_id") or "unknown")], row, cost)
         by_status[str(int(row.get("status") or 0))] += 1
         enriched_rows.append(row)
     recent_total = len(enriched_rows)
     offset = int(options.get("offset") or 0)
     limit = int(options.get("limit") or 100)
-    recent_sanitized = [_sanitize_key_usage_event(dict(r)) for r in enriched_rows[offset:offset + limit]]
+    recent_sanitized = [
+        _sanitize_key_usage_event(dict(r)) for r in enriched_rows[offset : offset + limit]
+    ]
     route_health = _route_health_snapshot(recent_sanitized, {})
     health_summary = _health_summary(recent_sanitized, route_health)
     meta = _consumer_meta(inferred_caller) if inferred_caller else {}
@@ -5603,7 +7720,9 @@ def _key_usage_snapshot(*, viewer: str, key_sha256: str, caller: str | None = No
             "allowed_routes": meta.get("allowed_routes") or [],
             "rate_per_min": meta.get("rate_per_min") or RATE_PER_MIN,
             "burst": meta.get("burst") or BURST,
-            "effective_per_min": max(int(meta.get("rate_per_min") or RATE_PER_MIN), int(meta.get("burst") or BURST)),
+            "effective_per_min": max(
+                int(meta.get("rate_per_min") or RATE_PER_MIN), int(meta.get("burst") or BURST)
+            ),
         },
         "totals": {
             "requests": snap_counter.get("requests", 0),
@@ -5643,7 +7762,6 @@ def _key_usage_snapshot(*, viewer: str, key_sha256: str, caller: str | None = No
     }
 
 
-
 DASHBOARD_TIMEFRAMES = {"recent", "runtime", "1h", "24h", "7d", "30d"}
 
 
@@ -5659,9 +7777,23 @@ def _dashboard_timeframe(value: Any) -> str:
 def _dashboard_timeframe_options(timeframe: str) -> dict[str, Any]:
     timeframe = _dashboard_timeframe(timeframe)
     if timeframe in {"recent", "runtime"}:
-        return {"since": None, "until": None, "window": None, "limit": DASHBOARD_STATS_RECENT_LIMIT, "offset": 0, "timeframe": timeframe}
+        return {
+            "since": None,
+            "until": None,
+            "window": None,
+            "limit": DASHBOARD_STATS_RECENT_LIMIT,
+            "offset": 0,
+            "timeframe": timeframe,
+        }
     since, window_label = _parse_usage_window(timeframe)
-    return {"since": since, "until": None, "window": window_label, "limit": DASHBOARD_STATS_RECENT_LIMIT, "offset": 0, "timeframe": timeframe}
+    return {
+        "since": since,
+        "until": None,
+        "window": window_label,
+        "limit": DASHBOARD_STATS_RECENT_LIMIT,
+        "offset": 0,
+        "timeframe": timeframe,
+    }
 
 
 def _counter_from_sql(c: dict[str, Any]) -> dict[str, Any]:
@@ -5670,30 +7802,41 @@ def _counter_from_sql(c: dict[str, Any]) -> dict[str, Any]:
     (host_store.usage_rows doesn't select latency_ms), so latency stays 0.0 —
     exactly what the old Python fold over those rows reported. The cost_usd key
     appears only when at least one row was priced, matching _add_counter."""
-    out = {"requests": int(c.get("requests") or 0), "errors": int(c.get("errors") or 0),
-           "tokens_in": int(c.get("tokens_in") or 0), "tokens_out": int(c.get("tokens_out") or 0),
-           "tokens_total": int(c.get("tokens_total") or 0),
-           "tokens_cached": int(c.get("tokens_cached") or 0),
-           "latency_ms_total": 0.0, "latency_ms_max": 0.0,
-           "last_seen": c.get("last_seen") or None}
+    out = {
+        "requests": int(c.get("requests") or 0),
+        "errors": int(c.get("errors") or 0),
+        "tokens_in": int(c.get("tokens_in") or 0),
+        "tokens_out": int(c.get("tokens_out") or 0),
+        "tokens_total": int(c.get("tokens_total") or 0),
+        "tokens_cached": int(c.get("tokens_cached") or 0),
+        "latency_ms_total": 0.0,
+        "latency_ms_max": 0.0,
+        "last_seen": c.get("last_seen") or None,
+    }
     if int(c.get("priced") or 0):
         out["cost_usd"] = round(float(c.get("cost_usd") or 0.0), 6)
     return out
 
 
-def _agg_from_sql(sql_agg: dict[str, Any], recent_rows: list[dict[str, Any]], *,
-                  selected: str | None = None) -> dict[str, Any]:
+def _agg_from_sql(
+    sql_agg: dict[str, Any], recent_rows: list[dict[str, Any]], *, selected: str | None = None
+) -> dict[str, Any]:
     """Assemble the _aggregate_usage_rows output shape from the SQL aggregates
     plus a LIMIT'd recent page — same keys, same bucket semantics, without
     materializing the window. rejects are always 0 here: they were never
     persisted to `calls` (see _record_reject), so the old Python fold over
     history rows also always counted 0."""
     t = sql_agg["totals"]
-    totals = {"requests": int(t["requests"]), "rejects": 0, "errors": int(t["errors"]),
-              "tokens_in": int(t["tokens_in"]), "tokens_out": int(t["tokens_out"]),
-              "tokens_total": int(t["tokens_total"]),
-              "tokens_cached": int(t.get("tokens_cached") or 0),
-              "cost_usd": round(float(t["cost_usd"] or 0.0), 6)}
+    totals = {
+        "requests": int(t["requests"]),
+        "rejects": 0,
+        "errors": int(t["errors"]),
+        "tokens_in": int(t["tokens_in"]),
+        "tokens_out": int(t["tokens_out"]),
+        "tokens_total": int(t["tokens_total"]),
+        "tokens_cached": int(t.get("tokens_cached") or 0),
+        "cost_usd": round(float(t["cost_usd"] or 0.0), 6),
+    }
 
     def snap(bucket: dict[str, Any]) -> dict[str, Any]:
         return {k: _counter_snapshot(_counter_from_sql(v)) for k, v in sorted(bucket.items())}
@@ -5701,7 +7844,9 @@ def _agg_from_sql(sql_agg: dict[str, Any], recent_rows: list[dict[str, Any]], *,
     by_caller_snap = snap(sql_agg["by_caller"])
     return {
         "totals": totals,
-        "by_caller": {selected: by_caller_snap.get(selected, _counter_snapshot(_counter()))} if selected else by_caller_snap,
+        "by_caller": {selected: by_caller_snap.get(selected, _counter_snapshot(_counter()))}
+        if selected
+        else by_caller_snap,
         "by_caller_all": by_caller_snap,
         "by_provider": snap(sql_agg["by_provider"]),
         "by_model_family": snap(sql_agg["by_model_family"]),
@@ -5723,9 +7868,15 @@ def _daily_totals_from_sql(by_day: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _stats_history_bundle(*, since: int | None, selected: str | None,
-                          key_filter: str | None, provider: str | None,
-                          model: str | None, recent_only: bool = False) -> dict[str, Any]:
+def _stats_history_bundle(
+    *,
+    since: int | None,
+    selected: str | None,
+    key_filter: str | None,
+    provider: str | None,
+    model: str | None,
+    recent_only: bool = False,
+) -> dict[str, Any]:
     """Everything the persistent-timeframe stats snapshot derives from the store,
     via SQL aggregation (was: load every retained row and fold in Python, TWICE).
 
@@ -5742,26 +7893,45 @@ def _stats_history_bundle(*, since: int | None, selected: str | None,
     caller_is_null = bool(key_filter) and selected is None
     if recent_only:
         rows = host_store.usage_rows_page(
-            caller=caller, caller_is_null=caller_is_null,
-            consumer_sha=key_filter, provider=provider, model_family=model,
-            limit=DASHBOARD_STATS_RECENT_LIMIT)
+            caller=caller,
+            caller_is_null=caller_is_null,
+            consumer_sha=key_filter,
+            provider=provider,
+            model_family=model,
+            limit=DASHBOARD_STATS_RECENT_LIMIT,
+        )
         agg = _aggregate_usage_rows(rows, selected=selected)
         return {
             "agg": agg,
             "keys_by_caller": agg["by_caller_all"],
-            "filter_options": {"providers": sorted(agg["by_provider"]),
-                               "models": sorted(agg["by_model_family"])},
+            "filter_options": {
+                "providers": sorted(agg["by_provider"]),
+                "models": sorted(agg["by_model_family"]),
+            },
             "daily_totals": _period_totals(rows, monthly=False),
-            "history_events": len(rows), "history_events_all": len(rows),
+            "history_events": len(rows),
+            "history_events_all": len(rows),
         }
     filtered = host_store.usage_aggregate(
-        since_ts=since, caller=caller, caller_is_null=caller_is_null,
-        consumer_sha=key_filter, provider=provider, model_family=model)
+        since_ts=since,
+        caller=caller,
+        caller_is_null=caller_is_null,
+        consumer_sha=key_filter,
+        provider=provider,
+        model_family=model,
+    )
     plain = not provider and not model
     if key_filter:
-        table = filtered if plain else host_store.usage_aggregate(
-            since_ts=since, caller=caller, caller_is_null=caller_is_null,
-            consumer_sha=key_filter)
+        table = (
+            filtered
+            if plain
+            else host_store.usage_aggregate(
+                since_ts=since,
+                caller=caller,
+                caller_is_null=caller_is_null,
+                consumer_sha=key_filter,
+            )
+        )
         events_all = host_store.usage_count(since_ts=since)
     elif selected is None and plain:
         table = filtered
@@ -5770,38 +7940,63 @@ def _stats_history_bundle(*, since: int | None, selected: str | None,
         table = host_store.usage_aggregate(since_ts=since)
         events_all = int(table["totals"]["requests"])
     recent = host_store.usage_rows_page(
-        since_ts=since, caller=caller, caller_is_null=caller_is_null,
-        consumer_sha=key_filter, provider=provider, model_family=model,
-        limit=RECENT_LIMIT)
+        since_ts=since,
+        caller=caller,
+        caller_is_null=caller_is_null,
+        consumer_sha=key_filter,
+        provider=provider,
+        model_family=model,
+        limit=RECENT_LIMIT,
+    )
     return {
         "agg": _agg_from_sql(filtered, recent, selected=selected),
-        "keys_by_caller": {k: _counter_snapshot(_counter_from_sql(v))
-                           for k, v in sorted(table["by_caller"].items())},
-        "filter_options": {"providers": sorted(table["by_provider"].keys()),
-                           "models": sorted(table["by_model_family"].keys())},
+        "keys_by_caller": {
+            k: _counter_snapshot(_counter_from_sql(v))
+            for k, v in sorted(table["by_caller"].items())
+        },
+        "filter_options": {
+            "providers": sorted(table["by_provider"].keys()),
+            "models": sorted(table["by_model_family"].keys()),
+        },
         "daily_totals": _daily_totals_from_sql(filtered["by_day"]),
         "history_events": int(filtered["totals"]["requests"]),
         "history_events_all": events_all,
     }
 
 
-def _analytics_history_bundle(*, since: int, selected: str | None,
-                              provider: str | None, model: str | None,
-                              key_filter: str | None = None) -> dict[str, Any]:
+def _analytics_history_bundle(
+    *,
+    since: int,
+    selected: str | None,
+    provider: str | None,
+    model: str | None,
+    key_filter: str | None = None,
+) -> dict[str, Any]:
     sql_agg, state, ok = host_store.analytics_aggregate(
-        since_ts=since, caller=selected, provider=provider, model_family=model,
-        consumer_sha=key_filter)
-    recent = host_store.usage_rows_page(caller=selected, provider=provider,
-                                        model_family=model,
-                                        consumer_sha=key_filter,
-                                        limit=DASHBOARD_STATS_RECENT_LIMIT)
+        since_ts=since,
+        caller=selected,
+        provider=provider,
+        model_family=model,
+        consumer_sha=key_filter,
+    )
+    recent = host_store.usage_rows_page(
+        caller=selected,
+        provider=provider,
+        model_family=model,
+        consumer_sha=key_filter,
+        limit=DASHBOARD_STATS_RECENT_LIMIT,
+    )
     agg = _agg_from_sql(sql_agg, recent, selected=selected)
     return {
         "agg": agg,
-        "keys_by_caller": {k: _counter_snapshot(_counter_from_sql(v))
-                           for k, v in sorted(sql_agg["by_caller"].items())},
-        "filter_options": {"providers": sorted(sql_agg["by_provider"]),
-                           "models": sorted(sql_agg["by_model_family"])},
+        "keys_by_caller": {
+            k: _counter_snapshot(_counter_from_sql(v))
+            for k, v in sorted(sql_agg["by_caller"].items())
+        },
+        "filter_options": {
+            "providers": sorted(sql_agg["by_provider"]),
+            "models": sorted(sql_agg["by_model_family"]),
+        },
         "daily_totals": _daily_totals_from_sql(sql_agg["by_day"]),
         "history_events": int(sql_agg["totals"]["requests"]),
         "history_events_all": int(sql_agg["totals"]["requests"]),
@@ -5824,18 +8019,28 @@ def _unlanded_recent_requests(since: int | None) -> list[dict[str, Any]]:
         return live
     floor = min(int(r.get("ts") or 0) for r in live) - 60
     landed = host_store.usage_event_ids_present(ids, since_ts=floor)
-    return [r for r in live
-            if not r.get("usage_event_id") or str(r.get("usage_event_id")) not in landed]
+    return [
+        r for r in live if not r.get("usage_event_id") or str(r.get("usage_event_id")) not in landed
+    ]
 
 
-def _aggregate_usage_rows(rows: list[dict[str, Any]], *, selected: str | None = None) -> dict[str, Any]:
+def _aggregate_usage_rows(
+    rows: list[dict[str, Any]], *, selected: str | None = None
+) -> dict[str, Any]:
     # The reference Python aggregation. The dashboard stats path now computes the
     # same shape in SQL (_stats_history_bundle / host_store.usage_aggregate) —
     # tests/test_dashboard_stats_sql.py asserts the two stay identical. Keep the
     # semantics here and there in lockstep.
-    totals = {"requests": 0, "rejects": 0, "errors": 0, "tokens_in": 0,
-              "tokens_out": 0, "tokens_total": 0, "tokens_cached": 0,
-              "cost_usd": 0.0}
+    totals = {
+        "requests": 0,
+        "rejects": 0,
+        "errors": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "tokens_total": 0,
+        "tokens_cached": 0,
+        "cost_usd": 0.0,
+    }
     prices = _price_table()
     by_caller: dict[str, dict[str, Any]] = defaultdict(_counter)
     by_provider: dict[str, dict[str, Any]] = defaultdict(_counter)
@@ -5858,7 +8063,10 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]], *, selected: str | None = 
             totals["errors"] += 1
         totals["tokens_in"] += int(row.get("tokens_in") or 0)
         totals["tokens_out"] += int(row.get("tokens_out") or 0)
-        totals["tokens_total"] += int(row.get("tokens_total") or (int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0)))
+        totals["tokens_total"] += int(
+            row.get("tokens_total")
+            or (int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0))
+        )
         totals["tokens_cached"] += int(row.get("tokens_cached") or 0)
         if cost is not None:
             totals["cost_usd"] = round(totals["cost_usd"] + cost, 6)
@@ -5868,7 +8076,13 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]], *, selected: str | None = 
             (by_provider, row.get("provider") or "unknown"),
             # error/aux rows lack a served family — fall back to the requested
             # model (matches host_store usage_aggregate + the live _stats fold)
-            (by_model_family, row.get("model_family") or row.get("requested_model") or row.get("route") or "unknown"),
+            (
+                by_model_family,
+                row.get("model_family")
+                or row.get("requested_model")
+                or row.get("route")
+                or "unknown",
+            ),
             (by_route, row.get("requested_model") or row.get("route") or "unknown"),
             (by_served_model, row.get("served_model_id") or "unknown"),
         ):
@@ -5876,7 +8090,9 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]], *, selected: str | None = 
     by_caller_snap = {k: _counter_snapshot(v) for k, v in sorted(by_caller.items())}
     return {
         "totals": totals,
-        "by_caller": {selected: by_caller_snap.get(selected, _counter_snapshot(_counter()))} if selected else by_caller_snap,
+        "by_caller": {selected: by_caller_snap.get(selected, _counter_snapshot(_counter()))}
+        if selected
+        else by_caller_snap,
         "by_caller_all": by_caller_snap,
         "by_provider": {k: _counter_snapshot(v) for k, v in sorted(by_provider.items())},
         "by_model_family": {k: _counter_snapshot(v) for k, v in sorted(by_model_family.items())},
@@ -5887,7 +8103,18 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]], *, selected: str | None = 
     }
 
 
-def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[str, Any], consumer: str | None = None, timeframe: str = "recent", key_sha256: str | None = None, viewer_role: str = "admin", provider: str | None = None, model: str | None = None) -> dict[str, Any]:
+def _stats_snapshot(
+    *,
+    viewer: str,
+    upstream_status: int,
+    upstream_health: dict[str, Any],
+    consumer: str | None = None,
+    timeframe: str = "recent",
+    key_sha256: str | None = None,
+    viewer_role: str = "admin",
+    provider: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
     # A consumer viewer is always scoped to itself, even if the consumer store
     # read failed and its name is missing from _consumers().
     selected = consumer if (viewer_role != "admin" or consumer in _consumers()) else None
@@ -5905,12 +8132,21 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
         cache_key = ("stats", timeframe, selected, key_filter, provider, model)
         if timeframe == "recent":
             compute = lambda: _stats_history_bundle(
-                since=since, selected=selected, key_filter=key_filter,
-                provider=provider, model=model, recent_only=True)
+                since=since,
+                selected=selected,
+                key_filter=key_filter,
+                provider=provider,
+                model=model,
+                recent_only=True,
+            )
         else:
             compute = lambda: _analytics_history_bundle(
-                since=int(since or 0), selected=selected,
-                provider=provider, model=model, key_filter=key_filter)
+                since=int(since or 0),
+                selected=selected,
+                provider=provider,
+                model=model,
+                key_filter=key_filter,
+            )
         bundle = _snapshot_cached_compute(cache_key, compute)
         agg = bundle["agg"]
         # Surface live in-memory events (dashboard test calls, probes, just-served
@@ -5919,11 +8155,17 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
         # and totals stay history-based.
         with _stats_lock:
             synthetic = dict(_stats["synthetic_route_health"])
-            live = [_sanitize_key_usage_event(dict(r)) for r in _stats["recent"]
-                    if (not selected or r.get("caller") == selected)
-                    and (not key_filter or r.get("key_sha256_prefix") == (key_filter[:12] if key_filter else None))]
+            live = [
+                _sanitize_key_usage_event(dict(r))
+                for r in _stats["recent"]
+                if (not selected or r.get("caller") == selected)
+                and (
+                    not key_filter
+                    or r.get("key_sha256_prefix") == (key_filter[:12] if key_filter else None)
+                )
+            ]
         seen_ids = {r.get("usage_event_id") for r in agg["recent"] if r.get("usage_event_id")}
-        merged_recent = ([r for r in live if r.get("usage_event_id") not in seen_ids] + agg["recent"])
+        merged_recent = [r for r in live if r.get("usage_event_id") not in seen_ids] + agg["recent"]
         merged_recent = merged_recent[:DASHBOARD_STATS_RECENT_LIMIT]
         route_health = _route_health_snapshot(agg["recent"], synthetic)
         health_summary = _health_summary(agg["recent"], route_health)
@@ -5934,11 +8176,28 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
             "viewer_role": viewer_role,
             "selected_consumer": selected,
             "selected_key_sha256_prefix": key_filter[:12] if key_filter else None,
-            "timeframe": {"selected": timeframe, "source": "recent_events" if timeframe == "recent" else "analytics_hourly", "history_path_configured": True, "history_events": bundle["history_events"], "history_events_all": bundle["history_events_all"], "analytics": bundle.get("analytics")},
-            "rate_limit": {"rate_per_min": RATE_PER_MIN, "burst": BURST, "effective_per_min": max(RATE_PER_MIN, BURST)},
+            "timeframe": {
+                "selected": timeframe,
+                "source": "recent_events" if timeframe == "recent" else "analytics_hourly",
+                "history_path_configured": True,
+                "history_events": bundle["history_events"],
+                "history_events_all": bundle["history_events_all"],
+                "analytics": bundle.get("analytics"),
+            },
+            "rate_limit": {
+                "rate_per_min": RATE_PER_MIN,
+                "burst": BURST,
+                "effective_per_min": max(RATE_PER_MIN, BURST),
+            },
             "upstream": {"status": upstream_status, "health": upstream_health},
             "consumers": [{"name": name, "configured": True} for name in _consumers()],
-            "keys": [row for row in _consumer_key_rows(bundle["keys_by_caller"]) if row.get("consumer") == selected] if key_filter and selected else _consumer_key_rows(bundle["keys_by_caller"]),
+            "keys": [
+                row
+                for row in _consumer_key_rows(bundle["keys_by_caller"])
+                if row.get("consumer") == selected
+            ]
+            if key_filter and selected
+            else _consumer_key_rows(bundle["keys_by_caller"]),
             "totals": agg["totals"],
             "by_caller": agg["by_caller"],
             "by_provider": agg["by_provider"],
@@ -5951,28 +8210,64 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
             "daily_totals": bundle["daily_totals"],
             "route_health": route_health,
             "health_summary": health_summary,
-            "logins": _login_connections_snapshot(timeframe="recent" if timeframe != "recent" else timeframe, consumer=selected, viewer_role=viewer_role),
-            "provider_keys": _provider_credentials_snapshot(timeframe="recent" if timeframe != "recent" else timeframe, viewer_role=viewer_role),
+            "logins": _login_connections_snapshot(
+                timeframe="recent" if timeframe != "recent" else timeframe,
+                consumer=selected,
+                viewer_role=viewer_role,
+            ),
+            "provider_keys": _provider_credentials_snapshot(
+                timeframe="recent" if timeframe != "recent" else timeframe, viewer_role=viewer_role
+            ),
         }
     with _stats_lock:
         by_caller_all = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_caller"].items())}
         if selected:
             if key_filter:
-                selected_counter = _counter_snapshot(_stats["by_key_sha256"].get(key_filter, _counter()))
-                recent = [r for r in _stats["recent"] if r.get("caller") == selected and r.get("key_sha256_prefix") == key_filter[:12]]
-                by_provider = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_key_provider"].get(key_filter, {}).items())}
-                by_model_family = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_key_model_family"].get(key_filter, {}).items())}
-                by_route = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_key_route"].get(key_filter, {}).items())}
-                by_served_model = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_key_served_model"].get(key_filter, {}).items())}
+                selected_counter = _counter_snapshot(
+                    _stats["by_key_sha256"].get(key_filter, _counter())
+                )
+                recent = [
+                    r
+                    for r in _stats["recent"]
+                    if r.get("caller") == selected and r.get("key_sha256_prefix") == key_filter[:12]
+                ]
+                by_provider = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_key_provider"].get(key_filter, {}).items())
+                }
+                by_model_family = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_key_model_family"].get(key_filter, {}).items())
+                }
+                by_route = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_key_route"].get(key_filter, {}).items())
+                }
+                by_served_model = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_key_served_model"].get(key_filter, {}).items())
+                }
                 by_status = dict(sorted(_stats["by_key_status"].get(key_filter, {}).items()))
                 by_caller_all = {selected: selected_counter}
             else:
                 selected_counter = by_caller_all.get(selected, _counter_snapshot(_counter()))
                 recent = [r for r in _stats["recent"] if r.get("caller") == selected]
-                by_provider = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_caller_provider"].get(selected, {}).items())}
-                by_model_family = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_caller_model_family"].get(selected, {}).items())}
-                by_route = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_caller_route"].get(selected, {}).items())}
-                by_served_model = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_caller_served_model"].get(selected, {}).items())}
+                by_provider = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_caller_provider"].get(selected, {}).items())
+                }
+                by_model_family = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_caller_model_family"].get(selected, {}).items())
+                }
+                by_route = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_caller_route"].get(selected, {}).items())
+                }
+                by_served_model = {
+                    k: _counter_snapshot(v)
+                    for k, v in sorted(_stats["by_caller_served_model"].get(selected, {}).items())
+                }
                 by_status = dict(sorted(_stats["by_caller_status"].get(selected, {}).items()))
             totals = {
                 "requests": selected_counter.get("requests", 0),
@@ -5987,11 +8282,24 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
             health_summary = _health_summary(recent, route_health)
             by_caller = {selected: selected_counter}
         else:
-            totals = {"requests": _stats["total_requests"], "rejects": _stats["total_rejects"], "errors": _stats["total_errors"], "tokens_in": _stats["total_tokens_in"], "tokens_out": _stats["total_tokens_out"], "tokens_total": _stats["total_tokens"]}
-            by_provider = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_provider"].items())}
-            by_model_family = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_model_family"].items())}
+            totals = {
+                "requests": _stats["total_requests"],
+                "rejects": _stats["total_rejects"],
+                "errors": _stats["total_errors"],
+                "tokens_in": _stats["total_tokens_in"],
+                "tokens_out": _stats["total_tokens_out"],
+                "tokens_total": _stats["total_tokens"],
+            }
+            by_provider = {
+                k: _counter_snapshot(v) for k, v in sorted(_stats["by_provider"].items())
+            }
+            by_model_family = {
+                k: _counter_snapshot(v) for k, v in sorted(_stats["by_model_family"].items())
+            }
             by_route = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_route"].items())}
-            by_served_model = {k: _counter_snapshot(v) for k, v in sorted(_stats["by_served_model"].items())}
+            by_served_model = {
+                k: _counter_snapshot(v) for k, v in sorted(_stats["by_served_model"].items())
+            }
             by_status = dict(sorted(_stats["by_status"].items()))
             recent = list(_stats["recent"])
             synthetic = dict(_stats["synthetic_route_health"])
@@ -6005,11 +8313,23 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
             "viewer_role": viewer_role,
             "selected_consumer": selected,
             "selected_key_sha256_prefix": key_filter[:12] if key_filter else None,
-            "timeframe": {"selected": "runtime", "source": "memory", "history_path_configured": True},
-            "rate_limit": {"rate_per_min": RATE_PER_MIN, "burst": BURST, "effective_per_min": max(RATE_PER_MIN, BURST)},
+            "timeframe": {
+                "selected": "runtime",
+                "source": "memory",
+                "history_path_configured": True,
+            },
+            "rate_limit": {
+                "rate_per_min": RATE_PER_MIN,
+                "burst": BURST,
+                "effective_per_min": max(RATE_PER_MIN, BURST),
+            },
             "upstream": {"status": upstream_status, "health": upstream_health},
             "consumers": [{"name": name, "configured": True} for name in _consumers()],
-            "keys": [row for row in _consumer_key_rows(by_caller_all) if row.get("consumer") == selected] if key_filter and selected else _consumer_key_rows(by_caller_all),
+            "keys": [
+                row for row in _consumer_key_rows(by_caller_all) if row.get("consumer") == selected
+            ]
+            if key_filter and selected
+            else _consumer_key_rows(by_caller_all),
             "totals": totals,
             "by_caller": by_caller,
             "by_provider": by_provider,
@@ -6018,14 +8338,19 @@ def _stats_snapshot(*, viewer: str, upstream_status: int, upstream_health: dict[
             "by_served_model": by_served_model,
             "by_status": by_status,
             "recent": recent,
-            "filter_options": {"providers": sorted((_stats["by_provider"] or {}).keys()),
-                               "models": sorted((_stats["by_model_family"] or {}).keys())},
+            "filter_options": {
+                "providers": sorted((_stats["by_provider"] or {}).keys()),
+                "models": sorted((_stats["by_model_family"] or {}).keys()),
+            },
             "route_health": route_health,
             "health_summary": health_summary,
-            "logins": _login_connections_snapshot(timeframe="runtime", consumer=selected, viewer_role=viewer_role),
-            "provider_keys": _provider_credentials_snapshot(timeframe="runtime", viewer_role=viewer_role),
+            "logins": _login_connections_snapshot(
+                timeframe="runtime", consumer=selected, viewer_role=viewer_role
+            ),
+            "provider_keys": _provider_credentials_snapshot(
+                timeframe="runtime", viewer_role=viewer_role
+            ),
         }
-
 
 
 def _public_base_url() -> str:

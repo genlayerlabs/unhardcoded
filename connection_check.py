@@ -1,4 +1,5 @@
 """Isolated, short-lived probes for tenant provider connections."""
+
 from __future__ import annotations
 
 import asyncio
@@ -68,20 +69,34 @@ def _provider_failure(status, error):
     codes = {str(error.get(key) or "").lower() for key in ("code", "type", "status")}
     details = error.get("details")
     if isinstance(details, list):
-        codes.update(str(item.get("reason", "")).lower() for item in details if isinstance(item, dict))
+        codes.update(
+            str(item.get("reason", "")).lower() for item in details if isinstance(item, dict)
+        )
     # Expiration is only distinguished when the provider identifies it.
-    if codes & {"expiredtoken", "expiredtokenexception", "token_expired", "expired_token",
-                "credential_expired", "api_key_expired"} or (
-        status in {400, 401, 403} and isinstance(message, str)
-        and "expired" in message.lower()
-    ):
+    if codes & {
+        "expiredtoken",
+        "expiredtokenexception",
+        "token_expired",
+        "expired_token",
+        "credential_expired",
+        "api_key_expired",
+    } or (status in {400, 401, 403} and isinstance(message, str) and "expired" in message.lower()):
         reason = "expired"
-    elif status == 402 or codes & {"insufficient_quota", "insufficient_deposits", "insufficient_funds"}:
+    elif status == 402 or codes & {
+        "insufficient_quota",
+        "insufficient_deposits",
+        "insufficient_funds",
+    }:
         reason = "unfunded"
     elif status == 429 or codes & {"throttlingexception", "resource_exhausted"}:
         reason = "rate_limited"
-    elif status in {401, 403} or codes & {"invalid_api_key", "api_key_invalid", "invalidclienttokenid",
-                                         "unrecognizedclientexception", "accessdeniedexception"}:
+    elif status in {401, 403} or codes & {
+        "invalid_api_key",
+        "api_key_invalid",
+        "invalidclienttokenid",
+        "unrecognizedclientexception",
+        "accessdeniedexception",
+    }:
         reason = "bad_credential"
     elif status >= 500 or status == 408:
         reason = "unreachable"
@@ -122,7 +137,9 @@ def _check_document(status, data):
 async def _http_probe(request, env, model):
     kind = request.get("api_kind") or "openai_compatible"
     base = request["base_url"].rstrip("/")
-    request.update(served_model_id=model or "", messages=[{"role": "user", "content": "Hi"}], max_tokens=1)
+    request.update(
+        served_model_id=model or "", messages=[{"role": "user", "content": "Hi"}], max_tokens=1
+    )
     list_key = "data"
     if kind == "openai_compatible":
         prepared, error = _prepare_openai_call(request, env.get, {}, TIMEOUT)
@@ -131,7 +148,9 @@ async def _http_probe(request, env, model):
         generation_url, body, headers, _ = prepared
     elif kind in {"anthropic", "google"}:
         google = kind == "google"
-        token, error = auth_token(request, env.get, "GEMINI_API_KEY" if google else "ANTHROPIC_API_KEY")
+        token, error = auth_token(
+            request, env.get, "GEMINI_API_KEY" if google else "ANTHROPIC_API_KEY"
+        )
         if error:
             raise ProbeFailure("bad_credential")
         prepare = _google_request if google else _anthropic_request
@@ -167,7 +186,9 @@ async def _http_probe(request, env, model):
 def _bedrock_probe(env):
     try:
         with aws_client(
-            "bedrock", env["BEDROCK_REGION"], env.get,
+            "bedrock",
+            env["BEDROCK_REGION"],
+            env.get,
             config=Config(connect_timeout=1, read_timeout=2, retries={"total_max_attempts": 1}),
         ) as client:
             data = client.list_foundation_models()
@@ -203,7 +224,9 @@ async def _buyer_probe(env, catalog):
 
     # Bypass the source's escrow gate for this read-only check while preserving
     # its offer filters, including the buyer's session pin.
-    market = BuyerSnapshot({**snapshot.data, "buyer_status": {**status, "deposits_available": None}})
+    market = BuyerSnapshot(
+        {**snapshot.data, "buyer_status": {**status, "deposits_available": None}}
+    )
     source = AntSeedSource(catalog, store=market)
     offers = await asyncio.to_thread(source.offers_sync, "antseed")
     count = len({offer["wire_model_id"] for offer in offers if offer["wire_model_id"]})
@@ -215,8 +238,13 @@ async def _buyer_probe(env, catalog):
         reason, message = "unknown", "The buyer has no eligible models."
     else:
         reason, message = "ok", _MESSAGES["ok"]
-    return {"buyer_reachable": True, "funding_ready": funded, "model_count": count,
-            "reason": reason, "message": message}
+    return {
+        "buyer_reachable": True,
+        "funding_ready": funded,
+        "model_count": count,
+        "reason": reason,
+        "message": message,
+    }
 
 
 async def _probe(host, tenant_id, provider_id, scope):
@@ -227,20 +255,31 @@ async def _probe(host, tenant_id, provider_id, scope):
     connection_ref = scope.get("connection_ref")
     if connection_ref is None:
         env, connections, managed = await cp.tenant_connections(
-            tenant_id, credential_names(catalog), **scope, require_fresh=True,
+            tenant_id,
+            credential_names(catalog),
+            **scope,
+            require_fresh=True,
         )
     else:
         structured = "bedrock" if provider.get("api_kind") == "bedrock" else None
         if provider_id == "antseed":
             structured = "antseed"
         env, connections = await cp.probe_connection(
-            tenant_id, provider_id, connection_ref,
-            auth_env=auth_env(provider), structured=structured,
+            tenant_id,
+            provider_id,
+            connection_ref,
+            auth_env=auth_env(provider),
+            structured=structured,
         )
         scope = {}
         managed = ()
     env, allowed, _ = host.tenant_provider_config(
-        catalog, tenant_id, env, managed, connections, **scope,
+        catalog,
+        tenant_id,
+        env,
+        managed,
+        connections,
+        **scope,
     )
     if provider_id not in allowed:
         raise ProbeFailure("bad_credential")
@@ -253,10 +292,15 @@ async def _probe(host, tenant_id, provider_id, scope):
         # Tenant discovery pins these offers to the source origin.
         pin_request["offer"] = {"seller_endpoint": OPENROUTER_URL}
     pinned = host._pin_route(pin_request)
-    model = next((row["provider_model_id"]
-                  for _, entry in sorted(catalog.get("models", {}).items())
-                  for row in entry.get("served_by", [])
-                  if row.get("provider") == provider_id and row.get("provider_model_id")), None)
+    model = next(
+        (
+            row["provider_model_id"]
+            for _, entry in sorted(catalog.get("models", {}).items())
+            for row in entry.get("served_by", [])
+            if row.get("provider") == provider_id and row.get("provider_model_id")
+        ),
+        None,
+    )
     return {"model_count": await _http_probe(pinned, env, model)}
 
 
@@ -275,12 +319,19 @@ def install(app, host):
             return JSONResponse({"error": "connection_check_busy"}, status_code=503)
         async with slots:
             try:
-                reserved = await asyncio.to_thread(host_store.reserve_connection_check, int(tenant_id), INTERVAL)
+                reserved = await asyncio.to_thread(
+                    host_store.reserve_connection_check, int(tenant_id), INTERVAL
+                )
             except Exception:
-                return JSONResponse({"error": "connection_check_store_unavailable"}, status_code=503)
+                return JSONResponse(
+                    {"error": "connection_check_store_unavailable"}, status_code=503
+                )
             if not reserved:
-                return JSONResponse({"error": "rate_limited"}, status_code=429,
-                                    headers={"Retry-After": str(INTERVAL)})
+                return JSONResponse(
+                    {"error": "rate_limited"},
+                    status_code=429,
+                    headers={"Retry-After": str(INTERVAL)},
+                )
             started = time.monotonic()
             result = {"model_count": None, "reason": "ok", "message": _MESSAGES["ok"]}
             if provider_id == "antseed":
@@ -290,9 +341,17 @@ def install(app, host):
                     result.update(await _probe(host, int(tenant_id), provider_id, scope))
             except ProbeFailure as exc:
                 result.update(reason=exc.reason, message=exc.message)
-            except (httpx.RequestError, TimeoutError, cp.RouteUnavailable, ManagedProviderUnavailable):
+            except (
+                httpx.RequestError,
+                TimeoutError,
+                cp.RouteUnavailable,
+                ManagedProviderUnavailable,
+            ):
                 result.update(reason="unreachable", message=_MESSAGES["unreachable"])
             except Exception:
                 result.update(reason="unknown", message=_MESSAGES["unknown"])
-            return {**result, "working": result["reason"] == "ok",
-                    "elapsed_ms": round((time.monotonic() - started) * 1000)}
+            return {
+                **result,
+                "working": result["reason"] == "ok",
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+            }

@@ -15,6 +15,7 @@ until the quota actually rolls over, instead of letting it decay and re-probe an
 exhaustion already known), AND recently observed 429s (the only signal when
 neither header is present). Billing stays $0 (executed cost) — ranking-only.
 """
+
 from __future__ import annotations
 
 from amounts import decimal_amount
@@ -51,10 +52,10 @@ def _reset_at(headers: dict, observed_ts: int | None) -> int | None:
             continue
         if v <= 0:
             continue
-        if v > 10**9:                      # absolute epoch
+        if v > 10**9:  # absolute epoch
             return int(v)
         base = observed_ts if observed_ts is not None else int(time.time())
-        return int(base + v)               # seconds from when it was observed
+        return int(base + v)  # seconds from when it was observed
     return None
 
 
@@ -80,9 +81,15 @@ class CodexSource:
         self._events.append(signal)
         # publish synchronously on the call (responsive); the poll tick handles
         # decay when traffic stops.
-        state = _sources.SOURCE_STATE.setdefault(self.name, {
-            "last_ok": None, "error": None, "prices_pushed": 0, "balances": {},
-        })
+        state = _sources.SOURCE_STATE.setdefault(
+            self.name,
+            {
+                "last_ok": None,
+                "error": None,
+                "prices_pushed": 0,
+                "balances": {},
+            },
+        )
         state["balances"] = self._balances_sync()
         state["last_ok"] = int(time.time())
         self._push_scarcity_prices()
@@ -92,15 +99,18 @@ class CodexSource:
     def _demote_frac(self) -> float:
         """0 (codex free, wins) → 1 (fully demoted) from the quota header, a
         known reset time, and/or recently observed 429s, whichever is higher."""
-        bal = (self._balances_sync().get(self.provider_ids[0]) or {})
+        bal = self._balances_sync().get(self.provider_ids[0]) or {}
         used = bal.get("value")
         detail = bal.get("detail") or {}
         recent_429 = detail.get("recent_429_count") or 0
         start = settings.get("codex.quota_demote_start")
         shed = settings.get("codex.quota_429_shed")
-        header_frac = (max(0.0, (float(used) - start) / (1.0 - start))
-                       if used is not None and start < 1.0 else 0.0)
-        rl_frac = (min(1.0, recent_429 / shed) if shed > 0 else 0.0)
+        header_frac = (
+            max(0.0, (float(used) - start) / (1.0 - start))
+            if used is not None and start < 1.0
+            else 0.0
+        )
+        rl_frac = min(1.0, recent_429 / shed) if shed > 0 else 0.0
 
         # A 429 says the subscription is out; a reset header says until WHEN.
         # Without the second the 429 ramp decays after quota_429_window_s and
@@ -120,9 +130,15 @@ class CodexSource:
         pout = settings.get("codex.imputed_price_out") * frac
         now = int(time.time())
         for family in self._families:
-            self._host.update_metrics(self.provider_ids[0], family, {
-                "price_in": pin, "price_out": pout, "price_refreshed_at": now,
-            })
+            self._host.update_metrics(
+                self.provider_ids[0],
+                family,
+                {
+                    "price_in": pin,
+                    "price_out": pout,
+                    "price_refreshed_at": now,
+                },
+            )
 
     def _balances_sync(self) -> dict[str, Balance]:
         events = list(self._events)
@@ -154,14 +170,20 @@ class CodexSource:
                 at = _reset_at(e.get("headers") or {}, ts)
                 if at is not None and (reset_at is None or at > reset_at):
                     reset_at = at
-        return {self.provider_ids[0]: {
-            "kind": "quota_window",
-            "value": used_fraction,
-            "detail": {"recent_429_count": recent_429, "last_429_at": last_429,
-                       "reset_at": reset_at,
-                       "observed_headers": observed, "events": len(events)},
-            "fetched_at": fetched_at,
-        }}
+        return {
+            self.provider_ids[0]: {
+                "kind": "quota_window",
+                "value": used_fraction,
+                "detail": {
+                    "recent_429_count": recent_429,
+                    "last_429_at": last_429,
+                    "reset_at": reset_at,
+                    "observed_headers": observed,
+                    "events": len(events),
+                },
+                "fetched_at": fetched_at,
+            }
+        }
 
     # ---- ProviderSource ------------------------------------------------
 
@@ -171,10 +193,16 @@ class CodexSource:
         frac = self._demote_frac()
         pin = settings.get("codex.imputed_price_in") * frac
         pout = settings.get("codex.imputed_price_out") * frac
-        return [{"provider_id": self.provider_ids[0], "served_model_id": fam,
-                 "model_family": fam,
-                 "price_in_usd_per_mtok": pin, "price_out_usd_per_mtok": pout}
-                for fam in self._families]
+        return [
+            {
+                "provider_id": self.provider_ids[0],
+                "served_model_id": fam,
+                "model_family": fam,
+                "price_in_usd_per_mtok": pin,
+                "price_out_usd_per_mtok": pout,
+            }
+            for fam in self._families
+        ]
 
     async def balances(self) -> dict[str, Balance]:
         return self._balances_sync()

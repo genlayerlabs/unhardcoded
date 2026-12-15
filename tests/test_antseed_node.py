@@ -8,6 +8,7 @@ never catch it because the failing format never appears in dev. db.test.js
 exercises BOTH formats; running it from pytest means it executes wherever the
 suite runs, not just by hand.
 """
+
 import re
 import shutil
 import subprocess
@@ -18,7 +19,8 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None, reason="node not on PATH (antseed sidecar tests)")
+    shutil.which("node") is None, reason="node not on PATH (antseed sidecar tests)"
+)
 
 
 def _run_node_test(rel_path: str) -> None:
@@ -26,9 +28,14 @@ def _run_node_test(rel_path: str) -> None:
         # Pin the actual test file. Node 26 stopped resolving a directory passed
         # to `--test` even though older releases discovered db.test.js there.
         ["node", "--test", rel_path],
-        cwd=_REPO_ROOT, capture_output=True, text=True, timeout=120)
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     assert proc.returncode == 0, (
-        f"antseed node tests failed ({rel_path}):\n{proc.stdout}\n{proc.stderr}")
+        f"antseed node tests failed ({rel_path}):\n{proc.stdout}\n{proc.stderr}"
+    )
 
 
 def test_antseed_node_unit_tests():
@@ -38,27 +45,27 @@ def test_antseed_node_unit_tests():
 
 
 def test_antseed_byo_gateway():
-    _run_node_test('antseed/byo-gateway.test.js')
+    _run_node_test("antseed/byo-gateway.test.js")
 
 
 def test_antseed_buyer_daily_spend():
-    _run_node_test('antseed/buyer-spend.test.js')
+    _run_node_test("antseed/buyer-spend.test.js")
 
 
 def test_antseed_market_protocol_writer():
-    _run_node_test('antseed/write-market.test.js')
+    _run_node_test("antseed/write-market.test.js")
 
 
 def test_antseed_control_token_and_bind():
     """The wallet control server compares its token in constant time and binds
     pod-local unless the deployment opts in (compose)."""
-    _run_node_test('antseed/auth.test.js')
+    _run_node_test("antseed/auth.test.js")
 
 
 def test_antseed_public_proxy_requires_bearer():
     """The network face of the funded buyer proxy (:8378) demands a bearer when
     ANTSEED_PROXY_TOKEN is configured instead of forwarding anyone's traffic."""
-    _run_node_test('antseed/public-proxy.test.js')
+    _run_node_test("antseed/public-proxy.test.js")
 
 
 def test_antseed_control_amount_cap():
@@ -103,8 +110,7 @@ def test_antseed_wallet_cli_arguments():
     _run_node_test("antseed/cli-args.test.js")
 
 
-_LOCAL_IMPORT = re.compile(
-    r"""(?:require\(\s*|from\s+)['"](\./[^'"]+)['"]""")
+_LOCAL_IMPORT = re.compile(r"""(?:require\(\s*|from\s+)['"](\./[^'"]+)['"]""")
 
 
 def test_every_local_import_is_shipped_in_the_sidecar_image():
@@ -121,8 +127,11 @@ def test_every_local_import_is_shipped_in_the_sidecar_image():
     process.
     """
     antseed = _REPO_ROOT / "antseed"
-    shipped = {p.name for p in antseed.iterdir()
-               if p.suffix in (".js", ".mjs") and not p.name.endswith(".test.js")}
+    shipped = {
+        p.name
+        for p in antseed.iterdir()
+        if p.suffix in (".js", ".mjs") and not p.name.endswith(".test.js")
+    }
     assert "control.js" in shipped and "ids.js" in shipped, shipped
 
     missing = []
@@ -134,9 +143,13 @@ def test_every_local_import_is_shipped_in_the_sidecar_image():
     assert not missing, "\n".join(missing)
 
     # The COPY must be pattern-based; an explicit list is what drifted.
-    copy_lines = [ln for ln in (_REPO_ROOT / "Dockerfile.antseed").read_text().splitlines()
-                  if ln.startswith("COPY ") and "/usr/local/lib/antseed/" in ln]
+    copy_lines = [
+        ln
+        for ln in (_REPO_ROOT / "Dockerfile.antseed").read_text().splitlines()
+        if ln.startswith("COPY ") and "/usr/local/lib/antseed/" in ln
+    ]
     assert copy_lines, "Dockerfile.antseed has no COPY into /usr/local/lib/antseed/"
     assert any("antseed/*.js" in ln for ln in copy_lines), (
         "COPY must glob antseed/*.js — naming files individually is how ids.js "
-        f"and queue.js were left out of the image: {copy_lines}")
+        f"and queue.js were left out of the image: {copy_lines}"
+    )

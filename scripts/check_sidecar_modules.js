@@ -15,37 +15,38 @@
 //
 // Resolution-only: never executes a module, so a checker run cannot start the
 // control server or touch a wallet.
-const fs = require("fs");
-const path = require("path");
+const fs = require('fs');
+const path = require('path');
 
-const DIR = process.argv[2] || "/usr/local/lib/antseed";
+const DIR = process.argv[2] || '/usr/local/lib/antseed';
 const LOCAL_IMPORT = /(?:require\(\s*|from\s+)['"](\.\/[^'"]+)['"]/g;
 
-const shipped = fs.readdirSync(DIR)
-    .filter((f) => (f.endsWith(".js") || f.endsWith(".mjs")) && !f.endsWith(".test.js"));
+const shipped = fs
+  .readdirSync(DIR)
+  .filter((f) => (f.endsWith('.js') || f.endsWith('.mjs')) && !f.endsWith('.test.js'));
 
 if (shipped.length === 0) {
-    console.error(`no shipped modules found in ${DIR} — wrong path, or the COPY is broken`);
-    process.exit(1);
+  console.error(`no shipped modules found in ${DIR} — wrong path, or the COPY is broken`);
+  process.exit(1);
 }
 
 const problems = [];
 for (const name of shipped) {
-    const file = path.join(DIR, name);
-    const src = fs.readFileSync(file, "utf8");
-    for (const m of src.matchAll(LOCAL_IMPORT)) {
-        const target = path.join(DIR, m[1]);
-        // .mjs imports carry the extension; require() may omit it. Accept either.
-        const candidates = path.extname(target) ? [target] : [target + ".js", target + ".mjs", target];
-        if (!candidates.some((c) => fs.existsSync(c))) {
-            problems.push(`${name} imports ${m[1]} — not present in the image`);
-        }
+  const file = path.join(DIR, name);
+  const src = fs.readFileSync(file, 'utf8');
+  for (const m of src.matchAll(LOCAL_IMPORT)) {
+    const target = path.join(DIR, m[1]);
+    // .mjs imports carry the extension; require() may omit it. Accept either.
+    const candidates = path.extname(target) ? [target] : [target + '.js', target + '.mjs', target];
+    if (!candidates.some((c) => fs.existsSync(c))) {
+      problems.push(`${name} imports ${m[1]} — not present in the image`);
     }
+  }
 }
 
 if (problems.length) {
-    console.error("sidecar image is missing modules its own code requires:");
-    for (const p of problems) console.error("  " + p);
-    process.exit(1);
+  console.error('sidecar image is missing modules its own code requires:');
+  for (const p of problems) console.error('  ' + p);
+  process.exit(1);
 }
 console.log(`ok — ${shipped.length} shipped modules, all local imports resolve`);

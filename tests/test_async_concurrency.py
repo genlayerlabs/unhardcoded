@@ -6,6 +6,7 @@ loop, so wall-clock ≈ one provider latency, not the sum.
 If the provider call were still made under the Lua lock (the old sync path),
 N requests at `LATENCY` each would serialize to ~N * LATENCY.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from llm_router_host import LLMRouterHost  # noqa: E402
 
 LATENCY = 0.10  # seconds each "provider call" takes
-N = 25          # concurrent agents
+N = 25  # concurrent agents
 
 EXAMPLE_TEST_ENV = {
     "COMPUT3_API_KEY": "sk-comput3-test",
@@ -57,8 +58,7 @@ async def test_concurrent_requests_overlap():
         max_in_flight = max(max_in_flight, in_flight)
         try:
             await asyncio.sleep(LATENCY)
-            return {"ok": True, "latency_ms": int(LATENCY * 1000),
-                    "response": {"text": "ok"}}
+            return {"ok": True, "latency_ms": int(LATENCY * 1000), "response": {"text": "ok"}}
         finally:
             in_flight -= 1
 
@@ -87,6 +87,7 @@ def real_async_writes():
     thread, not the inline path. Drains on teardown so nothing leaks into the
     next test."""
     import host_store
+
     prev = host_store._SYNC_WRITES
     host_store._SYNC_WRITES = False
     try:
@@ -111,7 +112,7 @@ async def test_shared_state_is_coherent_under_concurrency(host_store_clean, real
     contract = {"profile": "default", "messages": [{"role": "user", "content": "hi"}]}
     await asyncio.gather(*(host.execute_async(dict(contract)) for _ in range(N)))
 
-    host_store._write_q.join()                 # drain the async route-obs writes
+    host_store._write_q.join()  # drain the async route-obs writes
     with host_store._get_pool().connection() as c:
         total_n = c.execute("SELECT count(*) FROM route_observations").fetchone()[0]
     assert total_n == N, f"expected {N} recorded calls, got {total_n} (lost updates?)"

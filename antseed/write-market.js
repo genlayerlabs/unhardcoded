@@ -16,13 +16,16 @@
 //
 // Validation: a non-dump (the CLI prints a human "No peers found" line even with
 // --json) exits non-zero so entrypoint.sh keeps the last good window (no write).
-const { Client } = require("pg");
-const { pgConfig } = require("./db.js");
+const { Client } = require('pg');
+const { pgConfig } = require('./db.js');
 
 const WINDOW_MS = Number(process.env.ANTSEED_PEER_WINDOW_MS || 15 * 60 * 1000);
 const now = Date.now();
 
-function numOr0(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+function numOr0(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
 function numOrNull(v) {
   if (v === null || v === undefined) return null;
   const n = Number(v);
@@ -33,17 +36,20 @@ function numOrNull(v) {
 // control-char id is not one a real peer announces, so the row is dropped.
 const PEER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const SERVICE_RE = /^[A-Za-z0-9][A-Za-z0-9_.:@\/+-]{0,127}$/;
-const validId = (re, v) => typeof v === "string" && re.test(v);
-function posIntOrNull(v) {  // maxConcurrency: positive int, else ungated (null)
+const validId = (re, v) => typeof v === 'string' && re.test(v);
+function posIntOrNull(v) {
+  // maxConcurrency: positive int, else ungated (null)
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
 }
 
 let fresh;
-try { fresh = JSON.parse(require("fs").readFileSync(0, "utf8")); }
-catch (e) { process.exit(2); }                            // not JSON
-if (fresh === null || typeof fresh !== "object" || !Array.isArray(fresh.peers))
-  process.exit(3);                                        // JSON but not a dump
+try {
+  fresh = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+} catch (e) {
+  process.exit(2);
+} // not JSON
+if (fresh === null || typeof fresh !== 'object' || !Array.isArray(fresh.peers)) process.exit(3); // JSON but not a dump
 
 // Flatten the nested browse dump (peer -> providerPricing -> services) to one
 // row per (peerId, service). No services -> the peer contributes no rows.
@@ -54,9 +60,14 @@ for (const peer of fresh.peers) {
   const rep = numOrNull(peer.onChainReputationScore);
   // The pinned buyer populates this from the on-chain seller pool read.
   // Ignore announced stake and chain observations older than this book's window.
-  const stake = Number.isFinite(peer.onChainPoolStakeAnts) && peer.onChainPoolStakeAnts >= 0
-    && Number.isSafeInteger(peer.onChainStatsFetchedAt) && peer.onChainStatsFetchedAt >= now - WINDOW_MS
-    && peer.onChainStatsFetchedAt <= now ? peer.onChainPoolStakeAnts : null;
+  const stake =
+    Number.isFinite(peer.onChainPoolStakeAnts) &&
+    peer.onChainPoolStakeAnts >= 0 &&
+    Number.isSafeInteger(peer.onChainStatsFetchedAt) &&
+    peer.onChainStatsFetchedAt >= now - WINDOW_MS &&
+    peer.onChainStatsFetchedAt <= now
+      ? peer.onChainPoolStakeAnts
+      : null;
   const lastSeen = numOrNull(peer.lastSeen);
   // `lastSeen` is only a DHT advertisement sighting. `lastReachedAt` is the
   // buyer's stronger signal that it actually connected to the peer; retain both
@@ -67,14 +78,26 @@ for (const peer of fresh.peers) {
     for (const [service, sp] of Object.entries((pricing || {}).services || {})) {
       if (!validId(SERVICE_RE, service)) continue;
       const rawProtocols = peer.providerServiceApiProtocols?.[provider]?.services?.[service];
-      const protocols = Array.isArray(rawProtocols) && rawProtocols.every(p => typeof p === 'string')
-        ? rawProtocols : null;
+      const protocols =
+        Array.isArray(rawProtocols) && rawProtocols.every((p) => typeof p === 'string')
+          ? rawProtocols
+          : null;
       rows.push([
-        peer.peerId, service,
-        numOr0(sp.inputUsdPerMillion), numOr0(sp.outputUsdPerMillion),
+        peer.peerId,
+        service,
+        numOr0(sp.inputUsdPerMillion),
+        numOr0(sp.outputUsdPerMillion),
         numOrNull(sp.cachedInputUsdPerMillion),
-        maxc, rep, lastSeen, lastReachedAt, now, now, now, protocols,
-        stake, stake === null ? null : peer.onChainStatsFetchedAt,
+        maxc,
+        rep,
+        lastSeen,
+        lastReachedAt,
+        now,
+        now,
+        now,
+        protocols,
+        stake,
+        stake === null ? null : peer.onChainStatsFetchedAt,
       ]);
     }
   }
@@ -95,18 +118,17 @@ const UPSERT = `INSERT INTO peer_offers
     protocols=COALESCE(EXCLUDED.protocols, peer_offers.protocols),
     seller_stake_ants=EXCLUDED.seller_stake_ants,
     seller_stake_observed_at=EXCLUDED.seller_stake_observed_at,
-    fetched_at=EXCLUDED.fetched_at`;  // first_seen preserved across conflicts
+    fetched_at=EXCLUDED.fetched_at`; // first_seen preserved across conflicts
 
 (async () => {
   const client = new Client(pgConfig(process.env.DATABASE_URL));
   try {
     await client.connect();
     for (const r of rows) await client.query(UPSERT, r);
-    await client.query("DELETE FROM peer_offers WHERE observed_at < $1",
-                       [now - WINDOW_MS]);
+    await client.query('DELETE FROM peer_offers WHERE observed_at < $1', [now - WINDOW_MS]);
   } catch (e) {
     process.stderr.write(`write-market: ${e.message}\n`);
-    process.exitCode = 4;                                 // DB error -> keep window
+    process.exitCode = 4; // DB error -> keep window
   } finally {
     await client.end().catch(() => {});
   }

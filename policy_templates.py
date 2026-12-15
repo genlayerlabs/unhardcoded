@@ -14,6 +14,7 @@ Circuit-breaker-open candidates are placed after every healthy candidate but
 retained as a final fallback.  Missing providers are naturally skipped by the
 live candidate set.
 """
+
 from __future__ import annotations
 
 import math
@@ -143,7 +144,8 @@ _COMMON_OPTIONS = {
     "reliability_floor",
 }
 _ALLOWED_OPTIONS = {
-    "cheapest-family": _COMMON_OPTIONS | {
+    "cheapest-family": _COMMON_OPTIONS
+    | {
         "family",
         "provider_order",
         "provider_strategy",
@@ -304,17 +306,16 @@ def _parse_provider_order(value: Any) -> tuple[tuple[str, ...], ...]:
     for index, raw_group in enumerate(value):
         entries = raw_group if isinstance(raw_group, list) else [raw_group]
         if not entries:
-            raise PolicyTemplateError(
-                f"provider_order[{index}] must contain at least one provider")
+            raise PolicyTemplateError(f"provider_order[{index}] must contain at least one provider")
         group: list[str] = []
         for raw_provider in entries:
             provider = str(raw_provider).strip() if isinstance(raw_provider, str) else ""
             if not provider:
-                raise PolicyTemplateError(
-                    f"provider_order[{index}] contains an empty provider")
+                raise PolicyTemplateError(f"provider_order[{index}] contains an empty provider")
             if provider in seen:
                 raise PolicyTemplateError(
-                    f"provider_order contains duplicate provider '{provider}'")
+                    f"provider_order contains duplicate provider '{provider}'"
+                )
             seen.add(provider)
             group.append(provider)
         groups.append(tuple(group))
@@ -442,8 +443,7 @@ def _cheapest_family(options: dict[str, Any]) -> tuple[list, dict[str, Any]]:
         parts.append(allowed)
         intent["provider_order"] = [list(group) for group in provider_order]
     else:
-        raise PolicyTemplateError(
-            "provider_strategy must be 'cost' or 'ordered'")
+        raise PolicyTemplateError("provider_strategy must be 'cost' or 'ordered'")
 
     intent.update({"family": family, "provider_strategy": strategy})
     return _policy(_and(parts), cost_score, selector), intent
@@ -480,12 +480,14 @@ def _default() -> tuple[list, dict[str, Any]]:
     ]
     selector = _healthy_first(selector)
     parts.append(allowed)
-    intent.update({
-        "top_n": DEFAULT_QUALITY_TOP_N,
-        "cost_weight": DEFAULT_COST_WEIGHT,
-        "intelligence_weight": DEFAULT_INTELLIGENCE_WEIGHT,
-        "provider_order": [list(group) for group in provider_order],
-    })
+    intent.update(
+        {
+            "top_n": DEFAULT_QUALITY_TOP_N,
+            "cost_weight": DEFAULT_COST_WEIGHT,
+            "intelligence_weight": DEFAULT_INTELLIGENCE_WEIGHT,
+            "provider_order": [list(group) for group in provider_order],
+        }
+    )
     value_score = [
         "add",
         ["scale", DEFAULT_COST_WEIGHT, cost_score],
@@ -499,11 +501,13 @@ def _default() -> tuple[list, dict[str, Any]]:
 
 
 def _trusted_antseed_gate() -> list:
-    return _or([
-        ["not", ["provider_eq", "antseed"]],
-        ["cmp", "reputation_score", "gt", 95],
-        *[["served_by_eq", peer] for peer in TRUSTED_ANTSEED_PEERS],
-    ])
+    return _or(
+        [
+            ["not", ["provider_eq", "antseed"]],
+            ["cmp", "reputation_score", "gt", 95],
+            *[["served_by_eq", peer] for peer in TRUSTED_ANTSEED_PEERS],
+        ]
+    )
 
 
 def _agent() -> tuple[list, dict[str, Any]]:
@@ -567,8 +571,9 @@ def _agent() -> tuple[list, dict[str, Any]]:
     ), intent
 
 
-def build_policy_template(template_id: str,
-                          options: dict[str, Any] | None = None) -> tuple[list, dict[str, Any]]:
+def build_policy_template(
+    template_id: str, options: dict[str, Any] | None = None
+) -> tuple[list, dict[str, Any]]:
     """Compile a blessed template and return ``(policy_ir, normalized_intent)``.
 
     The returned term is deliberately not normalized or admitted here.  The
@@ -578,13 +583,12 @@ def build_policy_template(template_id: str,
     template = str(template_id or "").strip()
     if template not in _TEMPLATE_IDS:
         raise PolicyTemplateError(
-            f"unknown policy template '{template}'; expected one of "
-            + ", ".join(_TEMPLATE_IDS))
+            f"unknown policy template '{template}'; expected one of " + ", ".join(_TEMPLATE_IDS)
+        )
     opts = dict(options or {})
     unknown = set(opts) - _ALLOWED_OPTIONS[template]
     if unknown:
-        raise PolicyTemplateError(
-            f"{template}: unknown option(s): {', '.join(sorted(unknown))}")
+        raise PolicyTemplateError(f"{template}: unknown option(s): {', '.join(sorted(unknown))}")
 
     if template == "cheapest-family":
         term, intent = _cheapest_family(opts)

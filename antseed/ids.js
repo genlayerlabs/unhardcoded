@@ -17,7 +17,7 @@
 // args (no shell), so this validator is defence in depth rather than the only
 // thing between an id and a command line — but a channel id is an opaque token
 // from a sqlite store, and an unvalidated one has no business on an argv.
-"use strict";
+'use strict';
 
 // Session ids as @antseed/node writes them: opaque, url-safe-ish tokens. Kept
 // deliberately narrow — anything outside this is not an id we produced. The
@@ -29,7 +29,7 @@ const CHANNEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const MAX_IDS = 32;
 
 function validChannelId(s) {
-  return typeof s === "string" && CHANNEL_ID_RE.test(s);
+  return typeof s === 'string' && CHANNEL_ID_RE.test(s);
 }
 
 // Normalize a caller-supplied list (JSON body) into the argv string reclaim.mjs
@@ -38,21 +38,25 @@ function validChannelId(s) {
 // which stays reachable for a human running the script by hand.
 function encodeIds(raw) {
   if (raw === undefined || raw === null) return { ok: true, ids: null, value: null };
-  if (!Array.isArray(raw)) return { ok: false, error: "ids must be an array of channel ids" };
-  if (raw.length === 0) return { ok: false, error: "ids must not be empty (omit it to act on every eligible channel)" };
-  if (raw.length > MAX_IDS) return { ok: false, error: "at most " + MAX_IDS + " channel ids per call" };
+  if (!Array.isArray(raw)) return { ok: false, error: 'ids must be an array of channel ids' };
+  if (raw.length === 0)
+    return { ok: false, error: 'ids must not be empty (omit it to act on every eligible channel)' };
+  if (raw.length > MAX_IDS)
+    return { ok: false, error: 'at most ' + MAX_IDS + ' channel ids per call' };
   const ids = [];
   for (const id of raw) {
-    if (!validChannelId(id)) return { ok: false, error: "malformed channel id" };
+    if (!validChannelId(id)) return { ok: false, error: 'malformed channel id' };
     if (!ids.includes(id)) ids.push(id);
   }
-  return { ok: true, ids, value: ids.join(",") };
+  return { ok: true, ids, value: ids.join(',') };
 }
 
 // The reclaim.mjs half: argv string -> Set, or null for "no selection".
 function parseIds(argv) {
-  if (argv === undefined || argv === null || argv === "") return null;
-  const ids = String(argv).split(",").filter((s) => s !== "");
+  if (argv === undefined || argv === null || argv === '') return null;
+  const ids = String(argv)
+    .split(',')
+    .filter((s) => s !== '');
   return new Set(ids.filter(validChannelId));
 }
 

@@ -9,7 +9,8 @@ const { timingSafeEqual } = require('crypto');
 // by the deployment), so it short-circuits.
 function tokenMatches(presented, token) {
   if (typeof presented !== 'string' || typeof token !== 'string' || !token) return false;
-  const a = Buffer.from(presented), b = Buffer.from(token);
+  const a = Buffer.from(presented),
+    b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 }
 

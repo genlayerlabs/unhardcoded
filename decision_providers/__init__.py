@@ -1,4 +1,5 @@
 """Typed, provider-independent choices. Application code owns authorization."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,8 +23,11 @@ class DecisionRequest:
 
     def validate(self):
         ids = [c.id for c in self.choices]
-        if (not 1 <= len(ids) <= 32 or len(set(ids)) != len(ids)
-                or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", i) for i in ids)):
+        if (
+            not 1 <= len(ids) <= 32
+            or len(set(ids)) != len(ids)
+            or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", i) for i in ids)
+        ):
             raise ValueError("Invalid decision choices")
         if any(not c.description or len(c.description) > 1000 for c in self.choices):
             raise ValueError("Invalid choice description")
@@ -61,7 +65,9 @@ def probability(value):
 
 def probability_decimals_for_model(model):
     """TypeSafe displays probabilities to two decimals; other models stay strict."""
-    if isinstance(model, str) and re.fullmatch(r"jev-(?:latest|\d[\w.-]*)", model.rsplit('/', 1)[-1], re.I):
+    if isinstance(model, str) and re.fullmatch(
+        r"jev-(?:latest|\d[\w.-]*)", model.rsplit("/", 1)[-1], re.I
+    ):
         return 2
     return None
 
@@ -76,9 +82,9 @@ def probability_sum_valid(values, *, decimal_places=None):
     # tolerance to arbitrary high-precision or malformed distributions.
     if decimal_places != 2 or any(abs(p * 100 - round(p * 100)) > 1e-8 for p in values):
         return False
-    half_step = .005
-    lower = math.fsum(max(0., p - half_step) for p in values)
-    upper = math.fsum(min(1., p + half_step) for p in values)
+    half_step = 0.005
+    lower = math.fsum(max(0.0, p - half_step) for p in values)
+    upper = math.fsum(min(1.0, p + half_step) for p in values)
     return lower <= 1 + 1e-12 and upper >= 1 - 1e-12
 
 
@@ -94,15 +100,24 @@ def validate_answer(answer, choices, *, probability_decimals=None):
     distribution = answer.get("probabilities")
     entropy = None
     if distribution is not None:
-        if (not isinstance(distribution, dict) or set(distribution) != set(choices)
-                or any(not probability(p) for p in distribution.values())
-                or not probability_sum_valid(distribution.values(), decimal_places=probability_decimals)
-                or distribution[selected] + 1e-9 < max(distribution.values())):
+        if (
+            not isinstance(distribution, dict)
+            or set(distribution) != set(choices)
+            or any(not probability(p) for p in distribution.values())
+            or not probability_sum_valid(distribution.values(), decimal_places=probability_decimals)
+            or distribution[selected] + 1e-9 < max(distribution.values())
+        ):
             raise DecisionError("invalid_probabilities")
         # Preserve the reported probabilities; normalize only the derived entropy.
         total = math.fsum(distribution.values())
-        entropy = (-sum((p / total) * math.log(p / total) for p in distribution.values() if p > 0)
-                   / math.log(len(choices))) if len(choices) > 1 else 0.0
+        entropy = (
+            (
+                -sum((p / total) * math.log(p / total) for p in distribution.values() if p > 0)
+                / math.log(len(choices))
+            )
+            if len(choices) > 1
+            else 0.0
+        )
         entropy = max(0.0, min(1.0, entropy))
     return selected, distribution, confidence, entropy
 
@@ -110,6 +125,7 @@ def validate_answer(answer, choices, *, probability_decimals=None):
 @dataclass
 class DeterministicDecisionProvider:
     """Explicit selection for tests or an application-owned fallback."""
+
     selected_id: str
 
     async def decide(self, request, *, deadline):
@@ -122,10 +138,13 @@ class DeterministicDecisionProvider:
 @dataclass
 class RecordedDecisionProvider:
     """Replay by opaque decision ID. Fixtures do not require prompt retention."""
+
     answers: dict[str, dict] = field(default_factory=dict)
 
     async def decide(self, request, *, deadline):
         request.validate()
         answer = self.answers.get(request.decision_id)
-        selected, probs, confidence, entropy = validate_answer(answer, [c.id for c in request.choices])
+        selected, probs, confidence, entropy = validate_answer(
+            answer, [c.id for c in request.choices]
+        )
         return DecisionResult(selected, probs, confidence, entropy, provider="recorded")

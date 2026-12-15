@@ -6,41 +6,13 @@
     },
     "decide": {
       "kind": "decision",
-      "inputs": [
-        "input"
-      ],
+      "inputs": ["input"],
       "policy": [
         "policy",
-        [
-          "and",
-          [
-            "meets_req"
-          ],
-          [
-            "not",
-            [
-              "is",
-              "disabled"
-            ]
-          ]
-        ],
-        [
-          "neg",
-          [
-            "field",
-            "price_in"
-          ]
-        ],
-        [
-          "top_k",
-          4,
-          [
-            "argmax"
-          ]
-        ],
-        [
-          "id"
-        ],
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["neg", ["field", "price_in"]],
+        ["top_k", 4, ["argmax"]],
+        ["id"],
         [
           "always",
           {
@@ -71,50 +43,19 @@
     "selected": {
       "kind": "data",
       "operation": "select",
-      "inputs": [
-        "input",
-        "decide"
-      ],
+      "inputs": ["input", "decide"],
       "field": "choice",
       "equals": "support"
     },
     "reply": {
       "kind": "llm",
-      "inputs": [
-        "selected"
-      ],
+      "inputs": ["selected"],
       "policy": [
         "policy",
-        [
-          "and",
-          [
-            "meets_req"
-          ],
-          [
-            "not",
-            [
-              "is",
-              "disabled"
-            ]
-          ]
-        ],
-        [
-          "neg",
-          [
-            "field",
-            "price_in"
-          ]
-        ],
-        [
-          "top_k",
-          4,
-          [
-            "argmax"
-          ]
-        ],
-        [
-          "id"
-        ],
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["neg", ["field", "price_in"]],
+        ["top_k", 4, ["argmax"]],
+        ["id"],
         [
           "always",
           {
@@ -133,17 +74,12 @@
     "patch": {
       "kind": "data",
       "operation": "overlay",
-      "inputs": [
-        "input",
-        "reply"
-      ],
+      "inputs": ["input", "reply"],
       "on_error": "input"
     },
     "output": {
       "kind": "output",
-      "inputs": [
-        "patch"
-      ]
+      "inputs": ["patch"]
     }
   }
 ]

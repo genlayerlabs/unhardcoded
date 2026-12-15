@@ -16,6 +16,7 @@ may legitimately be a CHANGE_ME placeholder the dashboard then overwrites).
 Call it as early as possible — before anything snapshots os.environ
 (LLMRouterHost.__init__) or reads keys at import time (auth_proxy module body).
 """
+
 from __future__ import annotations
 
 import os
@@ -24,8 +25,19 @@ from pathlib import Path
 DEFAULT_ENV_SECRETS_PATH = "/run/llm-router/.env.secrets"
 
 
-_FORBIDDEN_ENV_PREFIXES = ("CONTROL_PLANE_", "ANTSEED_", "CODEX_", "AWS_", "DASHBOARD_",
-                           "ROUTER_", "POSTGRES", "DATABASE", "CP_", "SAAS_", "GITHUB_")
+_FORBIDDEN_ENV_PREFIXES = (
+    "CONTROL_PLANE_",
+    "ANTSEED_",
+    "CODEX_",
+    "AWS_",
+    "DASHBOARD_",
+    "ROUTER_",
+    "POSTGRES",
+    "DATABASE",
+    "CP_",
+    "SAAS_",
+    "GITHUB_",
+)
 _FORBIDDEN_ENV_PARTS = ("SECRET", "PASSWORD", "INTERNAL", "ADMIN", "SESSION")
 
 

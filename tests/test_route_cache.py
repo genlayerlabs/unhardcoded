@@ -11,6 +11,7 @@ hot_route(session) into ctx.request.cache_hot_route, and the cache_hot field
 getter reconstructs each candidate's route key the same way and compares,
 exposing only a Bool.
 """
+
 from __future__ import annotations
 
 import sys
@@ -31,6 +32,7 @@ from conftest import seed_call  # noqa: E402
 # 1. hot_route — derived from the session's most recent SUCCESSFUL call
 # --------------------------------------------------------------------------
 
+
 def test_hot_route_unknown_session_is_none(host_store_clean):
     assert host_store.hot_route("s1") is None
     assert host_store.hot_route(None) is None
@@ -44,15 +46,15 @@ def test_successful_call_makes_route_hot(host_store_clean):
 def test_failed_call_does_not_set_affinity(host_store_clean):
     # only successful calls (status < 400) hold the prefix; a failure carries no
     # honest "this route holds the prefix" signal.
-    seed_call(session="s1", provider="antseed", family="glm-5.2",
-              served_by="peerX", status=502)
+    seed_call(session="s1", provider="antseed", family="glm-5.2", served_by="peerX", status=502)
     assert host_store.hot_route("s1") is None
 
 
 def test_latest_successful_route_wins(host_store_clean):
     seed_call(session="s1", provider="antseed", family="glm-5.2", served_by="peerA", ts=100)
-    seed_call(session="s1", provider="openrouter", family="minimax-m2.7",
-              served_by="openrouter", ts=200)
+    seed_call(
+        session="s1", provider="openrouter", family="minimax-m2.7", served_by="openrouter", ts=200
+    )
     assert host_store.hot_route("s1") == rr.route_key("openrouter", "minimax-m2.7", "openrouter")
 
 
@@ -64,6 +66,7 @@ def test_sessions_are_independent(host_store_clean):
 # --------------------------------------------------------------------------
 # 2. cache_hot field — true for exactly the session's hot route
 # --------------------------------------------------------------------------
+
 
 @pytest.fixture
 def host():
@@ -83,24 +86,37 @@ def test_cache_hot_marks_only_the_session_hot_route(host):
     # must mark exactly the matching peer, so a policy scoring it picks it.
     hot = rr.route_key("antseed", "glm-5.2", "peerHOT")
     base = {"model_family": "glm-5.2", "capabilities": {}}
-    hot_cand = {**base, "provider_id": "antseed", "served_model_id": "HOT",
-                "offer": {"model_family": "glm-5.2", "peer_id": "peerHOT"}}
-    cold_cand = {**base, "provider_id": "antseed", "served_model_id": "COLD",
-                 "offer": {"model_family": "glm-5.2", "peer_id": "peerCOLD"}}
+    hot_cand = {
+        **base,
+        "provider_id": "antseed",
+        "served_model_id": "HOT",
+        "offer": {"model_family": "glm-5.2", "peer_id": "peerHOT"},
+    }
+    cold_cand = {
+        **base,
+        "provider_id": "antseed",
+        "served_model_id": "COLD",
+        "offer": {"model_family": "glm-5.2", "peer_id": "peerCOLD"},
+    }
     # a policy whose only scorer is the cache_hot affinity -> the hot peer ranks first
-    policy = ["policy",
-              ["and", ["meets_req"], ["not", ["is", "disabled"]]],
-              ["gate", ["is", "cache_hot"], ["lit", 1]],
-              ["argmax"], ["id"],
-              ["always", {"action": "next_candidate"}]]
-    ranked, _ = host.rank({
-        "prompt": "x",
-        "profile": "default",
-        "policy_ir": policy,
-        "cache_hot_route": hot,
-        "requirements": {"model_family": "glm-5.2"},
-        "extra_candidates": [cold_cand, hot_cand],
-    })
+    policy = [
+        "policy",
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["gate", ["is", "cache_hot"], ["lit", 1]],
+        ["argmax"],
+        ["id"],
+        ["always", {"action": "next_candidate"}],
+    ]
+    ranked, _ = host.rank(
+        {
+            "prompt": "x",
+            "profile": "default",
+            "policy_ir": policy,
+            "cache_hot_route": hot,
+            "requirements": {"model_family": "glm-5.2"},
+            "extra_candidates": [cold_cand, hot_cand],
+        }
+    )
     assert ranked, "candidates should survive the filter"
     assert ranked[0]["candidate"]["served_model_id"] == "HOT"
 
@@ -109,19 +125,34 @@ def test_cache_hot_false_when_no_hot_route_in_contract(host):
     # No cache_hot_route in the contract -> the field is false for everyone, so
     # the affinity scorer adds nothing (no phantom stickiness for a new session).
     base = {"model_family": "glm-5.2", "capabilities": {}}
-    a = {**base, "provider_id": "antseed", "served_model_id": "A",
-         "offer": {"model_family": "glm-5.2", "peer_id": "peerA"}}
-    b = {**base, "provider_id": "antseed", "served_model_id": "B",
-         "offer": {"model_family": "glm-5.2", "peer_id": "peerB"}}
-    policy = ["policy",
-              ["and", ["meets_req"], ["not", ["is", "disabled"]]],
-              ["gate", ["is", "cache_hot"], ["lit", 1]],
-              ["argmax"], ["id"],
-              ["always", {"action": "next_candidate"}]]
-    ranked, _ = host.rank({
-        "prompt": "x", "profile": "default", "policy_ir": policy,
-        "requirements": {"model_family": "glm-5.2"},
-        "extra_candidates": [a, b],
-    })
+    a = {
+        **base,
+        "provider_id": "antseed",
+        "served_model_id": "A",
+        "offer": {"model_family": "glm-5.2", "peer_id": "peerA"},
+    }
+    b = {
+        **base,
+        "provider_id": "antseed",
+        "served_model_id": "B",
+        "offer": {"model_family": "glm-5.2", "peer_id": "peerB"},
+    }
+    policy = [
+        "policy",
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["gate", ["is", "cache_hot"], ["lit", 1]],
+        ["argmax"],
+        ["id"],
+        ["always", {"action": "next_candidate"}],
+    ]
+    ranked, _ = host.rank(
+        {
+            "prompt": "x",
+            "profile": "default",
+            "policy_ir": policy,
+            "requirements": {"model_family": "glm-5.2"},
+            "extra_candidates": [a, b],
+        }
+    )
     assert ranked
     assert {r["candidate"]["served_model_id"] for r in ranked} == {"A", "B"}

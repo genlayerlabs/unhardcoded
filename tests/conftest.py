@@ -15,6 +15,7 @@ live operational DB a running compose stack uses: the antseed sidecar writes
 peer_offers into the live DB continuously, and those writes land between a test's
 TRUNCATE and its read, flaking isolation. A separate db keeps the two apart.
 """
+
 from __future__ import annotations
 
 import os
@@ -26,8 +27,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-os.environ.setdefault(
-    "DATABASE_URL", "postgresql://postgres:test@localhost:55432/hoststore")
+os.environ.setdefault("DATABASE_URL", "postgresql://postgres:test@localhost:55432/hoststore")
 # Writes run inline (no background writer thread) so each test's truncate fully
 # isolates it — the async queue races truncate/read across the shared test DB.
 os.environ.setdefault("HOST_STORE_SYNC_WRITES", "1")
@@ -83,6 +83,7 @@ def seed_peer_offers(peers, observed_at=None):
     raw row per (peer, service), stamped observed_at (defaults to now). Shared by
     the antseed source tests so the seeding mirrors the single real writer."""
     import time
+
     obs = int(time.time() * 1000) if observed_at is None else observed_at
     rows = []
     for peer in peers:
@@ -94,13 +95,27 @@ def seed_peer_offers(peers, observed_at=None):
         last_reached_at = peer.get("lastReachedAt")
         for provider, pricing in (peer.get("providerPricing") or {}).items():
             for service, sp in ((pricing or {}).get("services") or {}).items():
-                rows.append((
-                    peer["peerId"], service,
-                    sp.get("inputUsdPerMillion"), sp.get("outputUsdPerMillion"),
-                    sp.get("cachedInputUsdPerMillion"),
-                    maxc, rep, last_seen, last_reached_at, obs, obs, obs,
-                    ((peer.get('providerServiceApiProtocols') or {}).get(provider) or {}).get('services', {}).get(service),
-                    None, None))
+                rows.append(
+                    (
+                        peer["peerId"],
+                        service,
+                        sp.get("inputUsdPerMillion"),
+                        sp.get("outputUsdPerMillion"),
+                        sp.get("cachedInputUsdPerMillion"),
+                        maxc,
+                        rep,
+                        last_seen,
+                        last_reached_at,
+                        obs,
+                        obs,
+                        obs,
+                        ((peer.get("providerServiceApiProtocols") or {}).get(provider) or {})
+                        .get("services", {})
+                        .get(service),
+                        None,
+                        None,
+                    )
+                )
     with host_store._get_pool().connection() as conn:
         if rows:
             # UPSERT, mirroring the real writer (antseed/write-market.js): a peer
@@ -121,49 +136,103 @@ def seed_peer_offers(peers, observed_at=None):
                 " protocols=COALESCE(EXCLUDED.protocols, peer_offers.protocols),"
                 " seller_stake_ants=EXCLUDED.seller_stake_ants,"
                 " seller_stake_observed_at=EXCLUDED.seller_stake_observed_at",
-                rows)
+                rows,
+            )
 
 
-def seed_call(session=None, provider=None, family=None, served_by=None, status=200,
-              caller=None, tokens_in=0, tokens_out=0, tokens_cached=0, cost_usd=0.0,
-              ts=None):
+def seed_call(
+    session=None,
+    provider=None,
+    family=None,
+    served_by=None,
+    status=200,
+    caller=None,
+    tokens_in=0,
+    tokens_out=0,
+    tokens_cached=0,
+    cost_usd=0.0,
+    ts=None,
+):
     """Insert one per-request `calls` row (as the ingress would), the raw the
     per-session views (hot_route / session_*) derive from. ts in SECONDS."""
     import time
-    host_store.insert_call({
-        "ts": int(time.time()) if ts is None else ts,
-        "session": session, "provider": provider, "model_family": family,
-        "served_by": served_by, "served_model_id": served_by, "status": status,
-        "caller": caller, "key_sha256": None, "tokens_in": tokens_in,
-        "tokens_out": tokens_out, "tokens_total": tokens_in + tokens_out,
-        "tokens_cached": tokens_cached, "cost_usd": cost_usd})
+
+    host_store.insert_call(
+        {
+            "ts": int(time.time()) if ts is None else ts,
+            "session": session,
+            "provider": provider,
+            "model_family": family,
+            "served_by": served_by,
+            "served_model_id": served_by,
+            "status": status,
+            "caller": caller,
+            "key_sha256": None,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "tokens_total": tokens_in + tokens_out,
+            "tokens_cached": tokens_cached,
+            "cost_usd": cost_usd,
+        }
+    )
 
 
-def seed_route_obs(provider, family, served_by, ok, latency_ms=None, n=1, ts=None,
-                   tools_requested=False, tool_calls_emitted=False,
-                   error_kind=None, http_status=None):
+def seed_route_obs(
+    provider,
+    family,
+    served_by,
+    ok,
+    latency_ms=None,
+    n=1,
+    ts=None,
+    tools_requested=False,
+    tool_calls_emitted=False,
+    error_kind=None,
+    http_status=None,
+):
     """Seed n per-attempt route_observations for a route (the raw from which
     route_stats / tool_incapable_routes derive on the fly)."""
     import time
+
     t = int(time.time() * 1000) if ts is None else ts
-    rows = [(t, provider, family, served_by, ok, latency_ms,
-             error_kind, http_status,
-             tools_requested, tool_calls_emitted) for _ in range(n)]
+    rows = [
+        (
+            t,
+            provider,
+            family,
+            served_by,
+            ok,
+            latency_ms,
+            error_kind,
+            http_status,
+            tools_requested,
+            tool_calls_emitted,
+        )
+        for _ in range(n)
+    ]
     with host_store._get_pool().connection() as conn:
         conn.cursor().executemany(
             "INSERT INTO route_observations"
             " (ts, provider_id, model_family, served_by, ok, latency_ms,"
             " error_kind, http_status, tools_requested, tool_calls_emitted)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", rows)
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            rows,
+        )
 
 
-def seed_buyer_status(pid, pinned_peer_id=None, deposits_available=None,
-                      deposits_reserved=None, wallet_address=None,
-                      connection_state=None):
+def seed_buyer_status(
+    pid,
+    pinned_peer_id=None,
+    deposits_available=None,
+    deposits_reserved=None,
+    wallet_address=None,
+    connection_state=None,
+):
     """Seed the antseed buyer status (pin + escrow + wallet) as the sidecar's
     write-status.js / control.js do — one row per buyer pid. Deposits are the raw
     buyer-reported strings."""
     import time
+
     with host_store._get_pool().connection() as conn:
         conn.execute(
             "INSERT INTO buyer_status (pid, pinned_peer_id, deposits_available,"
@@ -175,5 +244,13 @@ def seed_buyer_status(pid, pinned_peer_id=None, deposits_available=None,
             " deposits_reserved=EXCLUDED.deposits_reserved,"
             " wallet_address=EXCLUDED.wallet_address,"
             " connection_state=EXCLUDED.connection_state, fetched_at=EXCLUDED.fetched_at",
-            (pid, pinned_peer_id, deposits_available, deposits_reserved,
-             wallet_address, connection_state, int(time.time() * 1000)))
+            (
+                pid,
+                pinned_peer_id,
+                deposits_available,
+                deposits_reserved,
+                wallet_address,
+                connection_state,
+                int(time.time() * 1000),
+            ),
+        )

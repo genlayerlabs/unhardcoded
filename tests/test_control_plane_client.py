@@ -4,6 +4,7 @@ The HTTP boundary is a fake async client monkeypatched onto the module-level
 `_client` (suite convention — no respx). Feature flags are monkeypatched module
 attributes; every test starts from reset_for_tests().
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -71,14 +72,20 @@ def _install(monkeypatch, responses) -> _FakeClient:
 
 
 def _active(consumer="acme", tenant_id=7, rate=None, burst=None):
-    return {"active": True, "consumer": consumer, "tenant_id": tenant_id,
-            "rate_per_min": rate, "burst": burst}
+    return {
+        "active": True,
+        "consumer": consumer,
+        "tenant_id": tenant_id,
+        "rate_per_min": rate,
+        "burst": burst,
+    }
 
 
 DIGEST = "ab" * 32
 
 
 # ---- resolve_key -------------------------------------------------------------
+
 
 def test_feature_off_returns_none_without_http(monkeypatch):
     monkeypatch.setattr(cpc, "CONTROL_PLANE_URL", "")
@@ -88,17 +95,21 @@ def test_feature_off_returns_none_without_http(monkeypatch):
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("guidance,url,expected", [
-    ("  Reduce request frequency.  ", None, ("Reduce request frequency.", None)),
-    (None, " https://example.com/limits ", (None, "https://example.com/limits")),
-    ("", "javascript:alert(1)", (None, None)),
-    ("a" * 513, "https://example.com/" + "a" * 2048, (None, None)),
-    ("bad\ud800", "https://user:pass@example.com/limits", (None, None)),
-    ({"text": "unexpected"}, "https://[invalid", (None, None)),
-])
+@pytest.mark.parametrize(
+    "guidance,url,expected",
+    [
+        ("  Reduce request frequency.  ", None, ("Reduce request frequency.", None)),
+        (None, " https://example.com/limits ", (None, "https://example.com/limits")),
+        ("", "javascript:alert(1)", (None, None)),
+        ("a" * 513, "https://example.com/" + "a" * 2048, (None, None)),
+        ("bad\ud800", "https://user:pass@example.com/limits", (None, None)),
+        ({"text": "unexpected"}, "https://[invalid", (None, None)),
+    ],
+)
 def test_resolve_validates_optional_rate_limit_guidance(guidance, url, expected):
-    entry = cpc._parse_resolved({**_active(), "rate_limit_guidance": guidance,
-                                 "rate_limit_help_url": url})
+    entry = cpc._parse_resolved(
+        {**_active(), "rate_limit_guidance": guidance, "rate_limit_help_url": url}
+    )
     assert entry.active
     assert (entry.rate_limit_guidance, entry.rate_limit_help_url) == expected
 
@@ -117,20 +128,26 @@ def test_resolve_fetches_then_serves_from_cache(monkeypatch):
     assert call["headers"] == {"x-internal-secret": "s3cret"}
 
 
-@pytest.mark.parametrize('extra', [
-    {'scope_version': 2, 'project_id': 4},
-    {'scope_version': 2, 'project_id': 4, 'environment_id': 0},
-    {'scope_version': 2, 'project_id': True, 'environment_id': 9},
-    {'scope_version': 2, 'project_id': '4', 'environment_id': 9},
-    {'scope_version': 3, 'project_id': 4, 'environment_id': 9},
-    {'project_id': 4, 'environment_id': 9},
-])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"scope_version": 2, "project_id": 4},
+        {"scope_version": 2, "project_id": 4, "environment_id": 0},
+        {"scope_version": 2, "project_id": True, "environment_id": 9},
+        {"scope_version": 2, "project_id": "4", "environment_id": 9},
+        {"scope_version": 3, "project_id": 4, "environment_id": 9},
+        {"project_id": 4, "environment_id": 9},
+    ],
+)
 def test_partial_unknown_or_malformed_scopes_never_downgrade(extra):
     assert not cpc._parse_resolved({**_active(), **extra}).active
 
 
 def test_scoped_identity_survives_cache(monkeypatch):
-    _install(monkeypatch, [_FakeResp(200, {**_active(), 'scope_version': 2, 'project_id': 4, 'environment_id': 9})])
+    _install(
+        monkeypatch,
+        [_FakeResp(200, {**_active(), "scope_version": 2, "project_id": 4, "environment_id": 9})],
+    )
     first = asyncio.run(cpc.resolve_key(DIGEST))
     assert first.active and first.scope_version == 2
     assert first.project_id == 4 and first.environment_id == 9
@@ -138,25 +155,45 @@ def test_scoped_identity_survives_cache(monkeypatch):
 
 
 def test_scoped_credentials_require_echoed_matching_scope(monkeypatch):
-    identity = {'scope_version': 2, 'tenant_id': 7, 'project_id': 4, 'environment_id': 9}
-    fake = _install(monkeypatch, [_FakeResp(200, {**identity, 'env': {'OPENAI_API_KEY': 'private'}, 'connections': {}})])
-    assert asyncio.run(cpc.tenant_connections(7, {'OPENAI_API_KEY'}, project_id=4, environment_id=9))[0] == {'OPENAI_API_KEY': 'private'}
-    assert '/projects/4/environments/9/provider-env' in fake.calls[0]['url']
-    for extra in ({'environment_id': 10}, {'scope_version': 1}, {'project_id': '4'}):
-        _install(monkeypatch, [_FakeResp(200, {**identity, **extra, 'env': {}, 'connections': {}})])
+    identity = {"scope_version": 2, "tenant_id": 7, "project_id": 4, "environment_id": 9}
+    fake = _install(
+        monkeypatch,
+        [_FakeResp(200, {**identity, "env": {"OPENAI_API_KEY": "private"}, "connections": {}})],
+    )
+    assert asyncio.run(
+        cpc.tenant_connections(7, {"OPENAI_API_KEY"}, project_id=4, environment_id=9)
+    )[0] == {"OPENAI_API_KEY": "private"}
+    assert "/projects/4/environments/9/provider-env" in fake.calls[0]["url"]
+    for extra in ({"environment_id": 10}, {"scope_version": 1}, {"project_id": "4"}):
+        _install(monkeypatch, [_FakeResp(200, {**identity, **extra, "env": {}, "connections": {}})])
         with pytest.raises(cpc.RouteUnavailable):
             asyncio.run(cpc.tenant_connections(7, set(), project_id=4, environment_id=9))
 
 
 def test_scoped_route_rechecks_key_on_every_request(monkeypatch):
-    identity = {'scope_version': 2, 'tenant_id': 7, 'project_id': 4, 'environment_id': 9}
-    contract = {**identity, 'policy_ir': ['policy'], 'policy_id': 'a'*64, 'revision': 1, 'execution': {}}
+    identity = {"scope_version": 2, "tenant_id": 7, "project_id": 4, "environment_id": 9}
+    contract = {
+        **identity,
+        "policy_ir": ["policy"],
+        "policy_id": "a" * 64,
+        "revision": 1,
+        "execution": {},
+    }
     fake = _install(monkeypatch, [_FakeResp(200, contract), _FakeResp(403, {})])
-    assert asyncio.run(cpc.resolve_route(7, 'assistant', project_id=4, environment_id=9, key_digest=DIGEST))['revision'] == 1
+    assert (
+        asyncio.run(
+            cpc.resolve_route(7, "assistant", project_id=4, environment_id=9, key_digest=DIGEST)
+        )["revision"]
+        == 1
+    )
     with pytest.raises(cpc.RouteUnavailable):
-        asyncio.run(cpc.resolve_route(7, 'assistant', project_id=4, environment_id=9, key_digest=DIGEST))
+        asyncio.run(
+            cpc.resolve_route(7, "assistant", project_id=4, environment_id=9, key_digest=DIGEST)
+        )
     assert len(fake.calls) == 2
-    assert all(call['params'] == {'key_sha256': DIGEST, 'automatic_version': '1'} for call in fake.calls)
+    assert all(
+        call["params"] == {"key_sha256": DIGEST, "automatic_version": "1"} for call in fake.calls
+    )
 
 
 def test_negative_answer_is_cached(monkeypatch):
@@ -169,19 +206,19 @@ def test_negative_answer_is_cached(monkeypatch):
 
 
 def test_ttl_expiry_revalidates_and_definitive_no_replaces_positive(monkeypatch):
-    fake = _install(monkeypatch, [_FakeResp(200, _active()),
-                                  _FakeResp(200, {"active": False})])
+    fake = _install(monkeypatch, [_FakeResp(200, _active()), _FakeResp(200, {"active": False})])
     assert asyncio.run(cpc.resolve_key(DIGEST)).active is True
-    monkeypatch.setattr(cpc, "RESOLVE_TTL_S", 0.0)   # everything positive expired
+    monkeypatch.setattr(cpc, "RESOLVE_TTL_S", 0.0)  # everything positive expired
     out = asyncio.run(cpc.resolve_key(DIGEST))
-    assert out.active is False                        # revoked upstream wins
+    assert out.active is False  # revoked upstream wins
     assert len(fake.calls) == 2
 
 
 def test_stale_grace_serves_positive_on_transport_error_only(monkeypatch):
-    fake = _install(monkeypatch, [_FakeResp(200, _active()),
-                                  httpx.ConnectError("down"),
-                                  httpx.ConnectError("down")])
+    fake = _install(
+        monkeypatch,
+        [_FakeResp(200, _active()), httpx.ConnectError("down"), httpx.ConnectError("down")],
+    )
     assert asyncio.run(cpc.resolve_key(DIGEST)).active is True
     monkeypatch.setattr(cpc, "RESOLVE_TTL_S", 0.0)
     # CP unreachable inside the grace window -> stale positive keeps working
@@ -193,8 +230,7 @@ def test_stale_grace_serves_positive_on_transport_error_only(monkeypatch):
 
 
 def test_negative_entries_get_no_grace(monkeypatch):
-    _install(monkeypatch, [_FakeResp(200, {"active": False}),
-                           httpx.ConnectError("down")])
+    _install(monkeypatch, [_FakeResp(200, {"active": False}), httpx.ConnectError("down")])
     assert asyncio.run(cpc.resolve_key(DIGEST)).active is False
     monkeypatch.setattr(cpc, "NEGATIVE_TTL_S", 0.0)
     assert asyncio.run(cpc.resolve_key(DIGEST)) is None
@@ -204,7 +240,7 @@ def test_5xx_counts_as_unreachable(monkeypatch):
     _install(monkeypatch, [_FakeResp(200, _active()), _FakeResp(500, {})])
     assert asyncio.run(cpc.resolve_key(DIGEST)).active is True
     monkeypatch.setattr(cpc, "RESOLVE_TTL_S", 0.0)
-    assert asyncio.run(cpc.resolve_key(DIGEST)).consumer == "acme"   # stale grace
+    assert asyncio.run(cpc.resolve_key(DIGEST)).consumer == "acme"  # stale grace
 
 
 def test_single_flight_coalesces_concurrent_resolves(monkeypatch):
@@ -236,12 +272,25 @@ def test_malformed_body_is_a_definitive_negative(monkeypatch):
 
 # ---- tenant_env --------------------------------------------------------------
 
+
 def test_tenant_env_filters_through_allowlist_and_caches(monkeypatch):
-    fake = _install(monkeypatch, [_FakeResp(200, {"env": {
-        "OPENAI_API_KEY": "sk-tenant", "EVIL_PATH_OVERRIDE": "x",
-        "ANTHROPIC_API_KEY": ""}})])
+    fake = _install(
+        monkeypatch,
+        [
+            _FakeResp(
+                200,
+                {
+                    "env": {
+                        "OPENAI_API_KEY": "sk-tenant",
+                        "EVIL_PATH_OVERRIDE": "x",
+                        "ANTHROPIC_API_KEY": "",
+                    }
+                },
+            )
+        ],
+    )
     env = asyncio.run(cpc.tenant_env(7))
-    assert env == {"OPENAI_API_KEY": "sk-tenant"}   # allowlist + empty dropped
+    assert env == {"OPENAI_API_KEY": "sk-tenant"}  # allowlist + empty dropped
     assert asyncio.run(cpc.tenant_env(7)) == env
     assert len(fake.calls) == 1
     assert fake.calls[0]["url"].endswith("/internal/tenants/7/provider-env")
@@ -253,17 +302,23 @@ def test_tenant_env_outage_returns_empty_scope(monkeypatch):
 
 
 def test_tenant_env_stale_grace_then_empty(monkeypatch):
-    _install(monkeypatch, [_FakeResp(200, {"env": {"OPENAI_API_KEY": "sk-t"}}),
-                           httpx.ConnectError("down"),
-                           httpx.ConnectError("down")])
+    _install(
+        monkeypatch,
+        [
+            _FakeResp(200, {"env": {"OPENAI_API_KEY": "sk-t"}}),
+            httpx.ConnectError("down"),
+            httpx.ConnectError("down"),
+        ],
+    )
     assert asyncio.run(cpc.tenant_env(7)) == {"OPENAI_API_KEY": "sk-t"}
     monkeypatch.setattr(cpc, "TENANT_ENV_TTL_S", 0.0)
-    assert asyncio.run(cpc.tenant_env(7)) == {"OPENAI_API_KEY": "sk-t"}   # grace
+    assert asyncio.run(cpc.tenant_env(7)) == {"OPENAI_API_KEY": "sk-t"}  # grace
     monkeypatch.setattr(cpc, "TENANT_ENV_STALE_GRACE_S", 0.0)
     assert asyncio.run(cpc.tenant_env(7)) == {}
 
 
 # ---- env_get / context isolation ---------------------------------------------
+
 
 def test_env_get_never_falls_back_to_platform_in_tenant_scope(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-platform")
@@ -294,14 +349,16 @@ def test_env_get_isolation_across_tasks(monkeypatch):
         await asyncio.create_task(child())
 
     async def run():
-        await asyncio.gather(tenant_task("a", "sk-a"), tenant_task("b", "sk-b"),
-                             tenant_task("none", None))
+        await asyncio.gather(
+            tenant_task("a", "sk-a"), tenant_task("b", "sk-b"), tenant_task("none", None)
+        )
 
     asyncio.run(run())
     assert seen == {"a": "sk-a", "b": "sk-b", "none": "sk-platform"}
 
 
 # ---- internal_secret_ok --------------------------------------------------------
+
 
 def test_internal_secret_ok(monkeypatch):
     assert cpc.internal_secret_ok({"x-internal-secret": "s3cret"}) is True
@@ -312,37 +369,63 @@ def test_internal_secret_ok(monkeypatch):
 
 
 def test_trusted_transport_requires_tls_without_explicit_local_opt_in(monkeypatch):
-    monkeypatch.setattr(cpc, 'ALLOW_INSECURE_HTTP', False)
-    assert cpc.trusted_transport_ok('https://router.internal:18080')
-    for url in ('http://router:18080', 'ftp://router', 'https://user:secret@router', 'https:///path', 'https://router?secret=x'):
+    monkeypatch.setattr(cpc, "ALLOW_INSECURE_HTTP", False)
+    assert cpc.trusted_transport_ok("https://router.internal:18080")
+    for url in (
+        "http://router:18080",
+        "ftp://router",
+        "https://user:secret@router",
+        "https:///path",
+        "https://router?secret=x",
+    ):
         assert not cpc.trusted_transport_ok(url)
-    monkeypatch.setattr(cpc, 'ALLOW_INSECURE_HTTP', True)
-    assert cpc.trusted_transport_ok('http://router:18080')
-    assert not cpc.trusted_transport_ok('ftp://router')
+    monkeypatch.setattr(cpc, "ALLOW_INSECURE_HTTP", True)
+    assert cpc.trusted_transport_ok("http://router:18080")
+    assert not cpc.trusted_transport_ok("ftp://router")
 
 
 def test_plaintext_control_plane_sends_no_secret(monkeypatch):
-    monkeypatch.setattr(cpc, 'CONTROL_PLANE_URL', 'http://cp.test')
-    monkeypatch.setattr(cpc, 'ALLOW_INSECURE_HTTP', False)
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_URL", "http://cp.test")
+    monkeypatch.setattr(cpc, "ALLOW_INSECURE_HTTP", False)
+
     class NoNetwork:
         async def get(self, *args, **kwargs):
-            pytest.fail('plaintext bridge must fail before sending headers')
-    monkeypatch.setattr(cpc, '_client', NoNetwork())
-    assert asyncio.run(cpc._fetch_resolve('a' * 64)) is None
+            pytest.fail("plaintext bridge must fail before sending headers")
+
+    monkeypatch.setattr(cpc, "_client", NoNetwork())
+    assert asyncio.run(cpc._fetch_resolve("a" * 64)) is None
     with pytest.raises(cpc.RouteUnavailable):
         asyncio.run(cpc.tenant_connections(1, set(), project_id=2, environment_id=3))
     with pytest.raises(cpc.RouteUnavailable):
-        asyncio.run(cpc.resolve_route(1, 'assistant', project_id=2, environment_id=3, key_digest='a' * 64))
+        asyncio.run(
+            cpc.resolve_route(1, "assistant", project_id=2, environment_id=3, key_digest="a" * 64)
+        )
 
 
 def test_saved_structured_probe_uses_only_selected_connection(monkeypatch):
     bedrock = {"access_key_id": "sample", "secret_access_key": "sample", "region": "eu-west-1"}
-    _install(monkeypatch, [_FakeResp(200, {
-        "tenant_id": 7, "provider_id": "bedrock_market", "connection_ref": "saved",
-        "env": {"OPENAI_API_KEY": "unrelated"},
-        "connections": {"bedrock": bedrock, "antseed": {"token": "unrelated"}},
-    })])
-    result = asyncio.run(cpc.probe_connection(
-        7, "bedrock_market", "saved", auth_env=None, structured="bedrock",
-    ))
+    _install(
+        monkeypatch,
+        [
+            _FakeResp(
+                200,
+                {
+                    "tenant_id": 7,
+                    "provider_id": "bedrock_market",
+                    "connection_ref": "saved",
+                    "env": {"OPENAI_API_KEY": "unrelated"},
+                    "connections": {"bedrock": bedrock, "antseed": {"token": "unrelated"}},
+                },
+            )
+        ],
+    )
+    result = asyncio.run(
+        cpc.probe_connection(
+            7,
+            "bedrock_market",
+            "saved",
+            auth_env=None,
+            structured="bedrock",
+        )
+    )
     assert result == ({}, {"bedrock": bedrock})

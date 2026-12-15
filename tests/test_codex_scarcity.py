@@ -4,6 +4,7 @@ ranking price ramps up as the subscription is strained — from the quota header
 when present, and from recently observed 429s when it is not — and decays back
 as the 429s age out of the window.
 """
+
 from __future__ import annotations
 
 import sys
@@ -62,11 +63,14 @@ def test_old_429s_age_out_of_window():
 
 def test_quota_header_drives_ramp():
     s, h = _src()
-    s.ingest("openai_codex", {
-        "status": 200,
-        "headers": {"x-codex-primary-used-percent": "75"},
-        "ts": int(time.time()),
-    })
+    s.ingest(
+        "openai_codex",
+        {
+            "status": 200,
+            "headers": {"x-codex-primary-used-percent": "75"},
+            "ts": int(time.time()),
+        },
+    )
     # used 0.75 with START 0.5 → frac (0.75-0.5)/0.5 = 0.5
     assert _price_in(h) == pytest.approx(5.0 * 0.5)
 
@@ -94,22 +98,28 @@ def test_reset_header_holds_full_demote_until_it_passes():
     s, h = _src()
     now = int(time.time())
     # ONE 429 (the 429 ramp alone would give 1/3), plus a reset an hour out.
-    s.ingest("openai_codex", {
-        "status": 429,
-        "headers": {"x-codex-primary-reset-after-seconds": "3600"},
-        "ts": now,
-    })
+    s.ingest(
+        "openai_codex",
+        {
+            "status": 429,
+            "headers": {"x-codex-primary-reset-after-seconds": "3600"},
+            "ts": now,
+        },
+    )
     assert _price_in(h) == 5.0  # held fully demoted until the quota resets
 
 
 def test_reset_already_elapsed_falls_back_to_the_429_ramp():
     s, h = _src()
     now = int(time.time())
-    s.ingest("openai_codex", {
-        "status": 429,
-        "headers": {"x-codex-primary-reset-after-seconds": "1"},
-        "ts": now - 600,  # observed 10 min ago, so the 1s reset is long past
-    })
+    s.ingest(
+        "openai_codex",
+        {
+            "status": 429,
+            "headers": {"x-codex-primary-reset-after-seconds": "1"},
+            "ts": now - 600,  # observed 10 min ago, so the 1s reset is long past
+        },
+    )
     # the 429 itself has also aged out of the 120s window → recovered
     assert _price_in(h) == 0.0
 
@@ -117,11 +127,14 @@ def test_reset_already_elapsed_falls_back_to_the_429_ramp():
 def test_epoch_form_reset_header_is_understood():
     s, h = _src()
     now = int(time.time())
-    s.ingest("openai_codex", {
-        "status": 429,
-        "headers": {"x-codex-primary-reset-at": str(now + 3600)},
-        "ts": now,
-    })
+    s.ingest(
+        "openai_codex",
+        {
+            "status": 429,
+            "headers": {"x-codex-primary-reset-at": str(now + 3600)},
+            "ts": now,
+        },
+    )
     assert _price_in(h) == 5.0
 
 
@@ -130,9 +143,12 @@ def test_reset_header_without_a_429_does_not_demote():
     now = int(time.time())
     # a healthy 200 that merely reports when the window rolls over must not
     # be read as exhaustion
-    s.ingest("openai_codex", {
-        "status": 200,
-        "headers": {"x-codex-primary-reset-after-seconds": "3600"},
-        "ts": now,
-    })
+    s.ingest(
+        "openai_codex",
+        {
+            "status": 200,
+            "headers": {"x-codex-primary-reset-after-seconds": "3600"},
+            "ts": now,
+        },
+    )
     assert _price_in(h) == 0.0

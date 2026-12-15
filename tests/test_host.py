@@ -8,6 +8,7 @@ These tests exercise the Python -> Lua boundary: config loads, info() reports
 the catalog, rank() returns plausible candidates, marketplace discovery
 threads through the host, and pin short-circuits the pool.
 """
+
 from __future__ import annotations
 
 import sys
@@ -67,6 +68,7 @@ def test_default_profile_score_is_finite(host):
     # `context`), so the invariant is FINITENESS: never NaN/inf — those are
     # un-JSON-able and order non-deterministically.
     import math
+
     ranked, _ = host.rank({"prompt": "hi", "profile": "default"})
     assert ranked
     for item in ranked:
@@ -75,75 +77,86 @@ def test_default_profile_score_is_finite(host):
 
 
 def test_pin_short_circuits_to_single_candidate(host):
-    ranked, rejected = host.rank({
-        "prompt": "x",
-        "profile": "default",
-        "requirements": {"pin": {"provider": "comput3", "model": "hermes-3-405b"}},
-    })
+    ranked, rejected = host.rank(
+        {
+            "prompt": "x",
+            "profile": "default",
+            "requirements": {"pin": {"provider": "comput3", "model": "hermes-3-405b"}},
+        }
+    )
     assert len(ranked) == 1
     assert ranked[0]["candidate"]["provider_id"] == "comput3"
     assert ranked[0]["candidate"]["model_family"] == "hermes-3-405b"
 
 
 def test_pin_to_missing_pair_returns_empty_and_reason(host):
-    ranked, rejected = host.rank({
-        "prompt": "x",
-        "profile": "default",
-        "requirements": {"pin": {"provider": "bogus", "model": "bogus"}},
-    })
+    ranked, rejected = host.rank(
+        {
+            "prompt": "x",
+            "profile": "default",
+            "requirements": {"pin": {"provider": "bogus", "model": "bogus"}},
+        }
+    )
     assert ranked == []
     assert len(rejected) == 1
     assert rejected[0]["reason"] == "pin_not_found"
 
 
 def test_vision_need_filters_to_vision_capable_model(host):
-    ranked, _ = host.rank({
-        "prompt": "describe",
-        "images": [{"url": "x"}],
-        "profile": "default",
-    })
+    ranked, _ = host.rank(
+        {
+            "prompt": "describe",
+            "images": [{"url": "x"}],
+            "profile": "default",
+        }
+    )
     assert len(ranked) > 0
     for item in ranked:
         assert item["candidate"]["model_family"] == "qwen-2.5-vl-72b"
 
 
 def test_tee_profile_keeps_only_tee_providers(host):
-    ranked, _ = host.rank({
-        "prompt": "secret",
-        "profile": "tee_only",
-        "requirements": {"privacy": "tee_required"},
-    })
+    ranked, _ = host.rank(
+        {
+            "prompt": "secret",
+            "profile": "tee_only",
+            "requirements": {"privacy": "tee_required"},
+        }
+    )
     assert len(ranked) > 0
     for item in ranked:
         assert item["candidate"]["provider_id"] == "atoma"
 
 
 def test_marketplace_discovery_merges_offers_into_pool(host):
-    host.set_discover_hook(lambda did: {
-        "ok": True,
-        "fetched_at_ms": 1_000_000,
-        "offers": [
+    host.set_discover_hook(
+        lambda did: (
             {
-                "model_family":           "llama-3.3-70b",
-                "seller_endpoint":        "https://seller.example/v1",
-                "price_in_usd_per_mtok":  0.05,
-                "price_out_usd_per_mtok": 0.10,
-                "est_tok_s":              45,
-                "capabilities": {
-                    "context":            128_000,
-                    "supports_tools":     True,
-                    "supports_json_mode": True,
-                    "supports_seed":      True,
-                },
-            },
-        ],
-    } if did == "antseed_buyer_node" else {"ok": False, "error": "unknown"})
+                "ok": True,
+                "fetched_at_ms": 1_000_000,
+                "offers": [
+                    {
+                        "model_family": "llama-3.3-70b",
+                        "seller_endpoint": "https://seller.example/v1",
+                        "price_in_usd_per_mtok": 0.05,
+                        "price_out_usd_per_mtok": 0.10,
+                        "est_tok_s": 45,
+                        "capabilities": {
+                            "context": 128_000,
+                            "supports_tools": True,
+                            "supports_json_mode": True,
+                            "supports_seed": True,
+                        },
+                    },
+                ],
+            }
+            if did == "antseed_buyer_node"
+            else {"ok": False, "error": "unknown"}
+        )
+    )
 
     ranked, _ = host.rank({"prompt": "x", "profile": "default"})
-    market_candidates = [
-        r for r in ranked
-        if r["candidate"]["discovery"] == "marketplace"
-    ]
+    market_candidates = [r for r in ranked if r["candidate"]["discovery"] == "marketplace"]
     assert len(market_candidates) >= 1, "marketplace offer should appear"
     assert market_candidates[0]["candidate"]["provider_id"] == "antseed"
 
@@ -158,17 +171,25 @@ def test_min_tok_s_filters_on_stamped_throughput(host):
     # price); the engine reads cand.tok_s and no longer seeds it from metrics.
     # A candidate stamped above the floor passes; one below it, or one with no
     # measured throughput at all, is rejected with reason min_tok_s.
-    base = {"model_family": "fam", "served_model_id": "fam", "capabilities": {},
-            "tier": "fallback", "api_kind": "openai_compatible", "discovery": "static"}
+    base = {
+        "model_family": "fam",
+        "served_model_id": "fam",
+        "capabilities": {},
+        "tier": "fallback",
+        "api_kind": "openai_compatible",
+        "discovery": "static",
+    }
     fast = {**base, "provider_id": "p_fast", "tok_s": 50.0}
     slow = {**base, "provider_id": "p_slow", "tok_s": 10.0}
     unstamped = {**base, "provider_id": "p_unstamped"}  # no tok_s -> default 0
-    ranked, rejected = host.rank({
-        "prompt": "x",
-        "profile": "default",
-        "requirements": {"min_tok_s": 39},
-        "extra_candidates": [fast, slow, unstamped],
-    })
+    ranked, rejected = host.rank(
+        {
+            "prompt": "x",
+            "profile": "default",
+            "requirements": {"min_tok_s": 39},
+            "extra_candidates": [fast, slow, unstamped],
+        }
+    )
     surviving = {r["candidate"]["provider_id"] for r in ranked}
     assert "p_fast" in surviving
     assert "p_slow" not in surviving
@@ -183,16 +204,16 @@ def test_open_circuit_breaker_zeros_score(host):
     # frozen at 1_000_000; we open the breaker 1s ago so it's still within
     # the rate-limit TTL (default 30s).
     runtime = host.router._test.runtime()
-    runtime["circuit_breakers"]["comput3"] = host.lua.table_from({
-        "open": True,
-        "opened_at_ms": 999_000,
-        "consecutive_failures": 3,
-    })
+    runtime["circuit_breakers"]["comput3"] = host.lua.table_from(
+        {
+            "open": True,
+            "opened_at_ms": 999_000,
+            "consecutive_failures": 3,
+        }
+    )
 
     ranked, _ = host.rank({"prompt": "x", "profile": "default"})
-    comput3_items = [
-        r for r in ranked if r["candidate"]["provider_id"] == "comput3"
-    ]
+    comput3_items = [r for r in ranked if r["candidate"]["provider_id"] == "comput3"]
     assert comput3_items, "comput3 should still be in survivors (filter ignores breaker)"
     for item in comput3_items:
         assert item["score"] == 0.0, "open breaker forces final score to 0"
@@ -222,21 +243,36 @@ def test_classify_status_400_only_real_overflow_is_context_overflow():
     from llm_router_host import _classify_status
 
     # Genuine overflow signatures (OpenAI / OpenRouter wording + error code).
-    assert _classify_status(
-        400, "This endpoint's maximum context length is 400000 tokens. However, "
-             "you requested about 9000001 tokens.") == "context_overflow"
+    assert (
+        _classify_status(
+            400,
+            "This endpoint's maximum context length is 400000 tokens. However, "
+            "you requested about 9000001 tokens.",
+        )
+        == "context_overflow"
+    )
     assert _classify_status(400, "context_length_exceeded") == "context_overflow"
 
     # max_output_tokens too SMALL is the OPPOSITE of an overflow. The "token" in
     # "max_output_tokens" must not drag it into context_overflow (that aborts).
-    assert _classify_status(
-        400, "Invalid 'max_output_tokens': integer below minimum value. "
-             "Expected a value >= 16, but got 4 instead.") == "bad_request"
+    assert (
+        _classify_status(
+            400,
+            "Invalid 'max_output_tokens': integer below minimum value. "
+            "Expected a value >= 16, but got 4 instead.",
+        )
+        == "bad_request"
+    )
     # Other unrelated 400s are plain bad_request too.
     assert _classify_status(400, "Unsupported parameter: 'temperature'") == "bad_request"
-    assert _classify_status(
-        400, "Response input messages must contain the word 'json' in some form "
-             "to use 'text.format' of type 'json_object'.") == "bad_request"
+    assert (
+        _classify_status(
+            400,
+            "Response input messages must contain the word 'json' in some form "
+            "to use 'text.format' of type 'json_object'.",
+        )
+        == "bad_request"
+    )
 
 
 def test_catalog_returns_python_config(host):
@@ -250,44 +286,63 @@ def test_catalog_returns_python_config(host):
 
 def test_execute_async_call_override(host):
     import asyncio
+
     seen = []
 
     async def override(request):
         seen.append(request["provider_id"])
-        return {"ok": True, "latency_ms": 1,
-                "response": {"text": "via-override", "finish_reason": "stop"}}
+        return {
+            "ok": True,
+            "latency_ms": 1,
+            "response": {"text": "via-override", "finish_reason": "stop"},
+        }
 
-    res = asyncio.run(host.execute_async({"prompt": "hi", "profile": "default"},
-                                         call_override=override))
+    res = asyncio.run(
+        host.execute_async({"prompt": "hi", "profile": "default"}, call_override=override)
+    )
     assert res["ok"] and res["response"]["text"] == "via-override"
     assert seen
 
     # mocks still win over the override for their (provider, family) pair
-    host.set_mock_response(res["chosen"]["provider_id"], res["chosen"]["model_family"],
-                           {"ok": True, "latency_ms": 1,
-                            "response": {"text": "via-mock", "finish_reason": "stop"}})
-    res2 = asyncio.run(host.execute_async({"prompt": "hi", "profile": "default"},
-                                          call_override=override))
+    host.set_mock_response(
+        res["chosen"]["provider_id"],
+        res["chosen"]["model_family"],
+        {"ok": True, "latency_ms": 1, "response": {"text": "via-mock", "finish_reason": "stop"}},
+    )
+    res2 = asyncio.run(
+        host.execute_async({"prompt": "hi", "profile": "default"}, call_override=override)
+    )
     assert res2["ok"]
-    if (res2["chosen"]["provider_id"], res2["chosen"]["model_family"]) == \
-            (res["chosen"]["provider_id"], res["chosen"]["model_family"]):
+    if (res2["chosen"]["provider_id"], res2["chosen"]["model_family"]) == (
+        res["chosen"]["provider_id"],
+        res["chosen"]["model_family"],
+    ):
         assert res2["response"]["text"] == "via-mock"
 
 
 def test_execute_async_threads_first_token_timeout_to_provider_request(host):
     import asyncio
+
     seen = []
 
     async def override(request):
         seen.append(request)
-        return {"ok": True, "latency_ms": 1,
-                "response": {"text": "via-override", "finish_reason": "stop"}}
+        return {
+            "ok": True,
+            "latency_ms": 1,
+            "response": {"text": "via-override", "finish_reason": "stop"},
+        }
 
-    res = asyncio.run(host.execute_async({
-        "prompt": "hi",
-        "profile": "default",
-        "first_token_timeout_ms": 2500,
-    }, call_override=override))
+    res = asyncio.run(
+        host.execute_async(
+            {
+                "prompt": "hi",
+                "profile": "default",
+                "first_token_timeout_ms": 2500,
+            },
+            call_override=override,
+        )
+    )
 
     assert res["ok"]
     assert seen
@@ -299,22 +354,38 @@ def test_execute_async_first_token_timeout_falls_through_to_next_candidate(host)
     # the core's retry policy (config.example.lua: timeout = next_candidate), so a
     # stalled first seller falls through to the next — the whole point of the knob.
     import asyncio
+
     seen = []
 
     async def override(request):
         seen.append(request["provider_id"])
-        if len(seen) == 1:                       # the exact shape stream_openai_compatible
-            return {"ok": False, "error_kind": "timeout", "http_status": 0,  # returns on a
-                    "latency_ms": 1, "error_message": "first token timed out after 10ms"}  # TTFB miss
-        return {"ok": True, "latency_ms": 1,
-                "response": {"text": "second-seller", "finish_reason": "stop"}}
+        if len(seen) == 1:  # the exact shape stream_openai_compatible
+            return {
+                "ok": False,
+                "error_kind": "timeout",
+                "http_status": 0,  # returns on a
+                "latency_ms": 1,
+                "error_message": "first token timed out after 10ms",
+            }  # TTFB miss
+        return {
+            "ok": True,
+            "latency_ms": 1,
+            "response": {"text": "second-seller", "finish_reason": "stop"},
+        }
 
-    res = asyncio.run(host.execute_async({
-        "prompt": "hi", "profile": "default", "first_token_timeout_ms": 10,
-    }, call_override=override))
+    res = asyncio.run(
+        host.execute_async(
+            {
+                "prompt": "hi",
+                "profile": "default",
+                "first_token_timeout_ms": 10,
+            },
+            call_override=override,
+        )
+    )
 
     assert res["ok"] and res["response"]["text"] == "second-seller"
-    assert len(seen) >= 2                          # #1 timed out -> fell through to #2
+    assert len(seen) >= 2  # #1 timed out -> fell through to #2
 
 
 def test_streaming_override_path_folds_route_metrics(host, host_store_clean):
@@ -326,24 +397,26 @@ def test_streaming_override_path_folds_route_metrics(host, host_store_clean):
     import asyncio
     import host_store
 
-    req = {"provider_id": "antseed", "model_family": "glm-5.2",
-           "offer": {"model_family": "glm-5.2", "peer_id": "peerX"}}
+    req = {
+        "provider_id": "antseed",
+        "model_family": "glm-5.2",
+        "offer": {"model_family": "glm-5.2", "peer_id": "peerX"},
+    }
 
-    async def override(r):                     # a streamed result: ok + latency_ms
+    async def override(r):  # a streamed result: ok + latency_ms
         return {"ok": True, "latency_ms": 12000, "response": {"tool_calls": None}}
 
     asyncio.run(host._resolve_call_async(req, call_override=override))
-    host_store._write_q.join()                 # drain the async route-obs write
+    host_store._write_q.join()  # drain the async route-obs write
     k = "antseed|glm-5.2|peerX"
     st = host_store.route_stats()
-    assert st[k]["latency_ms"] == 12000        # latency derived from the streamed call
+    assert st[k]["latency_ms"] == 12000  # latency derived from the streamed call
     assert st[k]["success_rate"] == 1.0
 
     # A mock records too now (#15: the host owns perf, so a mocked call is measured
     # exactly like a live one — the engine no longer folds a separate EMA).
     host_store.truncate_all_for_tests()
-    host.set_mock_response("antseed", "glm-5.2",
-                           {"ok": True, "latency_ms": 5, "response": {}})
+    host.set_mock_response("antseed", "glm-5.2", {"ok": True, "latency_ms": 5, "response": {}})
     asyncio.run(host._resolve_call_async(req))
     host_store._write_q.join()
     assert host_store.route_stats()[k]["latency_ms"] == 5
@@ -356,12 +429,18 @@ def test_fold_uses_top_level_route_identity(host, host_store_clean):
     # stayed empty and a policy couldn't rank them by speed (the z.ai/glm-5.2 case).
     import asyncio
     import host_store
-    req = {"provider_id": "openrouter", "model_family": "z-ai/glm-5.2",
-           "served_model_id": "z-ai/glm-5.2"}        # no offer, no peer_id
+
+    req = {
+        "provider_id": "openrouter",
+        "model_family": "z-ai/glm-5.2",
+        "served_model_id": "z-ai/glm-5.2",
+    }  # no offer, no peer_id
+
     async def override(r):
         return {"ok": True, "latency_ms": 1500, "response": {}}
+
     asyncio.run(host._resolve_call_async(req, call_override=override))
     host_store._write_q.join()
     # peerless route -> served_by is the provider itself
     k = "openrouter|z-ai/glm-5.2|openrouter"
-    assert host_store.route_stats()[k]["latency_ms"] == 1500   # from top-level identity
+    assert host_store.route_stats()[k]["latency_ms"] == 1500  # from top-level identity

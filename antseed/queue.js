@@ -18,7 +18,7 @@
 // the ops have budgets an order of magnitude apart. A request rejected while
 // still queued provably did not spend, which is why the rejection is safe to
 // report as `attempted: false` — the caller may retry it freely.
-"use strict";
+'use strict';
 
 // `budgetMs` bounds how long a caller waits BEFORE its mutation starts. The
 // timer is armed at ENQUEUE, not checked at dequeue: checking at dequeue bounds
@@ -33,11 +33,13 @@
 // the clock; production uses the real ones.
 function createQueue(budgetMs, opts = {}) {
   const now = opts.now || Date.now;
-  const setTimer = opts.setTimer || ((fn, ms) => {
-    const t = setTimeout(fn, ms);
-    if (t && typeof t.unref === "function") t.unref();
-    return t;
-  });
+  const setTimer =
+    opts.setTimer ||
+    ((fn, ms) => {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    });
   const clearTimer = opts.clearTimer || clearTimeout;
   let chain = Promise.resolve();
 
@@ -51,11 +53,14 @@ function createQueue(budgetMs, opts = {}) {
     let settled = false;
     let resolveOuter;
     let rejectOuter;
-    const outer = new Promise((res, rej) => { resolveOuter = res; rejectOuter = rej; });
+    const outer = new Promise((res, rej) => {
+      resolveOuter = res;
+      rejectOuter = rej;
+    });
 
     const timer = setTimer(() => {
       if (settled) return;
-      settled = true;                       // the slot is dead; gate() skips fn
+      settled = true; // the slot is dead; gate() skips fn
       try {
         resolveOuter(onTimeout(now() - queuedAt));
       } catch (e) {
@@ -69,7 +74,7 @@ function createQueue(budgetMs, opts = {}) {
     return outer;
 
     function gate() {
-      if (settled) return undefined;        // already refused — do not execute
+      if (settled) return undefined; // already refused — do not execute
       settled = true;
       clearTimer(timer);
       // The chain must WAIT for fn (that is the serialization), while the

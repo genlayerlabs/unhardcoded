@@ -40,6 +40,7 @@ Rollups are best-effort and may lag or drop samples under backpressure.
 
 The usage ledger (`calls`) only records LLM calls that reached the router.
 """
+
 from __future__ import annotations
 
 import re
@@ -67,7 +68,7 @@ _EXPORT_LIMIT_MAX = 5000
 _BUDGET_SUBJECTS_MAX = 500
 _SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
 _PERIOD_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
-_MAX_TS = 253402300799   # 9999-12-31T23:59:59Z: beyond it the ledger's to_timestamp overflows
+_MAX_TS = 253402300799  # 9999-12-31T23:59:59Z: beyond it the ledger's to_timestamp overflows
 
 
 def _gate(request: Request) -> JSONResponse | None:
@@ -125,14 +126,20 @@ async def internal_put_provider_fact(request: Request, provider_id: str, name: s
         observation = _FactObservation.model_validate_json(await request.body())
         if observation.observed_at_ms > int(time.time() * 1000):
             return JSONResponse({"error": "invalid_observation"}, status_code=400)
-        response = JSONResponse({"provider_id": provider_id, "name": name, **observation.model_dump()})
+        response = JSONResponse(
+            {"provider_id": provider_id, "name": name, **observation.model_dump()}
+        )
     except ValueError:
         return JSONResponse({"error": "invalid_observation"}, status_code=400)
     facts = request.app.state.provider_facts
     try:
         saved = await asyncio.to_thread(
-            facts.write, provider_id, name, observation.value,
-            observation.observed_at_ms, observation.detail,
+            facts.write,
+            provider_id,
+            name,
+            observation.value,
+            observation.observed_at_ms,
+            observation.detail,
         )
     except Exception:
         return JSONResponse({"error": "provider_fact_store_unavailable"}, status_code=503)
@@ -181,10 +188,16 @@ async def internal_connection_check(request: Request, tenant_id: str, provider_i
 
 
 @router.get("/internal/usage")
-async def internal_usage(request: Request, caller: str = "",
-                         since_ts: int | None = None, until_ts: int | None = None,
-                         bucket: str | None = None, group_by: str | None = None,
-                         project_id: int | None = None, environment_id: int | None = None) -> JSONResponse:
+async def internal_usage(
+    request: Request,
+    caller: str = "",
+    since_ts: int | None = None,
+    until_ts: int | None = None,
+    bucket: str | None = None,
+    group_by: str | None = None,
+    project_id: int | None = None,
+    environment_id: int | None = None,
+) -> JSONResponse:
     denied = _gate(request)
     if denied is not None:
         return denied
@@ -197,20 +210,39 @@ async def internal_usage(request: Request, caller: str = "",
     if group_by is not None and group_by not in host_store._USAGE_GROUPS:
         return JSONResponse({"error": "invalid_group_by"}, status_code=400)
     if any(ts is not None and not 0 <= ts <= _MAX_TS for ts in (since_ts, until_ts)) or (
-            since_ts is not None and until_ts is not None and until_ts < since_ts):
+        since_ts is not None and until_ts is not None and until_ts < since_ts
+    ):
         return JSONResponse({"error": "invalid_window"}, status_code=400)
     window = {"since_ts": since_ts, "until_ts": until_ts}
     try:
-        totals = await asyncio.to_thread(host_store.usage_totals, caller=caller, strict=True, **window, **scope)
-        by_day = (await asyncio.to_thread(host_store.usage_aggregate, caller=caller, strict=True, **window, **scope))["by_day"] if bucket == "day" else {}
-        groups = (await asyncio.to_thread(host_store.usage_groups, group_by, caller=caller, **window, **scope)
-                  if group_by else None)
+        totals = await asyncio.to_thread(
+            host_store.usage_totals, caller=caller, strict=True, **window, **scope
+        )
+        by_day = (
+            (
+                await asyncio.to_thread(
+                    host_store.usage_aggregate, caller=caller, strict=True, **window, **scope
+                )
+            )["by_day"]
+            if bucket == "day"
+            else {}
+        )
+        groups = (
+            await asyncio.to_thread(
+                host_store.usage_groups, group_by, caller=caller, **window, **scope
+            )
+            if group_by
+            else None
+        )
     except Exception:
         return JSONResponse({"error": "ledger_unavailable"}, status_code=503)
     out: dict[str, Any] = {
         "caller": caller,
         **({"scope_version": 2, **scope} if scope else {}),
-        "window": {"since_ts": since_ts, "until_ts": until_ts if until_ts is not None else int(time.time())},
+        "window": {
+            "since_ts": since_ts,
+            "until_ts": until_ts if until_ts is not None else int(time.time()),
+        },
         # Calls with ts < watermark_ts are all in the ledger: a window whose
         # until_ts <= watermark_ts is closed and will not change.
         "watermark_ts": host_store.ledger_watermark(),
@@ -234,9 +266,14 @@ async def internal_usage(request: Request, caller: str = "",
 
 
 @router.get("/internal/usage/report")
-async def internal_usage_report(request: Request, caller: str = "",
-                                project_id: int | None = None, environment_id: int | None = None,
-                                since_ts: int | None = None, until_ts: int | None = None) -> JSONResponse:
+async def internal_usage_report(
+    request: Request,
+    caller: str = "",
+    project_id: int | None = None,
+    environment_id: int | None = None,
+    since_ts: int | None = None,
+    until_ts: int | None = None,
+) -> JSONResponse:
     denied = _gate(request)
     if denied is not None:
         return denied
@@ -247,69 +284,109 @@ async def internal_usage_report(request: Request, caller: str = "",
     if not caller:
         return JSONResponse({"error": "caller_required"}, status_code=400)
     now = int(time.time())
-    if (since_ts is None or until_ts is None or since_ts % 3600 or until_ts % 3600
-            or not host_store.scoped_usage_floor(now) <= since_ts < until_ts <= now):
+    if (
+        since_ts is None
+        or until_ts is None
+        or since_ts % 3600
+        or until_ts % 3600
+        or not host_store.scoped_usage_floor(now) <= since_ts < until_ts <= now
+    ):
         return JSONResponse({"error": "invalid_window"}, status_code=400)
     try:
         report = await asyncio.to_thread(
-            host_store.scoped_usage_report, caller, **scope, since_ts=since_ts, until_ts=until_ts)
+            host_store.scoped_usage_report, caller, **scope, since_ts=since_ts, until_ts=until_ts
+        )
     except Exception:
         return JSONResponse({"error": "ledger_unavailable"}, status_code=503)
-    return JSONResponse({
-        "caller": caller, "scope_version": 2, **scope,
-        "window": {"since_ts": since_ts, "until_ts": until_ts}, **report,
-    })
+    return JSONResponse(
+        {
+            "caller": caller,
+            "scope_version": 2,
+            **scope,
+            "window": {"since_ts": since_ts, "until_ts": until_ts},
+            **report,
+        }
+    )
 
 
 @router.get("/internal/usage/refusals")
-async def internal_usage_refusals(request: Request, tenant_id: int = 0,
-                                  since_ts: int = -1, until_ts: int = -1) -> JSONResponse:
+async def internal_usage_refusals(
+    request: Request, tenant_id: int = 0, since_ts: int = -1, until_ts: int = -1
+) -> JSONResponse:
     denied = _gate(request)
     if denied is not None:
         return denied
     if not 0 < tenant_id <= 2**63 - 1:
         return JSONResponse({"error": "invalid_tenant"}, status_code=400)
-    if (not 0 <= since_ts < until_ts <= _MAX_TS
-            or since_ts % host_store.REFUSAL_BUCKET_SECONDS
-            or until_ts % host_store.REFUSAL_BUCKET_SECONDS):
+    if (
+        not 0 <= since_ts < until_ts <= _MAX_TS
+        or since_ts % host_store.REFUSAL_BUCKET_SECONDS
+        or until_ts % host_store.REFUSAL_BUCKET_SECONDS
+    ):
         return JSONResponse({"error": "invalid_window"}, status_code=400)
     try:
         groups = await asyncio.to_thread(host_store.ingress_refusals, tenant_id, since_ts, until_ts)
     except Exception:
         return JSONResponse({"error": "refusal_store_unavailable"}, status_code=503)
-    return JSONResponse({"tenant_id": tenant_id,
-                         "window": {"since_ts": since_ts, "until_ts": until_ts},
-                         "groups": groups})
+    return JSONResponse(
+        {
+            "tenant_id": tenant_id,
+            "window": {"since_ts": since_ts, "until_ts": until_ts},
+            "groups": groups,
+        }
+    )
 
 
 @router.get("/internal/usage/route-outcomes")
-async def internal_route_outcomes(request: Request, tenant_id: int = 0,
-                                  environment_id: int = 0, route: str = "",
-                                  since_ts: int = -1, until_ts: int = -1) -> JSONResponse:
+async def internal_route_outcomes(
+    request: Request,
+    tenant_id: int = 0,
+    environment_id: int = 0,
+    route: str = "",
+    since_ts: int = -1,
+    until_ts: int = -1,
+) -> JSONResponse:
     denied = _gate(request)
     if denied is not None:
         return denied
-    if not (0 < tenant_id <= 2**63 - 1 and 0 <= environment_id <= 2**63 - 1
-            and re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", route)):
+    if not (
+        0 < tenant_id <= 2**63 - 1
+        and 0 <= environment_id <= 2**63 - 1
+        and re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", route)
+    ):
         return JSONResponse({"error": "invalid_route_scope"}, status_code=400)
-    if (not 0 <= since_ts < until_ts <= _MAX_TS
-            or since_ts % host_store.HOUR_SECONDS or until_ts % host_store.HOUR_SECONDS):
+    if (
+        not 0 <= since_ts < until_ts <= _MAX_TS
+        or since_ts % host_store.HOUR_SECONDS
+        or until_ts % host_store.HOUR_SECONDS
+    ):
         return JSONResponse({"error": "invalid_window"}, status_code=400)
     try:
         hours = await asyncio.to_thread(
-            host_store.route_outcomes, tenant_id, environment_id, route, since_ts, until_ts)
+            host_store.route_outcomes, tenant_id, environment_id, route, since_ts, until_ts
+        )
     except Exception:
         return JSONResponse({"error": "route_outcome_store_unavailable"}, status_code=503)
-    return JSONResponse({"tenant_id": tenant_id, "environment_id": environment_id, "route": route,
-                         "window": {"since_ts": since_ts, "until_ts": until_ts},
-                         "latency_upper_bounds_ms": [*host_store.ROUTE_LATENCY_BOUNDS_MS, None],
-                         "hours": hours})
+    return JSONResponse(
+        {
+            "tenant_id": tenant_id,
+            "environment_id": environment_id,
+            "route": route,
+            "window": {"since_ts": since_ts, "until_ts": until_ts},
+            "latency_upper_bounds_ms": [*host_store.ROUTE_LATENCY_BOUNDS_MS, None],
+            "hours": hours,
+        }
+    )
 
 
 @router.get("/internal/usage/recent")
-async def internal_usage_recent(request: Request, caller: str = "",
-                                limit: int = 50, project_id: int | None = None,
-                                environment_id: int | None = None) -> JSONResponse:
+async def internal_usage_recent(
+    request: Request,
+    caller: str = "",
+    limit: int = 50,
+    project_id: int | None = None,
+    environment_id: int | None = None,
+) -> JSONResponse:
     denied = _gate(request)
     if denied is not None:
         return denied
@@ -322,41 +399,60 @@ async def internal_usage_recent(request: Request, caller: str = "",
     limit = max(1, min(int(limit), _RECENT_LIMIT_MAX))
     calls = []
     try:
-        rows = await asyncio.to_thread(host_store.recent_calls, limit=limit, caller=caller, strict=True, **scope)
+        rows = await asyncio.to_thread(
+            host_store.recent_calls, limit=limit, caller=caller, strict=True, **scope
+        )
     except Exception:
         return JSONResponse({"error": "ledger_unavailable"}, status_code=503)
     for row in rows:
-        calls.append({
-            "ts": row.get("ts"),
-            "status": row.get("status"),
-            "requested_model": row.get("requested_model"),
-            "model_family": row.get("model_family"),
-            "provider": row.get("provider_id"),
-            "served_model_id": row.get("served_model_id"),
-            "latency_ms": row.get("latency_ms"),
-            "tokens_in": row.get("tokens_in"),
-            "tokens_out": row.get("tokens_out"),
-            "tokens_total": row.get("tokens_total"),
-            "tokens_cached": row.get("tokens_cached"),
-            "cost_usd": row.get("cost_usd"),
-            "input_usd_per_million": row.get("input_usd_per_million"),
-            "output_usd_per_million": row.get("output_usd_per_million"),
-            "error_type": row.get("error_type"),
-            "routing_summary": row.get("routing_summary"),
-            "key_sha256_prefix": (row.get("consumer_sha") or "")[:12] or None,
-            **({"admission_scope": row["admission_scope"],
-                "admission_hold_usd": format(row["admission_hold_usd"], "f"),
-                **({"admission_charge_usd": format(row["admission_charge_usd"], "f")}
-                   if row.get("admission_charge_usd") is not None else {})}
-               if row.get("admission_scope") is not None else {}),
-        })
-    return JSONResponse({"caller": caller, "calls": calls, **({"scope_version": 2, **scope} if scope else {})})
+        calls.append(
+            {
+                "ts": row.get("ts"),
+                "status": row.get("status"),
+                "requested_model": row.get("requested_model"),
+                "model_family": row.get("model_family"),
+                "provider": row.get("provider_id"),
+                "served_model_id": row.get("served_model_id"),
+                "latency_ms": row.get("latency_ms"),
+                "tokens_in": row.get("tokens_in"),
+                "tokens_out": row.get("tokens_out"),
+                "tokens_total": row.get("tokens_total"),
+                "tokens_cached": row.get("tokens_cached"),
+                "cost_usd": row.get("cost_usd"),
+                "input_usd_per_million": row.get("input_usd_per_million"),
+                "output_usd_per_million": row.get("output_usd_per_million"),
+                "error_type": row.get("error_type"),
+                "routing_summary": row.get("routing_summary"),
+                "key_sha256_prefix": (row.get("consumer_sha") or "")[:12] or None,
+                **(
+                    {
+                        "admission_scope": row["admission_scope"],
+                        "admission_hold_usd": format(row["admission_hold_usd"], "f"),
+                        **(
+                            {"admission_charge_usd": format(row["admission_charge_usd"], "f")}
+                            if row.get("admission_charge_usd") is not None
+                            else {}
+                        ),
+                    }
+                    if row.get("admission_scope") is not None
+                    else {}
+                ),
+            }
+        )
+    return JSONResponse(
+        {"caller": caller, "calls": calls, **({"scope_version": 2, **scope} if scope else {})}
+    )
 
 
 @router.get("/internal/usage/export")
-async def internal_usage_export(request: Request, caller: str = "", after_id: int = 0,
-                                limit: int = 1000, project_id: int | None = None,
-                                environment_id: int | None = None) -> JSONResponse:
+async def internal_usage_export(
+    request: Request,
+    caller: str = "",
+    after_id: int = 0,
+    limit: int = 1000,
+    project_id: int | None = None,
+    environment_id: int | None = None,
+) -> JSONResponse:
     """Raw ledger rows by id cursor — the reconciliation source of truth. Page
     until `rows` is empty; periods ending before `watermark_ts` are complete."""
     denied = _gate(request)
@@ -375,12 +471,15 @@ async def internal_usage_export(request: Request, caller: str = "", after_id: in
         page = await asyncio.to_thread(host_store.usage_export, caller, after_id, limit, **scope)
     except Exception:
         return JSONResponse({"error": "ledger_unavailable"}, status_code=503)
-    return JSONResponse({"caller": caller, **({"scope_version": 2, **scope} if scope else {}), **page})
+    return JSONResponse(
+        {"caller": caller, **({"scope_version": 2, **scope} if scope else {}), **page}
+    )
 
 
 @router.get("/internal/budgets")
-async def internal_budgets(request: Request, tenant_id: int | None = None,
-                           period: str = "") -> JSONResponse:
+async def internal_budgets(
+    request: Request, tenant_id: int | None = None, period: str = ""
+) -> JSONResponse:
     """Spent/reserved per key subject for one tenant and UTC month. Subjects
     are namespaced by tenant, so another tenant's identical subject never
     leaks into this answer."""
@@ -392,8 +491,11 @@ async def internal_budgets(request: Request, tenant_id: int | None = None,
         return JSONResponse({"error": "tenant_required"}, status_code=400)
     if not _PERIOD_RE.fullmatch(period):
         return JSONResponse({"error": "invalid_period"}, status_code=400)
-    if (not subjects or len(subjects) > _BUDGET_SUBJECTS_MAX
-            or any(not _SUBJECT_RE.fullmatch(s) for s in subjects)):
+    if (
+        not subjects
+        or len(subjects) > _BUDGET_SUBJECTS_MAX
+        or any(not _SUBJECT_RE.fullmatch(s) for s in subjects)
+    ):
         return JSONResponse({"error": "invalid_subject"}, status_code=400)
     try:
         rows = await asyncio.to_thread(host_store.subject_budgets, tenant_id, period, subjects)
@@ -412,8 +514,9 @@ async def internal_shared_budget(request: Request, tenant_id: str, scope: str) -
     denied = _gate(request)
     if denied is not None:
         return denied
-    if (not _POSITIVE_ID.fullmatch(tenant_id)
-            or not control_plane_client.CONNECTION_REF_RE.fullmatch(scope)):
+    if not _POSITIVE_ID.fullmatch(
+        tenant_id
+    ) or not control_plane_client.CONNECTION_REF_RE.fullmatch(scope):
         return JSONResponse({"error": "invalid_scope"}, status_code=400)
     change = None
     if request.method == "PUT":
@@ -423,20 +526,35 @@ async def internal_shared_budget(request: Request, tenant_id: str, scope: str) -
             allowance = body["allowance_usd"]
             correction = body["correction_usd"]
             expires_at = body.get("expires_at")
-            if (type(revision) is not int or not 0 <= revision < 2**63 - 1
-                    or (allowance is not None and
-                        (not isinstance(allowance, str) or not _ALLOWANCE_AMOUNT.fullmatch(allowance)))
-                    or not isinstance(correction, str) or not _CORRECTION_AMOUNT.fullmatch(correction)
-                    or (expires_at is not None
-                        and (type(expires_at) is not int or not 0 < expires_at < 2**62))):
+            if (
+                type(revision) is not int
+                or not 0 <= revision < 2**63 - 1
+                or (
+                    allowance is not None
+                    and (
+                        not isinstance(allowance, str) or not _ALLOWANCE_AMOUNT.fullmatch(allowance)
+                    )
+                )
+                or not isinstance(correction, str)
+                or not _CORRECTION_AMOUNT.fullmatch(correction)
+                or (
+                    expires_at is not None
+                    and (type(expires_at) is not int or not 0 < expires_at < 2**62)
+                )
+            ):
                 raise ValueError("invalid settings")
-            change = (revision, Decimal(allowance) if allowance is not None else None,
-                      Decimal(correction), expires_at)
+            change = (
+                revision,
+                Decimal(allowance) if allowance is not None else None,
+                Decimal(correction),
+                expires_at,
+            )
         except (ValueError, TypeError, KeyError):
             return JSONResponse({"error": "invalid_allowance"}, status_code=400)
     try:
-        state = await asyncio.to_thread(host_store.shared_budget_account, int(tenant_id), scope,
-                                        change=change)
+        state = await asyncio.to_thread(
+            host_store.shared_budget_account, int(tenant_id), scope, change=change
+        )
     except Exception:
         return JSONResponse({"error": "budget_store_unavailable"}, status_code=503)
     if state is None:

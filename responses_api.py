@@ -18,6 +18,7 @@ emitted here are the public OpenAI Responses event vocabulary (`response.created
 `response.output_text.*`, `response.function_call_arguments.*`,
 `response.completed` / `.failed`).
 """
+
 from __future__ import annotations
 
 import json
@@ -27,6 +28,7 @@ from typing import Any, Iterable
 
 
 # ---- request in: Responses -> chat-completions ----------------------------
+
 
 def _part_text(content: Any) -> str:
     """A Responses content value (str | content-parts list | None) -> text.
@@ -83,23 +85,26 @@ def input_to_messages(input_: Any, instructions: str | None = None) -> list[dict
             tc = {
                 "id": it.get("call_id") or "",
                 "type": "function",
-                "function": {"name": it.get("name") or "",
-                             "arguments": it.get("arguments") or "{}"},
+                "function": {
+                    "name": it.get("name") or "",
+                    "arguments": it.get("arguments") or "{}",
+                },
             }
             prev = messages[-1] if messages else None
             if prev is not None and prev.get("role") == "assistant":
                 prev.setdefault("tool_calls", []).append(tc)
             else:
-                messages.append({"role": "assistant", "content": None,
-                                 "tool_calls": [tc]})
+                messages.append({"role": "assistant", "content": None, "tool_calls": [tc]})
             continue
 
         if itype == "function_call_output":
-            messages.append({
-                "role": "tool",
-                "tool_call_id": it.get("call_id") or "",
-                "content": _part_text(it.get("output")),
-            })
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": it.get("call_id") or "",
+                    "content": _part_text(it.get("output")),
+                }
+            )
             continue
 
         if itype == "reasoning":
@@ -149,9 +154,11 @@ def dropped_tool_types(tools: Any) -> list[str]:
     so the shim can log when a tool the model may need was discarded."""
     if not tools:
         return []
-    return [str(t.get("type"))
-            for t in tools
-            if isinstance(t, dict) and not (t.get("type") == "function" and t.get("name"))]
+    return [
+        str(t.get("type"))
+        for t in tools
+        if isinstance(t, dict) and not (t.get("type") == "function" and t.get("name"))
+    ]
 
 
 def tool_choice_to_chat(tc: Any) -> Any:
@@ -170,11 +177,13 @@ def tool_choice_to_chat(tc: Any) -> Any:
 
 # ---- id helpers (shared by the response-out half) -------------------------
 
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:24]}"
 
 
 # ---- response out: router result -> Responses object ----------------------
+
 
 def result_to_responses_object(
     result: dict,
@@ -196,29 +205,32 @@ def result_to_responses_object(
     tool_calls = resp.get("tool_calls") or []
     finish = resp.get("finish_reason") or "stop"
 
-    model = (resp.get("raw_model") or chosen.get("served_model_id")
-             or requested_model or "")
+    model = resp.get("raw_model") or chosen.get("served_model_id") or requested_model or ""
     ts = created_at if created_at is not None else int((now or time.time)())
 
     output: list[dict] = list(resp.get("reasoning_items") or [])
     if text:
-        output.append({
-            "type": "message",
-            "id": msg_id or _new_id("msg"),
-            "role": "assistant",
-            "status": "completed",
-            "content": [{"type": "output_text", "text": text, "annotations": []}],
-        })
+        output.append(
+            {
+                "type": "message",
+                "id": msg_id or _new_id("msg"),
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        )
     for tc in tool_calls:
         fn = tc.get("function") or {}
-        output.append({
-            "type": "function_call",
-            "id": _new_id("fc"),
-            "call_id": tc.get("id") or _new_id("call"),
-            "name": fn.get("name") or "",
-            "arguments": fn.get("arguments") or "{}",
-            "status": "completed",
-        })
+        output.append(
+            {
+                "type": "function_call",
+                "id": _new_id("fc"),
+                "call_id": tc.get("id") or _new_id("call"),
+                "name": fn.get("name") or "",
+                "arguments": fn.get("arguments") or "{}",
+                "status": "completed",
+            }
+        )
 
     obj: dict = {
         "id": response_id or _new_id("resp"),
@@ -248,6 +260,7 @@ def result_to_responses_object(
 
 # ---- response out: Responses SSE events -----------------------------------
 
+
 def _sse(event: str, data: dict) -> str:
     """One named SSE frame. Codex's parser dispatches on the `type` field inside
     `data`; the `event:` line is emitted too for strict/event-name clients."""
@@ -255,21 +268,37 @@ def _sse(event: str, data: dict) -> str:
 
 
 def responses_created_event(obj: dict, seq: int = 0) -> str:
-    response = {"id": obj.get("id"), "object": "response", "status": "in_progress",
-                "model": obj.get("model", ""), "output": []}
-    return _sse("response.created", {"type": "response.created",
-                                     "sequence_number": seq, "response": response})
+    response = {
+        "id": obj.get("id"),
+        "object": "response",
+        "status": "in_progress",
+        "model": obj.get("model", ""),
+        "output": [],
+    }
+    return _sse(
+        "response.created",
+        {"type": "response.created", "sequence_number": seq, "response": response},
+    )
 
 
-def responses_failed_event(response_id: str, message: str,
-                           code: str | None = None, seq: int = 0,
-                           x_router: dict | None = None) -> str:
-    response = {"id": response_id, "object": "response", "status": "failed",
-                "error": {"message": message, "code": code}}
+def responses_failed_event(
+    response_id: str,
+    message: str,
+    code: str | None = None,
+    seq: int = 0,
+    x_router: dict | None = None,
+) -> str:
+    response = {
+        "id": response_id,
+        "object": "response",
+        "status": "failed",
+        "error": {"message": message, "code": code},
+    }
     if x_router is not None:
         response["x_router"] = x_router
-    return _sse("response.failed", {"type": "response.failed",
-                                    "sequence_number": seq, "response": response})
+    return _sse(
+        "response.failed", {"type": "response.failed", "sequence_number": seq, "response": response}
+    )
 
 
 def responses_sse_events(obj: dict, start_seq: int = 1) -> Iterable[str]:
@@ -287,46 +316,67 @@ def responses_sse_events(obj: dict, start_seq: int = 1) -> Iterable[str]:
 
     for out_index, item in enumerate(obj.get("output") or []):
         if item.get("type") == "reasoning":
-            yield _emit("response.output_item.added",
-                        {"output_index": out_index, "item": {**item, "summary": []}})
+            yield _emit(
+                "response.output_item.added",
+                {"output_index": out_index, "item": {**item, "summary": []}},
+            )
             for summary_index, part in enumerate(item.get("summary") or []):
-                position = {"item_id": item["id"], "output_index": out_index,
-                            "summary_index": summary_index}
+                position = {
+                    "item_id": item["id"],
+                    "output_index": out_index,
+                    "summary_index": summary_index,
+                }
                 text = part.get("text", "")
-                yield _emit("response.reasoning_summary_part.added",
-                            {**position, "part": {**part, "text": ""}})
+                yield _emit(
+                    "response.reasoning_summary_part.added",
+                    {**position, "part": {**part, "text": ""}},
+                )
                 if text:
-                    yield _emit("response.reasoning_summary_text.delta",
-                                {**position, "delta": text})
-                yield _emit("response.reasoning_summary_text.done",
-                            {**position, "text": text})
-                yield _emit("response.reasoning_summary_part.done",
-                            {**position, "part": part})
-            yield _emit("response.output_item.done",
-                        {"output_index": out_index, "item": item})
+                    yield _emit(
+                        "response.reasoning_summary_text.delta", {**position, "delta": text}
+                    )
+                yield _emit("response.reasoning_summary_text.done", {**position, "text": text})
+                yield _emit("response.reasoning_summary_part.done", {**position, "part": part})
+            yield _emit("response.output_item.done", {"output_index": out_index, "item": item})
         elif item.get("type") == "message":
             text = (item.get("content") or [{}])[0].get("text", "")
-            yield _emit("response.output_item.added",
-                        {"output_index": out_index, "item": {**item, "content": []}})
-            yield _emit("response.output_text.delta",
-                        {"item_id": item["id"], "output_index": out_index,
-                         "content_index": 0, "delta": text})
-            yield _emit("response.output_text.done",
-                        {"item_id": item["id"], "output_index": out_index,
-                         "content_index": 0, "text": text})
-            yield _emit("response.output_item.done",
-                        {"output_index": out_index, "item": item})
+            yield _emit(
+                "response.output_item.added",
+                {"output_index": out_index, "item": {**item, "content": []}},
+            )
+            yield _emit(
+                "response.output_text.delta",
+                {
+                    "item_id": item["id"],
+                    "output_index": out_index,
+                    "content_index": 0,
+                    "delta": text,
+                },
+            )
+            yield _emit(
+                "response.output_text.done",
+                {
+                    "item_id": item["id"],
+                    "output_index": out_index,
+                    "content_index": 0,
+                    "text": text,
+                },
+            )
+            yield _emit("response.output_item.done", {"output_index": out_index, "item": item})
         elif item.get("type") == "function_call":
             args = item.get("arguments") or ""
-            yield _emit("response.output_item.added",
-                        {"output_index": out_index, "item": {**item, "arguments": ""}})
-            yield _emit("response.function_call_arguments.delta",
-                        {"item_id": item["id"], "output_index": out_index,
-                         "delta": args})
-            yield _emit("response.function_call_arguments.done",
-                        {"item_id": item["id"], "output_index": out_index,
-                         "arguments": args})
-            yield _emit("response.output_item.done",
-                        {"output_index": out_index, "item": item})
+            yield _emit(
+                "response.output_item.added",
+                {"output_index": out_index, "item": {**item, "arguments": ""}},
+            )
+            yield _emit(
+                "response.function_call_arguments.delta",
+                {"item_id": item["id"], "output_index": out_index, "delta": args},
+            )
+            yield _emit(
+                "response.function_call_arguments.done",
+                {"item_id": item["id"], "output_index": out_index, "arguments": args},
+            )
+            yield _emit("response.output_item.done", {"output_index": out_index, "item": item})
 
     yield _emit("response.completed", {"response": obj})

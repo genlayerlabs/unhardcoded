@@ -6,6 +6,7 @@ recent feed only. The aggregation still counts reject rows separately from
 requests when it is handed them (the runtime path), never inflating request
 aggregates.
 """
+
 from __future__ import annotations
 
 import os
@@ -24,8 +25,13 @@ import auth_proxy  # noqa: E402
 
 def test_reject_is_recorded_in_the_runtime_feed():
     before = auth_proxy._stats["total_rejects"]
-    auth_proxy._record_reject(reason="rate_limit", path="/v1/chat/completions",
-                              caller="wingston", status=429, remote="10.0.0.9")
+    auth_proxy._record_reject(
+        reason="rate_limit",
+        path="/v1/chat/completions",
+        caller="wingston",
+        status=429,
+        remote="10.0.0.9",
+    )
     assert auth_proxy._stats["total_rejects"] == before + 1
     row = auth_proxy._stats["recent"][0]
     assert row["event"] == "reject"
@@ -35,8 +41,15 @@ def test_reject_is_recorded_in_the_runtime_feed():
 
 def test_aggregate_counts_rejects_without_inflating_requests():
     rows = [
-        {"ts": 100, "event": "request", "caller": "a", "status": 200,
-         "tokens_in": 5, "tokens_out": 7, "tokens_total": 12},
+        {
+            "ts": 100,
+            "event": "request",
+            "caller": "a",
+            "status": 200,
+            "tokens_in": 5,
+            "tokens_out": 7,
+            "tokens_total": 12,
+        },
         {"ts": 101, "event": "reject", "caller": "b", "reason": "rate_limit", "status": 429},
         {"ts": 102, "event": "reject", "caller": "b", "reason": "route_not_allowed", "status": 403},
     ]

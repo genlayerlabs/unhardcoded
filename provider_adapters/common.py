@@ -1,4 +1,5 @@
 """Shared provider-adapter primitives."""
+
 from __future__ import annotations
 
 import json
@@ -79,9 +80,9 @@ def json_args(arguments: Any) -> dict:
 # and the OpenAI error code. Deliberately narrow: matching "token"/"maximum"
 # alone misreads max_tokens/parameter errors as overflow (see classify_status).
 _OVERFLOW_400_SIGNATURES = (
-    "context length",            # "(maximum) context length is N tokens"
+    "context length",  # "(maximum) context length is N tokens"
     "context window",
-    "context_length_exceeded",   # OpenAI error code
+    "context_length_exceeded",  # OpenAI error code
     "reduce the length of the messages",
 )
 
@@ -130,8 +131,9 @@ def _openrouter_relayed_message(metadata: Any) -> "str | None":
     return None
 
 
-def _classify_from_map(err_msg: str, error_map: dict | None, status: int = 0,
-                       body: Any = None) -> str | None:
+def _classify_from_map(
+    err_msg: str, error_map: dict | None, status: int = 0, body: Any = None
+) -> str | None:
     """Plain keys match substrings. STATUS.field.value keys constrain matches
     to the outer provider error so a relayed message cannot trip our breaker."""
     if not error_map:
@@ -163,8 +165,9 @@ def _classify_from_map(err_msg: str, error_map: dict | None, status: int = 0,
     return None
 
 
-def classify_provider_error(status: int, message: str, error_map: dict | None,
-                            body: Any = None) -> str:
+def classify_provider_error(
+    status: int, message: str, error_map: dict | None, body: Any = None
+) -> str:
     return _classify_from_map(message, error_map, status, body) or classify_status(status, message)
 
 
@@ -200,10 +203,10 @@ def classify_status(status: int, err_msg: str) -> str:
 
 def err(kind: str, status: int, latency_ms: int, message: str) -> dict:
     return {
-        "ok":            False,
-        "error_kind":    kind,
-        "http_status":   status,
-        "latency_ms":    latency_ms,
+        "ok": False,
+        "error_kind": kind,
+        "http_status": status,
+        "latency_ms": latency_ms,
         "error_message": message,
     }
 
@@ -236,8 +239,7 @@ async def before_first_output(
 
 
 def first_token_timeout_err(timeout_s: float, latency_ms: int) -> dict:
-    return err("timeout", 0, latency_ms,
-               f"first token timed out after {int(timeout_s * 1000)}ms")
+    return err("timeout", 0, latency_ms, f"first token timed out after {int(timeout_s * 1000)}ms")
 
 
 async def ignore_delta(_delta: str) -> None:
@@ -253,6 +255,7 @@ class StreamAcc:
     the adapter reads to build its complete-response dict. `tool_calls` is left
     handler-owned (a dict keyed by content index, or a list) so each provider
     accumulates in its own shape."""
+
     t0: float
     status: int = 0
     text_parts: list = field(default_factory=list)
@@ -296,9 +299,12 @@ async def drive_http_sse(
             try:
                 resp = await before_first_output(
                     stack.enter_async_context(
-                        client.stream("POST", url, json=body, headers=headers,
-                                      timeout=timeout)),
-                    timeout_s, acc.t0, _saw)
+                        client.stream("POST", url, json=body, headers=headers, timeout=timeout)
+                    ),
+                    timeout_s,
+                    acc.t0,
+                    _saw,
+                )
             except (asyncio.TimeoutError, TimeoutError):
                 return None, first_token_timeout_err(timeout_s, acc.latency())
             acc.status = resp.status_code
@@ -310,8 +316,7 @@ async def drive_http_sse(
             lines = resp.aiter_lines().__aiter__()
             while True:
                 try:
-                    line = await before_first_output(
-                        lines.__anext__(), timeout_s, acc.t0, _saw)
+                    line = await before_first_output(lines.__anext__(), timeout_s, acc.t0, _saw)
                 except StopAsyncIteration:
                     break
                 except (asyncio.TimeoutError, TimeoutError):
@@ -320,7 +325,7 @@ async def drive_http_sse(
                     raise
                 if not line or not line.startswith("data:"):
                     continue
-                data = line[len("data:"):].strip()
+                data = line[len("data:") :].strip()
                 if data == "[DONE]":
                     break
                 try:
@@ -333,10 +338,13 @@ async def drive_http_sse(
     except Exception as exc:  # noqa: BLE001
         if acc.emitted:
             partial = "".join(acc.text_parts)
-            return None, err("stream_interrupted", 0, acc.latency(),
-                             f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
-        return None, err("network_error", 0, acc.latency(),
-                         f"{type(exc).__name__}: {exc}")
+            return None, err(
+                "stream_interrupted",
+                0,
+                acc.latency(),
+                f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})",
+            )
+        return None, err("network_error", 0, acc.latency(), f"{type(exc).__name__}: {exc}")
     return acc, None
 
 

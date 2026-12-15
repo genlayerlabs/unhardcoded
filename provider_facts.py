@@ -1,4 +1,5 @@
 """Process-local provider facts shared by the router and its tenant runtimes."""
+
 from __future__ import annotations
 
 import asyncio
@@ -50,10 +51,11 @@ class ProviderFacts:
             self._snapshot = (loaded_at, facts)
             self._count = len(rows)
 
-    def write(self, provider_id: str, name: str, value: bool,
-              observed_at_ms: int, detail) -> bool:
+    def write(self, provider_id: str, name: str, value: bool, observed_at_ms: int, detail) -> bool:
         with self._updates:
-            if not host_store.upsert_provider_fact(provider_id, name, value, observed_at_ms, detail):
+            if not host_store.upsert_provider_fact(
+                provider_id, name, value, observed_at_ms, detail
+            ):
                 return False
             _, facts = self._snapshot
             providers = facts.get(name)

@@ -2,6 +2,7 @@
 Unit tests for streaming.py: the stream variants of both backends, the SSE
 chunk encoders, and the dispatcher. No network — upstreams are faked.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +19,7 @@ import streaming  # noqa: E402
 
 
 # ---- fakes ------------------------------------------------------------------
+
 
 class FakeStreamResponse:
     def __init__(self, status_code, lines=None, body=b"", headers=None):
@@ -100,6 +102,7 @@ def _openai_lines(*texts, finish="stop", usage=True):
 
 # ---- openai-compatible stream backend ----------------------------------------
 
+
 def test_stream_openai_compatible_emits_deltas_and_aggregates():
     deltas = []
 
@@ -122,11 +125,19 @@ def test_stream_openai_compatible_pre_delta_error_no_emit():
     async def emit(d):
         deltas.append(d)
 
-    client = FakeStreamClient(FakeStreamResponse(
-        402, body=b'{"error": {"code": "insufficient_deposits"}}'))
-    resp = _collect(streaming.stream_openai_compatible(
-        OPENAI_REQ, emit, client=client,
-        provider_rules={"openrouter": {"error_map": {"insufficient_deposits": "payment_required"}}}))
+    client = FakeStreamClient(
+        FakeStreamResponse(402, body=b'{"error": {"code": "insufficient_deposits"}}')
+    )
+    resp = _collect(
+        streaming.stream_openai_compatible(
+            OPENAI_REQ,
+            emit,
+            client=client,
+            provider_rules={
+                "openrouter": {"error_map": {"insufficient_deposits": "payment_required"}}
+            },
+        )
+    )
     assert deltas == []
     assert resp["ok"] is False
     assert resp["error_kind"] == "payment_required"
@@ -139,8 +150,10 @@ def test_stream_openai_compatible_mid_stream_failure_after_commit():
     async def emit(d):
         deltas.append(d)
 
-    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": "par"}}]}),
-             RuntimeError("connection reset")]
+    lines = [
+        "data: " + json.dumps({"choices": [{"delta": {"content": "par"}}]}),
+        RuntimeError("connection reset"),
+    ]
     client = FakeStreamClient(FakeStreamResponse(200, lines=lines))
     resp = _collect(streaming.stream_openai_compatible(OPENAI_REQ, emit, client=client))
     assert deltas == ["par"]
@@ -166,8 +179,7 @@ def test_stream_openai_compatible_first_token_timeout_before_delta():
         deltas.append(d)
 
     req = dict(OPENAI_REQ, first_token_timeout_ms=10)
-    client = FakeStreamClient(SlowFirstLineStreamResponse(
-        0.05, _openai_lines("late")))
+    client = FakeStreamClient(SlowFirstLineStreamResponse(0.05, _openai_lines("late")))
     resp = _collect(streaming.stream_openai_compatible(req, emit, client=client))
     assert deltas == []
     assert resp["ok"] is False
@@ -182,8 +194,7 @@ def test_stream_openai_compatible_first_token_timeout_opening_stream():
         deltas.append(d)
 
     req = dict(OPENAI_REQ, first_token_timeout_ms=10)
-    client = FakeStreamClient(SlowOpenStreamResponse(
-        0.05, _openai_lines("late")))
+    client = FakeStreamClient(SlowOpenStreamResponse(0.05, _openai_lines("late")))
     resp = _collect(streaming.stream_openai_compatible(req, emit, client=client))
     assert deltas == []
     assert resp["ok"] is False
@@ -196,8 +207,13 @@ def test_stream_openai_compatible_first_token_timeout_opening_stream():
 CODEX_LINES = [
     "data: " + json.dumps({"type": "response.output_text.delta", "delta": "wor"}),
     "data: " + json.dumps({"type": "response.output_text.delta", "delta": "ld"}),
-    "data: " + json.dumps({"type": "response.completed", "response": {
-        "usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6}}}),
+    "data: "
+    + json.dumps(
+        {
+            "type": "response.completed",
+            "response": {"usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6}},
+        }
+    ),
 ]
 
 
@@ -215,11 +231,18 @@ def test_stream_codex_emits_output_text_deltas():
     async def emit(d):
         deltas.append(d)
 
-    client = FakeStreamClient(FakeStreamResponse(200, lines=CODEX_LINES,
-                                                  headers={"x-codex-primary-used-percent": "12"}))
-    resp = _collect(streaming.stream_codex(
-        {"served_model_id": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}]},
-        emit, auth=FakeCodexAuth(), client=client, observe=lambda s: signals.append(s)))
+    client = FakeStreamClient(
+        FakeStreamResponse(200, lines=CODEX_LINES, headers={"x-codex-primary-used-percent": "12"})
+    )
+    resp = _collect(
+        streaming.stream_codex(
+            {"served_model_id": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}]},
+            emit,
+            auth=FakeCodexAuth(),
+            client=client,
+            observe=lambda s: signals.append(s),
+        )
+    )
     assert deltas == ["wor", "ld"]
     assert resp["ok"] is True
     assert resp["response"]["text"] == "world"
@@ -235,9 +258,14 @@ def test_stream_codex_pre_delta_error_no_emit(status, expected):
         deltas.append(d)
 
     client = FakeStreamClient(FakeStreamResponse(status))
-    resp = _collect(streaming.stream_codex(
-        {"served_model_id": "gpt-5.5", "messages": []},
-        emit, auth=FakeCodexAuth(), client=client))
+    resp = _collect(
+        streaming.stream_codex(
+            {"served_model_id": "gpt-5.5", "messages": []},
+            emit,
+            auth=FakeCodexAuth(),
+            client=client,
+        )
+    )
     assert deltas == []
     assert resp["error_kind"] == expected
 
@@ -249,10 +277,14 @@ def test_stream_codex_first_token_timeout_opening_stream():
         deltas.append(d)
 
     client = FakeStreamClient(SlowOpenStreamResponse(0.05, CODEX_LINES))
-    resp = _collect(streaming.stream_codex(
-        {"served_model_id": "gpt-5.5", "messages": [],
-         "first_token_timeout_ms": 10},
-        emit, auth=FakeCodexAuth(), client=client))
+    resp = _collect(
+        streaming.stream_codex(
+            {"served_model_id": "gpt-5.5", "messages": [], "first_token_timeout_ms": 10},
+            emit,
+            auth=FakeCodexAuth(),
+            client=client,
+        )
+    )
     assert deltas == []
     assert resp["ok"] is False
     assert resp["error_kind"] == "timeout"
@@ -266,10 +298,14 @@ def test_stream_codex_first_token_timeout_before_delta():
         deltas.append(d)
 
     client = FakeStreamClient(SlowFirstLineStreamResponse(0.05, CODEX_LINES))
-    resp = _collect(streaming.stream_codex(
-        {"served_model_id": "gpt-5.5", "messages": [],
-         "first_token_timeout_ms": 10},
-        emit, auth=FakeCodexAuth(), client=client))
+    resp = _collect(
+        streaming.stream_codex(
+            {"served_model_id": "gpt-5.5", "messages": [], "first_token_timeout_ms": 10},
+            emit,
+            auth=FakeCodexAuth(),
+            client=client,
+        )
+    )
     assert deltas == []
     assert resp["ok"] is False
     assert resp["error_kind"] == "timeout"
@@ -278,14 +314,16 @@ def test_stream_codex_first_token_timeout_before_delta():
 
 # ---- SSE chunk encoding -------------------------------------------------------
 
+
 def test_sse_chunk_encoding():
     role = streaming.encode_role_chunk("id1", "m")
     text = streaming.encode_text_chunk("id1", "m", "hi")
-    final = streaming.encode_final_chunk("id1", "m", "stop", None,
-                                          {"prompt_tokens": 1}, {"provider": "openai"})
+    final = streaming.encode_final_chunk(
+        "id1", "m", "stop", None, {"prompt_tokens": 1}, {"provider": "openai"}
+    )
     for ev in (role, text, final):
         assert ev.startswith("data: ") and ev.endswith("\n\n")
-        payload = json.loads(ev[len("data: "):])
+        payload = json.loads(ev[len("data: ") :])
         assert payload["object"] == "chat.completion.chunk"
         assert payload["id"] == "id1"
     assert json.loads(text[6:])["choices"][0]["delta"]["content"] == "hi"
@@ -297,6 +335,7 @@ def test_sse_chunk_encoding():
 
 
 # ---- dispatcher ----------------------------------------------------------------
+
 
 def test_streaming_dispatcher_routes_by_api_kind():
     async def default(request, emit):

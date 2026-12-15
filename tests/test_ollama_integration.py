@@ -3,6 +3,7 @@ Integration tests for Ollama with live instance.
 Requires running Ollama (`ollama serve`).
 Skips if Ollama not available.
 """
+
 from __future__ import annotations
 
 import os
@@ -20,7 +21,7 @@ from sources.ollama import OllamaSource  # noqa: E402
 # Skip all tests in this module if Ollama not installed
 pytestmark = pytest.mark.skipif(
     shutil.which("ollama") is None and not os.environ.get("OLLAMA_INTEGRATION_TESTS"),
-    reason="Ollama not installed or OLLAMA_INTEGRATION_TESTS not set"
+    reason="Ollama not installed or OLLAMA_INTEGRATION_TESTS not set",
 )
 
 

@@ -13,6 +13,7 @@ Assumptions (local-dev):
 Run: nix-shell -p "python3.withPackages(ps: with ps; [behave requests])" \
         --run 'behave features'
 """
+
 import os
 import json
 import requests
@@ -25,14 +26,15 @@ FREE_POLICY_IR = [
     "policy",
     ["and", ["meets_req"], ["not", ["is", "disabled"]], ["family_eq", "gpt-5.5"]],
     ["neg", ["normalize", ["field", "price_in"]]],
-    ["argmax"], ["id"], ["always", {"action": "next_candidate"}],
+    ["argmax"],
+    ["id"],
+    ["always", {"action": "next_candidate"}],
 ]
 
 
 def _mint_caller_token(consumer="bdd-test"):
     # NO_AUTH dashboard -> we can mint a consumer key with no session.
-    r = requests.post(f"{BASE_URL}/dashboard/api/keys",
-                      json={"consumer": consumer}, timeout=30)
+    r = requests.post(f"{BASE_URL}/dashboard/api/keys", json={"consumer": consumer}, timeout=30)
     r.raise_for_status()
     return r.json()["api_key"]
 
@@ -65,8 +67,10 @@ def before_scenario(context, scenario):
         # Only run AntSeed scenarios when the funded sidecar is actually up;
         # otherwise skip (keeps the default suite green without a wallet).
         try:
-            w = (requests.get(f"{BASE_URL}/dashboard/api/market", timeout=10)
-                 .json().get("wallet") or {})
+            w = (
+                requests.get(f"{BASE_URL}/dashboard/api/market", timeout=10).json().get("wallet")
+                or {}
+            )
         except Exception:
             w = {}
         if w.get("connection") != "connected":
@@ -81,6 +85,7 @@ def before_scenario(context, scenario):
         from selenium import webdriver
         from selenium.webdriver.chrome.options import Options
         from selenium.webdriver.chrome.service import Service
+
         opts = Options()
         opts.add_argument("--headless=new")
         opts.add_argument("--no-sandbox")
@@ -104,37 +109,59 @@ def after_scenario(context, scenario):
 
 
 def _seed_activity(context):
-    hdr = {"Authorization": f"Bearer {context.caller_token}",
-           "Content-Type": "application/json"}
+    hdr = {"Authorization": f"Bearer {context.caller_token}", "Content-Type": "application/json"}
     # one routed chat (codex, $0)
-    requests.post(f"{context.base_url}/v1/chat/completions", headers=hdr, json={
-        "model": "", "max_tokens": 16,
-        "messages": [{"role": "user", "content": "Reply with one short sentence."}],
-        "policy_ir": FREE_POLICY_IR,
-    }, timeout=120)
+    requests.post(
+        f"{context.base_url}/v1/chat/completions",
+        headers=hdr,
+        json={
+            "model": "",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "Reply with one short sentence."}],
+            "policy_ir": FREE_POLICY_IR,
+        },
+        timeout=120,
+    )
     # one flow (two codex nodes -> merge), $0
-    flow = ["flow", {
-        "q": {"kind": "input"},
-        "a": {"kind": "llm", "system": "Be concise.",
-              "policy": FREE_POLICY_IR, "inputs": ["q"]},
-        "b": {"kind": "llm", "system": "Synthesize.",
-              "policy": FREE_POLICY_IR, "inputs": ["a"],
-              "template": "Refine: $1"},
-        "out": {"kind": "output", "inputs": ["b"]},
-    }]
-    requests.post(f"{context.base_url}/v1/chat/completions", headers=hdr, json={
-        "model": "", "max_tokens": 120,
-        "messages": [{"role": "user", "content": "Say hello."}],
-        "flow_ir": flow,
-    }, timeout=180)
+    flow = [
+        "flow",
+        {
+            "q": {"kind": "input"},
+            "a": {
+                "kind": "llm",
+                "system": "Be concise.",
+                "policy": FREE_POLICY_IR,
+                "inputs": ["q"],
+            },
+            "b": {
+                "kind": "llm",
+                "system": "Synthesize.",
+                "policy": FREE_POLICY_IR,
+                "inputs": ["a"],
+                "template": "Refine: $1",
+            },
+            "out": {"kind": "output", "inputs": ["b"]},
+        },
+    ]
+    requests.post(
+        f"{context.base_url}/v1/chat/completions",
+        headers=hdr,
+        json={
+            "model": "",
+            "max_tokens": 120,
+            "messages": [{"role": "user", "content": "Say hello."}],
+            "flow_ir": flow,
+        },
+        timeout=180,
+    )
     context.seeded = True
 
 
 # ---- helpers used by steps ------------------------------------------------
 
+
 def auth_headers(context):
-    return {"Authorization": f"Bearer {context.caller_token}",
-            "Content-Type": "application/json"}
+    return {"Authorization": f"Bearer {context.caller_token}", "Content-Type": "application/json"}
 
 
 def jpath(obj, path):

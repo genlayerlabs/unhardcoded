@@ -1,4 +1,5 @@
 """api_kind dispatcher for non-streaming provider adapters."""
+
 from __future__ import annotations
 
 from provider_adapters.common import AsyncCallProviderHook

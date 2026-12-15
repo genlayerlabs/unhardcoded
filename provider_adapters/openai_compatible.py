@@ -1,4 +1,5 @@
 """OpenAI-compatible /chat/completions provider adapter."""
+
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +33,7 @@ Emit = Callable[[str], Awaitable[None]]
 
 def _has_reasoning_content(message: dict) -> bool:
     """Empty deltas and detail metadata alone are not generated output."""
+
     def nonblank(value):
         return isinstance(value, str) and bool(value.strip())
 
@@ -39,9 +41,10 @@ def _has_reasoning_content(message: dict) -> bool:
         return True
     details = message.get("reasoning_details")
     return isinstance(details, list) and any(
-        isinstance(part, dict) and any(nonblank(part.get(key))
-                                      for key in ("text", "summary", "data", "encrypted_content"))
-        for part in details)
+        isinstance(part, dict)
+        and any(nonblank(part.get(key)) for key in ("text", "summary", "data", "encrypted_content"))
+        for part in details
+    )
 
 
 def _resolve_auth_headers(
@@ -68,12 +71,12 @@ def _resolve_auth_headers(
         provider = (auth or {}).get("provider")
         getter = (token_providers or {}).get(provider)
         if getter is None:
-            return None, _err("auth_error", 0, 0,
-                              f"no oauth token provider for {provider!r}")
+            return None, _err("auth_error", 0, 0, f"no oauth token provider for {provider!r}")
         token = getter()
         if not token:
-            return None, _err("auth_error", 0, 0,
-                              f"oauth token provider {provider!r} returned nothing")
+            return None, _err(
+                "auth_error", 0, 0, f"oauth token provider {provider!r} returned nothing"
+            )
         return {"Authorization": f"Bearer {token}"}, None
     return None, _err("auth_error", 0, 0, f"unknown auth kind {kind!r}")
 
@@ -101,8 +104,9 @@ def _with_cache_breakpoints(messages: list[dict]) -> list[dict]:
         tagged = dict(msg)
         content = tagged.get("content")
         if isinstance(content, str):
-            tagged["content"] = [{"type": "text", "text": content,
-                                  "cache_control": dict(CACHE_CONTROL)}]
+            tagged["content"] = [
+                {"type": "text", "text": content, "cache_control": dict(CACHE_CONTROL)}
+            ]
         elif isinstance(content, list) and content and isinstance(content[-1], dict):
             parts = [dict(p) for p in content]
             parts[-1]["cache_control"] = dict(CACHE_CONTROL)
@@ -136,8 +140,15 @@ def _prepare_openai_call(
         "model": offer.get("wire_model_id") or request["served_model_id"],
         "messages": request.get("messages") or [],
     }
-    for field in ("tools", "response_format", "temperature", "seed", "max_tokens",
-                  "reasoning", "reasoning_effort"):
+    for field in (
+        "tools",
+        "response_format",
+        "temperature",
+        "seed",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+    ):
         v = request.get(field)
         if v is not None:
             body[field] = v
@@ -159,33 +170,31 @@ def _prepare_openai_call(
     seller_endpoint = offer.get("seller_endpoint") or ""
 
     is_ollama = (
-        provider_id == "ollama" or
-        "ollama.com" in base_url or
-        "ollama.com" in seller_endpoint or
-        "localhost:11434" in base_url or
-        "127.0.0.1:11434" in base_url or
-        base_url.rstrip("/").endswith(":11434/v1")
+        provider_id == "ollama"
+        or "ollama.com" in base_url
+        or "ollama.com" in seller_endpoint
+        or "localhost:11434" in base_url
+        or "127.0.0.1:11434" in base_url
+        or base_url.rstrip("/").endswith(":11434/v1")
     )
 
     if is_ollama:
         endpoint = seller_endpoint or base_url
         if endpoint.startswith("https://ollama.com"):
-            auth_headers = _resolve_ollama_cloud_auth(
-                env_get, url, method="POST", body=b""
-            )
+            auth_headers = _resolve_ollama_cloud_auth(env_get, url, method="POST", body=b"")
             if auth_headers is None:
-                return None, _err("auth_error", 0, 0,
-                                  "Ollama Cloud requires OLLAMA_API_KEY")
+                return None, _err("auth_error", 0, 0, "Ollama Cloud requires OLLAMA_API_KEY")
         else:
             auth_headers = {}
 
     headers = {"Content-Type": "application/json", **auth_headers, **extra}
     _apply_buyer_auth(headers, provider_id)
     from byo_http import is_byo_buyer
+
     if is_byo_buyer(request, env_get):
         # Never trust an offer's endpoint to choose where a tenant secret goes.
-        url = env_get('ANTSEED_BYO_URL').rstrip('/') + '/v1/chat/completions'
-        headers['Authorization'] = 'Bearer ' + env_get('ANTSEED_BYO_TOKEN')
+        url = env_get("ANTSEED_BYO_URL").rstrip("/") + "/v1/chat/completions"
+        headers["Authorization"] = "Bearer " + env_get("ANTSEED_BYO_TOKEN")
     peer_id = offer.get("peer_id")
     if peer_id:
         headers["x-antseed-pin-peer"] = peer_id
@@ -213,20 +222,26 @@ def make_http_call_provider(
     _extra = dict(extra_headers or {})
 
     def call(request: dict) -> dict:
-        if request.get('protocol') == 'decisions':
-            return _err('unsupported_api_kind', 0, 0, 'Decision requests require the async decision transport')
+        if request.get("protocol") == "decisions":
+            return _err(
+                "unsupported_api_kind",
+                0,
+                0,
+                "Decision requests require the async decision transport",
+            )
         api_kind = request.get("api_kind", "openai_compatible")
         if api_kind != "openai_compatible":
-            return _err("unsupported_api_kind", 0, 0,
-                        f"api_kind={api_kind!r} not supported by HTTP backend")
+            return _err(
+                "unsupported_api_kind", 0, 0, f"api_kind={api_kind!r} not supported by HTTP backend"
+            )
 
-        prep, err = _prepare_openai_call(
-            request, _env_get, _extra, timeout_s, token_providers)
+        prep, err = _prepare_openai_call(request, _env_get, _extra, timeout_s, token_providers)
         if err is not None:
             return err
         url, body, headers, timeout = prep
 
         import time as _time
+
         t0 = _time.monotonic()
         try:
             resp = httpx.post(url, json=body, headers=headers, timeout=timeout)
@@ -237,7 +252,8 @@ def make_http_call_provider(
 
         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
         return _parse_openai_response(
-            resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
+            resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map")
+        )
 
     return call
 
@@ -281,8 +297,7 @@ async def _peer_gate(peer_id: str, cap: int) -> asyncio.Semaphore:
         # and the dict is getting large).
         if len(_PEER_GATES) > 256:
             now = _time.monotonic()
-            stale = [k for k, ts in _PEER_GATE_TIMESTAMPS.items()
-                     if now - ts > _PEER_GATE_TTL]
+            stale = [k for k, ts in _PEER_GATE_TIMESTAMPS.items() if now - ts > _PEER_GATE_TTL]
             for k in stale:
                 _PEER_GATES.pop(k, None)
                 _PEER_GATE_TIMESTAMPS.pop(k, None)
@@ -311,8 +326,7 @@ def _peer_gate_wait_s(call_timeout_s: float) -> float:
 
 def _peer_lease_ttl_s() -> float:
     try:
-        return max(15.0, min(3600.0, float(os.getenv(
-            "PEER_LEASE_TTL_S", "120"))))
+        return max(15.0, min(3600.0, float(os.getenv("PEER_LEASE_TTL_S", "120"))))
     except (TypeError, ValueError):
         return 120.0
 
@@ -320,9 +334,14 @@ def _peer_lease_ttl_s() -> float:
 class _PeerCapacitySlot:
     """One local semaphore permit or one renewable cross-replica DB lease."""
 
-    def __init__(self, *, semaphore: asyncio.Semaphore | None = None,
-                 peer_id: str | None = None, lease_id: str | None = None,
-                 ttl_s: float = 120.0):
+    def __init__(
+        self,
+        *,
+        semaphore: asyncio.Semaphore | None = None,
+        peer_id: str | None = None,
+        lease_id: str | None = None,
+        ttl_s: float = 120.0,
+    ):
         self._semaphore = semaphore
         self._peer_id = peer_id
         self._lease_id = lease_id
@@ -338,8 +357,8 @@ class _PeerCapacitySlot:
         while True:
             await asyncio.sleep(max(5.0, self._ttl_s / 3.0))
             ok = await asyncio.to_thread(
-                host_store.renew_peer_lease,
-                self._peer_id, self._lease_id, ttl_s=self._ttl_s)
+                host_store.renew_peer_lease, self._peer_id, self._lease_id, ttl_s=self._ttl_s
+            )
             if not ok:
                 return
 
@@ -353,16 +372,15 @@ class _PeerCapacitySlot:
                 await self._heartbeat
         if self._peer_id and self._lease_id:
             import host_store
-            await asyncio.to_thread(
-                host_store.release_peer_lease,
-                self._peer_id, self._lease_id)
+
+            await asyncio.to_thread(host_store.release_peer_lease, self._peer_id, self._lease_id)
         elif self._semaphore is not None:
             self._semaphore.release()
 
 
 async def _acquire_peer_capacity(
-        request: dict, call_timeout_s: float, env_get=None) \
-        -> tuple[_PeerCapacitySlot | None, str | None]:
+    request: dict, call_timeout_s: float, env_get=None
+) -> tuple[_PeerCapacitySlot | None, str | None]:
     """Acquire the selected seller's cap locally or across all replicas.
 
     The distributed path is enabled only by Kubernetes. Local development keeps
@@ -375,6 +393,7 @@ async def _acquire_peer_capacity(
         return None, None
     peer_id = str(peer_id).strip().lower()
     from byo_http import is_byo_buyer
+
     if env_get is not None and is_byo_buyer(request, env_get):
         # A BYO offer's peer_id/max_concurrency come from the tenant's gateway;
         # never let them size or starve the operator's shared gate for that peer.
@@ -395,26 +414,26 @@ async def _acquire_peer_capacity(
     deadline = time.monotonic() + wait_s
     while True:
         acquired, store_ok = await asyncio.to_thread(
-            host_store.try_acquire_peer_lease,
-            peer_id, lease_id, cap, ttl_s=ttl_s)
+            host_store.try_acquire_peer_lease, peer_id, lease_id, cap, ttl_s=ttl_s
+        )
         if not store_ok:
             return None, "unavailable"
         if acquired:
-            return _PeerCapacitySlot(
-                peer_id=peer_id, lease_id=lease_id, ttl_s=ttl_s), None
+            return _PeerCapacitySlot(peer_id=peer_id, lease_id=lease_id, ttl_s=ttl_s), None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None, "saturated"
         await asyncio.sleep(min(0.1, remaining))
 
 
-def _peer_capacity_error(peer_id: str, cap: int, reason: str,
-                         started: float) -> dict:
+def _peer_capacity_error(peer_id: str, cap: int, reason: str, started: float) -> dict:
     kind = "network_error" if reason == "unavailable" else "rate_limit"
-    detail = ("shared peer gate unavailable" if reason == "unavailable" else
-              f"in-flight cap {cap} saturated")
-    return _err(kind, 0, _elapsed_ms(started),
-                f"antseed peer {peer_id[:10]} {detail}")
+    detail = (
+        "shared peer gate unavailable"
+        if reason == "unavailable"
+        else f"in-flight cap {cap} saturated"
+    )
+    return _err(kind, 0, _elapsed_ms(started), f"antseed peer {peer_id[:10]} {detail}")
 
 
 def make_async_call_provider(
@@ -434,20 +453,28 @@ def make_async_call_provider(
     async def call(request: dict) -> dict:
         if request.get("protocol") == "decisions":
             from provider_adapters.decisions import call_decisions
-            return await call_decisions(request, env_get=_env_get, client=client,
-                timeout_s=timeout_s, extra_headers=_extra, token_providers=token_providers)
+
+            return await call_decisions(
+                request,
+                env_get=_env_get,
+                client=client,
+                timeout_s=timeout_s,
+                extra_headers=_extra,
+                token_providers=token_providers,
+            )
         api_kind = request.get("api_kind", "openai_compatible")
         if api_kind != "openai_compatible":
-            return _err("unsupported_api_kind", 0, 0,
-                        f"api_kind={api_kind!r} not supported by HTTP backend")
+            return _err(
+                "unsupported_api_kind", 0, 0, f"api_kind={api_kind!r} not supported by HTTP backend"
+            )
 
-        prep, err = _prepare_openai_call(
-            request, _env_get, _extra, timeout_s, token_providers)
+        prep, err = _prepare_openai_call(request, _env_get, _extra, timeout_s, token_providers)
         if err is not None:
             return err
         url, body, headers, timeout = prep
 
         import time as _time
+
         t0 = _time.monotonic()
         offer = request.get("offer") or {}
         peer_id = offer.get("peer_id")
@@ -456,13 +483,16 @@ def make_async_call_provider(
         # adapter. Acquiring here as well would deadlock a cap=1 peer against
         # this same request.
         uses_streaming_backend = request.get("first_token_timeout_ms") is not None
-        timing = ProviderTiming(request, timeout, "buffered_sse" if uses_streaming_backend else "buffered")
+        timing = ProviderTiming(
+            request, timeout, "buffered_sse" if uses_streaming_backend else "buffered"
+        )
         slot = None
         if not uses_streaming_backend:
             slot, gate_error = await _acquire_peer_capacity(request, timeout, _env_get)
             if gate_error:
-                return timing.attach(_peer_capacity_error(
-                    str(peer_id or ""), int(cap or 0), gate_error, t0))
+                return timing.attach(
+                    _peer_capacity_error(str(peer_id or ""), int(cap or 0), gate_error, t0)
+                )
         try:
             try:
                 # HTTPX limits inactivity between reads; a trickling response can
@@ -485,30 +515,53 @@ def make_async_call_provider(
                             extra_headers=_extra,
                             timeout_s=timeout_s,
                             token_providers=token_providers,
-                            provider_rules=provider_rules, _timing=timing,
+                            provider_rules=provider_rules,
+                            _timing=timing,
                         )
                     else:
                         from byo_http import buyer_client, is_byo_buyer
+
                         if is_byo_buyer(request, _env_get):
                             async with buyer_client() as buyer:
                                 timing.data["phase"] = "connection_pool"
-                                resp = await _post_bounded(buyer, url, json=body, headers=headers, timeout=timeout, **timing.http_options(buyer))
+                                resp = await _post_bounded(
+                                    buyer,
+                                    url,
+                                    json=body,
+                                    headers=headers,
+                                    timeout=timeout,
+                                    **timing.http_options(buyer),
+                                )
                         elif client is not None:
                             timing.data["phase"] = "connection_pool"
                             resp = await client.post(
-                                url, json=body, headers=headers, timeout=timeout, **timing.http_options(client))
+                                url,
+                                json=body,
+                                headers=headers,
+                                timeout=timeout,
+                                **timing.http_options(client),
+                            )
                         else:
                             async with httpx.AsyncClient() as c:
                                 timing.data["phase"] = "connection_pool"
                                 resp = await c.post(
-                                    url, json=body, headers=headers, timeout=timeout, **timing.http_options(c))
+                                    url,
+                                    json=body,
+                                    headers=headers,
+                                    timeout=timeout,
+                                    **timing.http_options(c),
+                                )
                         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
                         result = _parse_openai_response(
-                            resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
+                            resp,
+                            _elapsed_ms(t0),
+                            error_map=request.get("error_map") or rules.get("error_map"),
+                        )
             except (TimeoutError, httpx.TimeoutException) as exc:
-                timing.data["timeout_source"] = "attempt_deadline" if deadline.expired() else type(exc).__name__
-                result = _err("timeout", 0, _elapsed_ms(t0),
-                              f"POST {url} timed out")
+                timing.data["timeout_source"] = (
+                    "attempt_deadline" if deadline.expired() else type(exc).__name__
+                )
+                result = _err("timeout", 0, _elapsed_ms(t0), f"POST {url} timed out")
             except (httpx.NetworkError, httpx.RequestError) as e:
                 result = _err("network_error", 0, _elapsed_ms(t0), str(e))
             except ResponseTooLarge as e:
@@ -526,13 +579,16 @@ class ResponseTooLarge(Exception):
 
 
 def _byo_caps() -> tuple[int, int]:
-    return (int(os.getenv("BYO_MAX_RESPONSE_BYTES", str(32 << 20))),
-            int(os.getenv("BYO_MAX_SSE_LINE_BYTES", str(1 << 20))))
+    return (
+        int(os.getenv("BYO_MAX_RESPONSE_BYTES", str(32 << 20))),
+        int(os.getenv("BYO_MAX_SSE_LINE_BYTES", str(1 << 20))),
+    )
 
 
 async def _post_bounded(http, url: str, **kwargs):
     """POST and buffer at most BYO_MAX_RESPONSE_BYTES of the body."""
     import httpx
+
     cap = _byo_caps()[0]
     async with http.stream("POST", url, **kwargs) as resp:
         raw = bytearray()
@@ -540,8 +596,9 @@ async def _post_bounded(http, url: str, **kwargs):
             raw.extend(chunk)
             if len(raw) > cap:
                 raise ResponseTooLarge(f"response exceeds {cap} bytes")
-        return httpx.Response(resp.status_code, headers=resp.headers,
-                              content=bytes(raw), request=resp.request)
+        return httpx.Response(
+            resp.status_code, headers=resp.headers, content=bytes(raw), request=resp.request
+        )
 
 
 async def _read_head(resp, limit: int = 4096) -> bytes:
@@ -583,11 +640,20 @@ async def stream_openai_compatible(
     provider_rules: dict[str, dict] | None = None,
     _timing: ProviderTiming | None = None,
 ) -> dict:
-    timing = _timing or ProviderTiming(request, (request.get("timeout_ms") or timeout_s * 1000) / 1000, "streaming")
+    timing = _timing or ProviderTiming(
+        request, (request.get("timeout_ms") or timeout_s * 1000) / 1000, "streaming"
+    )
     result = await _stream_openai_compatible_impl(
-        request, emit, env_get=env_get, extra_headers=extra_headers, client=client,
-        timeout_s=timeout_s, token_providers=token_providers,
-        provider_rules=provider_rules, _timing=timing)
+        request,
+        emit,
+        env_get=env_get,
+        extra_headers=extra_headers,
+        client=client,
+        timeout_s=timeout_s,
+        token_providers=token_providers,
+        provider_rules=provider_rules,
+        _timing=timing,
+    )
     return timing.attach(result)
 
 
@@ -612,8 +678,8 @@ async def _stream_openai_compatible_impl(
     pre-delta timeout returns a classified `timeout` error WITHOUT emitting, so the
     core falls through to the next candidate."""
     prep, err = _prepare_openai_call(
-        request, env_get or os.environ.get, dict(extra_headers or {}),
-        timeout_s, token_providers)
+        request, env_get or os.environ.get, dict(extra_headers or {}), timeout_s, token_providers
+    )
     if err is not None:
         return err
     url, body, headers, timeout = prep
@@ -626,14 +692,15 @@ async def _stream_openai_compatible_impl(
     cap = offer.get("max_concurrency")
     slot, gate_error = await _acquire_peer_capacity(request, timeout, env_get or os.environ.get)
     if gate_error:
-        return _peer_capacity_error(
-            str(peer_id or ""), int(cap or 0), gate_error, t0)
+        return _peer_capacity_error(str(peer_id or ""), int(cap or 0), gate_error, t0)
 
     from byo_http import buyer_client, is_byo_buyer
+
     _byo = is_byo_buyer(request, env_get or os.environ.get)
     _owns_client = client is None or _byo
     if _owns_client:
         import httpx
+
         client = buyer_client() if _byo else httpx.AsyncClient()
 
     emitted = False
@@ -662,23 +729,38 @@ async def _stream_openai_compatible_impl(
             async with AsyncExitStack() as stack:
                 try:
                     _timing.data["phase"] = "connection_pool"
-                    resp = await before_first_output(stack.enter_async_context(
-                        client.stream("POST", url, json=body, headers=headers,
-                                      timeout=timeout, **_timing.http_options(client))), first_timeout_s, t0, _saw_output)
+                    resp = await before_first_output(
+                        stack.enter_async_context(
+                            client.stream(
+                                "POST",
+                                url,
+                                json=body,
+                                headers=headers,
+                                timeout=timeout,
+                                **_timing.http_options(client),
+                            )
+                        ),
+                        first_timeout_s,
+                        t0,
+                        _saw_output,
+                    )
                 except (asyncio.TimeoutError, TimeoutError):
                     return _timeout_err()
                 if not (200 <= resp.status_code < 300):
-                    raw = (await _read_head(resp) if _byo else await resp.aread()
-                           ).decode("utf-8", "replace")
+                    raw = (await _read_head(resp) if _byo else await resp.aread()).decode(
+                        "utf-8", "replace"
+                    )
                     kind = classify_provider_error(
-                        resp.status_code, raw, request.get("error_map") or rules.get("error_map"))
+                        resp.status_code, raw, request.get("error_map") or rules.get("error_map")
+                    )
                     return _err(kind, resp.status_code, _latency(), raw[:500])
 
                 lines = (_bounded_lines(resp) if _byo else resp.aiter_lines()).__aiter__()
                 while True:
                     try:
                         line = await before_first_output(
-                            lines.__anext__(), first_timeout_s, t0, _saw_output)
+                            lines.__anext__(), first_timeout_s, t0, _saw_output
+                        )
                     except StopAsyncIteration:
                         break
                     except (asyncio.TimeoutError, TimeoutError):
@@ -687,7 +769,7 @@ async def _stream_openai_compatible_impl(
                         raise
                     if not line or not line.startswith("data:"):
                         continue
-                    data = line[len("data:"):].strip()
+                    data = line[len("data:") :].strip()
                     if data == "[DONE]":
                         break
                     try:
@@ -719,9 +801,14 @@ async def _stream_openai_compatible_impl(
                         for tc in delta.get("tool_calls") or []:
                             saw_output = True
                             idx = tc.get("index", 0)
-                            acc = tool_calls_acc.setdefault(idx, {
-                                "id": None, "type": "function",
-                                "function": {"name": "", "arguments": ""}})
+                            acc = tool_calls_acc.setdefault(
+                                idx,
+                                {
+                                    "id": None,
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
                             if tc.get("id"):
                                 acc["id"] = tc["id"]
                             fn = tc.get("function") or {}
@@ -730,18 +817,26 @@ async def _stream_openai_compatible_impl(
                             if fn.get("arguments"):
                                 acc["function"]["arguments"] += fn["arguments"]
         except ResponseTooLarge as exc:
-            return _err("stream_interrupted" if emitted else "bad_response", 200, _latency(), str(exc))
+            return _err(
+                "stream_interrupted" if emitted else "bad_response", 200, _latency(), str(exc)
+            )
         except Exception as exc:  # noqa: BLE001 — classified below
             partial = "".join(text_parts)
             if emitted:
-                return _err("stream_interrupted", 0, _latency(),
-                            f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
+                return _err(
+                    "stream_interrupted",
+                    0,
+                    _latency(),
+                    f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})",
+                )
             return _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
 
         tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)] or None
         text = "".join(text_parts)
-        provider_message = {**{k: "".join(v) for k, v in reasoning_parts.items()},
-                            **({"reasoning_details": reasoning_details} if reasoning_details else {})}
+        provider_message = {
+            **{k: "".join(v) for k, v in reasoning_parts.items()},
+            **({"reasoning_details": reasoning_details} if reasoning_details else {}),
+        }
         if not text.strip() and not tool_calls and not _has_reasoning_content(provider_message):
             return _err("bad_response", 200, _latency(), "empty assistant content")
         return {
@@ -759,7 +854,11 @@ async def _stream_openai_compatible_impl(
                 "raw_model": raw_model,
                 "provider_message": provider_message,
                 "provider_usage": usage,
-                "upstream": {k: _timing.data[k] for k in ("upstream_id", "upstream_provider", "tokens_reasoning") if k in _timing.data},
+                "upstream": {
+                    k: _timing.data[k]
+                    for k in ("upstream_id", "upstream_provider", "tokens_reasoning")
+                    if k in _timing.data
+                },
                 "tokens_reasoning": _timing.data.get("tokens_reasoning"),
             },
         }
@@ -792,8 +891,7 @@ def _parse_openai_response(
         choice = choices[0]
         finish = choice.get("finish_reason")
         if finish == "content_filter":
-            return _err("content_filter", status, latency,
-                        "blocked by provider filter")
+            return _err("content_filter", status, latency, "blocked by provider filter")
 
         msg = choice.get("message") or {}
         usage = data.get("usage") or {}
@@ -845,8 +943,10 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
     if peer_id:
         headers["x-antseed-pin-peer"] = peer_id
     started = time.monotonic()
-    timeout = min(request.get("timeout_ms") or 30_000,
-                  request.get("first_token_timeout_ms") or 30_000) / 1000
+    timeout = (
+        min(request.get("timeout_ms") or 30_000, request.get("first_token_timeout_ms") or 30_000)
+        / 1000
+    )
     slot = None
     try:
         async with asyncio.timeout(timeout):
@@ -854,9 +954,13 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
             if gate_error:
                 return _peer_capacity_error(peer_id, offer["max_concurrency"], gate_error, started)
             allowance.dispatch(bound)
-            response = await _post_bounded(client, url, content=body,
-                                           headers={**headers, "Content-Type": "application/json"},
-                                           follow_redirects=False)
+            response = await _post_bounded(
+                client,
+                url,
+                content=body,
+                headers={**headers, "Content-Type": "application/json"},
+                follow_redirects=False,
+            )
         result = _parse_openai_response(response, _elapsed_ms(started), request.get("error_map"))
     except (TimeoutError, httpx.TimeoutException):
         return _err("timeout", 0, _elapsed_ms(started), "provider request timed out")

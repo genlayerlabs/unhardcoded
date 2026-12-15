@@ -1,4 +1,5 @@
 """Image/compose hardening that no runtime test would notice regressing."""
+
 import fnmatch
 import json
 import re
@@ -28,7 +29,9 @@ def test_build_context_never_ships_codex_oauth_tokens():
 
 
 def test_router_image_defaults_to_the_authenticated_ingress():
-    cmd = next(ln for ln in (_ROOT / "Dockerfile").read_text().splitlines() if ln.startswith("CMD "))
+    cmd = next(
+        ln for ln in (_ROOT / "Dockerfile").read_text().splitlines() if ln.startswith("CMD ")
+    )
     argv = json.loads(cmd[4:])
     assert argv[:2] == ["uvicorn", "auth_proxy:app"], argv
     assert "serve.py" not in argv

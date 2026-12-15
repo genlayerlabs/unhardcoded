@@ -3,6 +3,7 @@
 Credentials are passed explicitly by the caller, never read from process env.
 Async cancellation propagates. Retries share the caller's absolute deadline.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -14,8 +15,10 @@ import httpx
 
 from . import DecisionError, DecisionResult, validate_answer, probability_decimals_for_model
 
-ENDPOINTS = {"openrouter": "https://openrouter.ai/api/alpha/decisions",
-             "typesafe": "https://api.typesafe.ai/v1/systemone"}
+ENDPOINTS = {
+    "openrouter": "https://openrouter.ai/api/alpha/decisions",
+    "typesafe": "https://api.typesafe.ai/v1/systemone",
+}
 MODELS = {"openrouter": "typesafe/jev-1.13", "typesafe": "jev-1.13"}
 MAX_REQUEST_BYTES = 32000
 MAX_RESPONSE_BYTES = 65536
@@ -31,13 +34,26 @@ def _unique_object(pairs):
 
 
 class JevDecisionProvider:
-    def __init__(self, api_key, *, transport="openrouter", model=None, max_retries=0,
-                 client=None, allowance=None):
+    def __init__(
+        self,
+        api_key,
+        *,
+        transport="openrouter",
+        model=None,
+        max_retries=0,
+        client=None,
+        allowance=None,
+    ):
         if transport not in ENDPOINTS or type(max_retries) is not int or not 0 <= max_retries <= 1:
             raise ValueError("Invalid decision transport configuration")
         self.api_key = api_key
         self.transport, self.model = transport, model or MODELS[transport]
-        if not isinstance(self.model, str) or not self.model or "latest" in self.model or len(self.model) > 100:
+        if (
+            not isinstance(self.model, str)
+            or not self.model
+            or "latest" in self.model
+            or len(self.model) > 100
+        ):
             raise ValueError("Pin a decision model version")
         self.max_retries, self.client = max_retries, client
         if allowance is not None and max_retries:
@@ -48,10 +64,21 @@ class JevDecisionProvider:
         request.validate()
         if not self.api_key:
             raise DecisionError("missing_credentials", cost_usd=0)
-        body = json.dumps({"model": self.model, "state": request.state,
-            "questions": {"selection": {"type": "choice", "instructions": request.instruction,
-                "criteria": {c.id: c.description for c in request.choices}}}},
-            allow_nan=False, separators=(",", ":")).encode()
+        body = json.dumps(
+            {
+                "model": self.model,
+                "state": request.state,
+                "questions": {
+                    "selection": {
+                        "type": "choice",
+                        "instructions": request.instruction,
+                        "criteria": {c.id: c.description for c in request.choices},
+                    }
+                },
+            },
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode()
         if len(body) > MAX_REQUEST_BYTES:
             raise DecisionError("request_too_large", cost_usd=0)
         started = time.monotonic()
@@ -66,7 +93,9 @@ class JevDecisionProvider:
         allowance = self.allowance
         if allowance is None:
             return await self._run(client, body, request, deadline, started)
-        bound = allowance.prepare_decision(self.transport, ENDPOINTS[self.transport], self.model, body)
+        bound = allowance.prepare_decision(
+            self.transport, ENDPOINTS[self.transport], self.model, body
+        )
         if bound is None:
             raise DecisionError(allowance.denial, cost_usd=0)
         allowance.dispatch(bound)
@@ -86,28 +115,41 @@ class JevDecisionProvider:
                 for attempt in range(self.max_retries + 1):
                     attempts += 1
                     try:
-                        async with client.stream("POST", ENDPOINTS[self.transport], content=body,
-                                headers={"Authorization": f"Bearer {self.api_key}",
-                                         "Content-Type": "application/json"},
-                                timeout=max(.001, deadline - time.monotonic()), follow_redirects=False) as response:
+                        async with client.stream(
+                            "POST",
+                            ENDPOINTS[self.transport],
+                            content=body,
+                            headers={
+                                "Authorization": f"Bearer {self.api_key}",
+                                "Content-Type": "application/json",
+                            },
+                            timeout=max(0.001, deadline - time.monotonic()),
+                            follow_redirects=False,
+                        ) as response:
                             if response.status_code != 200:
-                                transient = response.status_code == 429 or response.status_code >= 500
+                                transient = (
+                                    response.status_code == 429 or response.status_code >= 500
+                                )
                                 if transient and attempt < self.max_retries:
                                     had_unmetered_attempt = True
-                                    await asyncio.sleep(.05)
+                                    await asyncio.sleep(0.05)
                                     continue
-                                raise DecisionError(f"http_{response.status_code}", attempts=attempts)
+                                raise DecisionError(
+                                    f"http_{response.status_code}", attempts=attempts
+                                )
                             raw = bytearray()
                             async for chunk in response.aiter_bytes():
                                 raw.extend(chunk)
                                 if len(raw) > MAX_RESPONSE_BYTES:
                                     raise DecisionError("response_too_large", attempts=attempts)
-                            return self._parse(bytes(raw), request, started, attempts, had_unmetered_attempt)
+                            return self._parse(
+                                bytes(raw), request, started, attempts, had_unmetered_attempt
+                            )
                     except httpx.TransportError:
                         if attempt == self.max_retries:
                             raise DecisionError("transport", attempts=attempts) from None
                         had_unmetered_attempt = True
-                        await asyncio.sleep(.05)
+                        await asyncio.sleep(0.05)
         except TimeoutError:
             raise DecisionError("timeout", attempts=attempts) from None
 
@@ -117,7 +159,9 @@ class JevDecisionProvider:
             data = json.loads(raw, object_pairs_hook=_unique_object)
             usage = data.get("usage") or {}
             cost = usage.get("cost")
-            if cost is not None and (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
+            if cost is not None and (
+                type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0
+            ):
                 cost = None
                 raise ValueError("Invalid usage")
             tokens = usage.get("input_tokens")
@@ -127,10 +171,25 @@ class JevDecisionProvider:
             if not isinstance(model, str) or not model or len(model) > 160:
                 raise ValueError("Missing model")
             selected, probs, confidence, entropy = validate_answer(
-                data.get("answers", {}).get("selection"), [c.id for c in request.choices],
-                probability_decimals=probability_decimals_for_model(model))
-            return DecisionResult(selected, probs, confidence, entropy, self.transport, model,
-                (time.monotonic() - started) * 1000, None if had_unmetered_attempt else cost, tokens, attempts)
+                data.get("answers", {}).get("selection"),
+                [c.id for c in request.choices],
+                probability_decimals=probability_decimals_for_model(model),
+            )
+            return DecisionResult(
+                selected,
+                probs,
+                confidence,
+                entropy,
+                self.transport,
+                model,
+                (time.monotonic() - started) * 1000,
+                None if had_unmetered_attempt else cost,
+                tokens,
+                attempts,
+            )
         except (ValueError, AttributeError, TypeError, DecisionError) as exc:
-            raise DecisionError(exc.reason if isinstance(exc, DecisionError) else "invalid_response",
-                                cost_usd=None if had_unmetered_attempt else cost, attempts=attempts) from None
+            raise DecisionError(
+                exc.reason if isinstance(exc, DecisionError) else "invalid_response",
+                cost_usd=None if had_unmetered_attempt else cost,
+                attempts=attempts,
+            ) from None

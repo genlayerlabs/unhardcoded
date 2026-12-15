@@ -11,6 +11,7 @@ that, untouched. The commit point (first emit) is the shim's business.
 Pre-delta failures return classified errors WITHOUT emitting, so the core
 falls through to the next candidate exactly as in non-streaming mode.
 """
+
 from __future__ import annotations
 
 import json
@@ -27,6 +28,7 @@ from provider_adapters.common import (
     first_token_timeout_err,
     first_token_timeout_s,
 )
+
 # The openai-compatible STREAM backend lives with its non-stream sibling in the
 # adapter leaf (it shares _prepare_openai_call); re-exported here so the dispatcher
 # and shim keep their import site. This module → provider_adapters (the allowed
@@ -37,6 +39,7 @@ Emit = Callable[[str], Awaitable[None]]
 
 
 # ---- codex stream backend ----------------------------------------------------
+
 
 async def stream_codex(
     request: dict,
@@ -60,8 +63,11 @@ async def stream_codex(
         if observe is None:
             return
         try:
-            hdrs = {k.lower(): v for k, v in dict(headers or {}).items()
-                    if re.search(r"ratelimit|usage|quota|percent", k, re.I)}
+            hdrs = {
+                k.lower(): v
+                for k, v in dict(headers or {}).items()
+                if re.search(r"ratelimit|usage|quota|percent", k, re.I)
+            }
             observe({"status": status, "headers": hdrs, "ts": int(time.time())})
         except Exception:
             pass
@@ -79,6 +85,7 @@ async def stream_codex(
     owns_client = client is None
     if owns_client:
         import httpx
+
         client = httpx.AsyncClient()
 
     t0 = time.monotonic()
@@ -98,9 +105,14 @@ async def stream_codex(
     try:
         async with AsyncExitStack() as stack:
             try:
-                resp = await before_first_output(stack.enter_async_context(
-                    client.stream("POST", url, json=body, headers=headers,
-                                  timeout=timeout)), first_timeout_s, t0, _emitted)
+                resp = await before_first_output(
+                    stack.enter_async_context(
+                        client.stream("POST", url, json=body, headers=headers, timeout=timeout)
+                    ),
+                    first_timeout_s,
+                    t0,
+                    _emitted,
+                )
             except (asyncio.TimeoutError, TimeoutError):
                 return _timeout_err()
             _notify(resp.status_code, resp.headers)
@@ -116,7 +128,8 @@ async def stream_codex(
             while True:
                 try:
                     line = await before_first_output(
-                        stream_lines.__anext__(), first_timeout_s, t0, _emitted)
+                        stream_lines.__anext__(), first_timeout_s, t0, _emitted
+                    )
                 except StopAsyncIteration:
                     break
                 except (asyncio.TimeoutError, TimeoutError):
@@ -125,7 +138,7 @@ async def stream_codex(
                     raise
                 lines.append(line)
                 if line.startswith("data:"):
-                    data = line[len("data:"):].strip()
+                    data = line[len("data:") :].strip()
                     try:
                         ev = json.loads(data)
                     except ValueError:
@@ -137,8 +150,12 @@ async def stream_codex(
         if emitted:
             partial = aggregate_codex_sse(lines, _latency())
             text = ((partial.get("response") or {}).get("text") or "")[:200]
-            return _err("stream_interrupted", 0, _latency(),
-                        f"{type(exc).__name__}: {exc} (partial: {text!r})")
+            return _err(
+                "stream_interrupted",
+                0,
+                _latency(),
+                f"{type(exc).__name__}: {exc} (partial: {text!r})",
+            )
         return _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
     finally:
         if owns_client:
@@ -149,6 +166,7 @@ async def stream_codex(
 
 
 # ---- dispatcher ----------------------------------------------------------------
+
 
 def make_streaming_dispatcher(default, handlers: dict | None = None):
     """api_kind -> stream backend, mirroring make_api_kind_dispatcher but for
@@ -169,8 +187,9 @@ async def stream_unsupported_api_kind(request: dict, emit: Emit) -> dict:
     candidate instead of accidentally sending Anthropic/Gemini native requests
     through the OpenAI-compatible streaming endpoint.
     """
-    return _err("bad_request", 0, 0,
-                f"streaming unsupported for api_kind={request.get('api_kind')!r}")
+    return _err(
+        "bad_request", 0, 0, f"streaming unsupported for api_kind={request.get('api_kind')!r}"
+    )
 
 
 # ---- OpenAI chat.completion.chunk encoding --------------------------------------
@@ -210,8 +229,14 @@ def encode_text_chunk(stream_id: str, model: str, text: str) -> str:
     return _chunk(stream_id, model, {"delta": {"content": text}, "finish_reason": None})
 
 
-def encode_final_chunk(stream_id: str, model: str, finish_reason: str | None,
-                       tool_calls, usage: dict | None, x_router: dict | None) -> str:
+def encode_final_chunk(
+    stream_id: str,
+    model: str,
+    finish_reason: str | None,
+    tool_calls,
+    usage: dict | None,
+    x_router: dict | None,
+) -> str:
     delta: dict = {}
     if tool_calls:
         delta["tool_calls"] = tool_calls
@@ -220,10 +245,14 @@ def encode_final_chunk(stream_id: str, model: str, finish_reason: str | None,
         extra["usage"] = usage
     if x_router:
         extra["x_router"] = x_router
-    return _chunk(stream_id, model,
-                  {"delta": delta, "finish_reason": finish_reason or "stop"}, extra)
+    return _chunk(
+        stream_id, model, {"delta": delta, "finish_reason": finish_reason or "stop"}, extra
+    )
 
 
 def encode_error_event(message: str, code: str | None = None) -> str:
-    return "data: " + json.dumps({"error": {
-        "message": message, "type": "router_error", "code": code}}) + "\n\n"
+    return (
+        "data: "
+        + json.dumps({"error": {"message": message, "type": "router_error", "code": code}})
+        + "\n\n"
+    )

@@ -4,6 +4,7 @@ read/refresh from auth.json, Responses-API request translation, SSE
 aggregation, and the api_kind dispatcher. The live streaming HTTP call is not
 exercised (no subscription in CI); everything around it is.
 """
+
 from __future__ import annotations
 
 import base64
@@ -22,7 +23,9 @@ from llm_router_host import make_api_kind_dispatcher  # noqa: E402
 
 
 def _jwt(exp: int) -> str:
-    def b64(d): return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    def b64(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+
     return f"{b64({'alg': 'none'})}.{b64({'exp': exp})}.sig"
 
 
@@ -30,11 +33,13 @@ class _Resp:
     def __init__(self, status, payload):
         self.status_code = status
         self._payload = payload
+
     def json(self):
         return self._payload
 
 
 # ---- codex_auth --------------------------------------------------------
+
 
 def test_extract_tokens_accepts_nested_and_top_level():
     nested = _extract_tokens({"tokens": {"access_token": "a", "account_id": "acc"}})
@@ -50,8 +55,9 @@ def test_jwt_exp_reads_expiry():
 
 def test_access_token_reads_from_auth_json(tmp_path):
     p = tmp_path / "auth.json"
-    p.write_text(json.dumps({"tokens": {
-        "access_token": _jwt(1_900_000_000), "account_id": "acc-1"}}))
+    p.write_text(
+        json.dumps({"tokens": {"access_token": _jwt(1_900_000_000), "account_id": "acc-1"}})
+    )
     auth = CodexAuth(p, now=lambda: 1_000_000_000)
     assert auth.access_token().startswith("ey") or "." in auth.access_token()
     assert auth.account_id() == "acc-1"
@@ -59,13 +65,20 @@ def test_access_token_reads_from_auth_json(tmp_path):
 
 def test_expired_token_triggers_refresh_and_writeback(tmp_path):
     p = tmp_path / "auth.json"
-    p.write_text(json.dumps({"tokens": {
-        "access_token": _jwt(1_000),          # long expired
-        "refresh_token": "refresh-abc",
-        "account_id": "acc-1",
-    }}))
+    p.write_text(
+        json.dumps(
+            {
+                "tokens": {
+                    "access_token": _jwt(1_000),  # long expired
+                    "refresh_token": "refresh-abc",
+                    "account_id": "acc-1",
+                }
+            }
+        )
+    )
     calls = []
     new_token = _jwt(1_900_000_000)
+
     def fake_post(url, json):
         calls.append((url, json))
         return _Resp(200, {"access_token": new_token, "refresh_token": "refresh-def"})
@@ -88,11 +101,14 @@ def test_missing_auth_json_yields_no_token(tmp_path):
 
 # ---- codex_backend translation -----------------------------------------
 
+
 def test_messages_to_input():
-    items = cb._messages_to_input([
-        {"role": "system", "content": "be terse"},
-        {"role": "user", "content": "hi"},
-    ])
+    items = cb._messages_to_input(
+        [
+            {"role": "system", "content": "be terse"},
+            {"role": "user", "content": "hi"},
+        ]
+    )
     assert items == [
         {"role": "system", "content": "be terse"},
         {"role": "user", "content": "hi"},
@@ -100,17 +116,24 @@ def test_messages_to_input():
 
 
 def test_build_codex_body_uses_responses_shape():
-    body = cb.build_codex_body({
-        "served_model_id": "gpt-5.5-codex",
-        "messages": [{"role": "user", "content": "hi"}],
-        "max_tokens": 256,
-        "temperature": 0.3,
-    })
+    body = cb.build_codex_body(
+        {
+            "served_model_id": "gpt-5.5-codex",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 256,
+            "temperature": 0.3,
+        }
+    )
     assert body["model"] == "gpt-5.5-codex"
     assert body["stream"] is True
     assert body["store"] is False
     assert body["instructions"] == "You are a concise assistant."
-    assert cb.build_codex_body({"served_model_id": "gpt-5.5-codex", "instructions": "custom"})["instructions"] == "custom"
+    assert (
+        cb.build_codex_body({"served_model_id": "gpt-5.5-codex", "instructions": "custom"})[
+            "instructions"
+        ]
+        == "custom"
+    )
     assert body["input"][0]["role"] == "user"
     # ChatGPT-account Codex rejects the public Responses max_output_tokens and
     # temperature params.
@@ -150,11 +173,18 @@ def test_aggregate_sse_maps_failure_to_error():
 
 # ---- dispatcher --------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_dispatcher_routes_by_api_kind():
     seen = {}
-    async def default(req): seen["default"] = req; return {"ok": True, "via": "default"}
-    async def codex(req): seen["codex"] = req; return {"ok": True, "via": "codex"}
+
+    async def default(req):
+        seen["default"] = req
+        return {"ok": True, "via": "default"}
+
+    async def codex(req):
+        seen["codex"] = req
+        return {"ok": True, "via": "codex"}
 
     dispatch = make_api_kind_dispatcher(default=default, handlers={"openai_codex": codex})
     r1 = await dispatch({"api_kind": "openai_compatible"})
@@ -166,25 +196,44 @@ async def test_dispatcher_routes_by_api_kind():
 # ── tool forwarding + native function-call aggregation (router tool-call fix) ──
 def _sse_tool(*events):
     import json as _j
+
     return [f"data: {_j.dumps(e)}" for e in events] + ["data: [DONE]"]
 
 
 def test_build_codex_body_forwards_and_flattens_tools():
-    body = cb.build_codex_body({
-        "served_model_id": "gpt-5.5",
-        "messages": [{"role": "user", "content": "hi"}],
-        "tools": [{"type": "function", "function": {
-            "name": "shell", "description": "Run a shell command",
-            "parameters": {"type": "object",
-                           "properties": {"command": {"type": "string"}},
-                           "required": ["command"]}}}],
-        "tool_choice": "auto",
-    })
-    assert body["tools"] == [{"type": "function", "name": "shell",
-        "description": "Run a shell command",
-        "parameters": {"type": "object",
-                       "properties": {"command": {"type": "string"}},
-                       "required": ["command"]}}]
+    body = cb.build_codex_body(
+        {
+            "served_model_id": "gpt-5.5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "shell",
+                        "description": "Run a shell command",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"command": {"type": "string"}},
+                            "required": ["command"],
+                        },
+                    },
+                }
+            ],
+            "tool_choice": "auto",
+        }
+    )
+    assert body["tools"] == [
+        {
+            "type": "function",
+            "name": "shell",
+            "description": "Run a shell command",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+        }
+    ]
     assert body["tool_choice"] == "auto"
 
 
@@ -194,29 +243,50 @@ def test_build_codex_body_no_tools_omits_key():
 
 
 def test_tool_choice_named_is_flattened():
-    assert cb._to_responses_tool_choice(
-        {"type": "function", "function": {"name": "shell"}}
-    ) == {"type": "function", "name": "shell"}
+    assert cb._to_responses_tool_choice({"type": "function", "function": {"name": "shell"}}) == {
+        "type": "function",
+        "name": "shell",
+    }
 
 
 def test_aggregate_codex_sse_native_function_call():
     lines = _sse_tool(
-        {"type": "response.output_item.added",
-         "item": {"id": "fc_1", "type": "function_call", "call_id": "call_abc",
-                  "name": "shell", "arguments": ""}, "output_index": 0},
-        {"type": "response.function_call_arguments.delta", "item_id": "fc_1",
-         "delta": "{\"command\": \"echo "},
-        {"type": "response.function_call_arguments.delta", "item_id": "fc_1",
-         "delta": "hi\"}"},
-        {"type": "response.function_call_arguments.done", "item_id": "fc_1",
-         "arguments": "{\"command\": \"echo hi\"}"},
-        {"type": "response.completed",
-         "response": {"usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}},
+        {
+            "type": "response.output_item.added",
+            "item": {
+                "id": "fc_1",
+                "type": "function_call",
+                "call_id": "call_abc",
+                "name": "shell",
+                "arguments": "",
+            },
+            "output_index": 0,
+        },
+        {
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_1",
+            "delta": '{"command": "echo ',
+        },
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": 'hi"}'},
+        {
+            "type": "response.function_call_arguments.done",
+            "item_id": "fc_1",
+            "arguments": '{"command": "echo hi"}',
+        },
+        {
+            "type": "response.completed",
+            "response": {"usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}},
+        },
     )
     r = cb.aggregate_codex_sse(lines, 42)["response"]
     assert r["finish_reason"] == "tool_calls"
-    assert r["tool_calls"] == [{"id": "call_abc", "type": "function",
-        "function": {"name": "shell", "arguments": "{\"command\": \"echo hi\"}"}}]
+    assert r["tool_calls"] == [
+        {
+            "id": "call_abc",
+            "type": "function",
+            "function": {"name": "shell", "arguments": '{"command": "echo hi"}'},
+        }
+    ]
     assert r["text"] == ""
 
 
@@ -236,7 +306,7 @@ def test_codex_call_invokes_observer_with_filtered_headers():
     call = cb.make_codex_async_call_provider(FakeAuth(), observe=lambda sig: seen.append(sig))
     r = asyncio.run(call({"served_model_id": "gpt-5.5", "messages": []}))
     assert r["error_kind"] == "auth_error"
-    assert seen and seen[0]["status"] == 0          # auth short-circuit observed
+    assert seen and seen[0]["status"] == 0  # auth short-circuit observed
 
 
 class _FakeCodexCallAuth:
@@ -259,6 +329,7 @@ class _SlowCodexStreamResponse:
     async def __aenter__(self):
         if self._open_delay:
             import asyncio
+
             await asyncio.sleep(self._open_delay)
         return self
 
@@ -268,6 +339,7 @@ class _SlowCodexStreamResponse:
     async def aiter_lines(self):
         if self._first_line_delay:
             import asyncio
+
             await asyncio.sleep(self._first_line_delay)
         for line in self._lines:
             yield line
@@ -305,11 +377,15 @@ def test_codex_call_first_token_timeout_opening_stream(monkeypatch):
     _patch_codex_async_client(monkeypatch, response)
 
     call = cb.make_codex_async_call_provider(_FakeCodexCallAuth())
-    r = asyncio.run(call({
-        "served_model_id": "gpt-5.5",
-        "messages": [],
-        "first_token_timeout_ms": 10,
-    }))
+    r = asyncio.run(
+        call(
+            {
+                "served_model_id": "gpt-5.5",
+                "messages": [],
+                "first_token_timeout_ms": 10,
+            }
+        )
+    )
     assert r["ok"] is False
     assert r["error_kind"] == "timeout"
     assert "first token timed out" in r["error_message"]
@@ -325,11 +401,15 @@ def test_codex_call_first_token_timeout_before_delta(monkeypatch):
     _patch_codex_async_client(monkeypatch, response)
 
     call = cb.make_codex_async_call_provider(_FakeCodexCallAuth())
-    r = asyncio.run(call({
-        "served_model_id": "gpt-5.5",
-        "messages": [],
-        "first_token_timeout_ms": 10,
-    }))
+    r = asyncio.run(
+        call(
+            {
+                "served_model_id": "gpt-5.5",
+                "messages": [],
+                "first_token_timeout_ms": 10,
+            }
+        )
+    )
     assert r["ok"] is False
     assert r["error_kind"] == "timeout"
     assert "first token timed out" in r["error_message"]
@@ -338,27 +418,42 @@ def test_codex_call_first_token_timeout_before_delta(monkeypatch):
 def test_messages_to_input_translates_tool_call_history():
     # the exact conversation shape that 400d live: every turn after the first
     # of a tool-using agent carries assistant tool_calls + tool results
-    items = cb._messages_to_input([
-        {"role": "system", "content": "be terse"},
-        {"role": "user", "content": "weather in BCN?"},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "call_1", "type": "function",
-             "function": {"name": "get_weather", "arguments": '{"city":"BCN"}'}},
-            {"id": "call_2", "type": "function",
-             "function": {"name": "get_time", "arguments": "{}"}},
-        ]},
-        {"role": "tool", "tool_call_id": "call_1", "content": "22C sunny"},
-        {"role": "tool", "tool_call_id": "call_2", "content": "14:00"},
-        {"role": "assistant", "content": "It's 22C."},
-        {"role": "user", "content": "and tomorrow?"},
-    ])
+    items = cb._messages_to_input(
+        [
+            {"role": "system", "content": "be terse"},
+            {"role": "user", "content": "weather in BCN?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": '{"city":"BCN"}'},
+                    },
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {"name": "get_time", "arguments": "{}"},
+                    },
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "22C sunny"},
+            {"role": "tool", "tool_call_id": "call_2", "content": "14:00"},
+            {"role": "assistant", "content": "It's 22C."},
+            {"role": "user", "content": "and tomorrow?"},
+        ]
+    )
     assert items == [
         {"role": "system", "content": "be terse"},
         {"role": "user", "content": "weather in BCN?"},
-        {"type": "function_call", "call_id": "call_1",
-         "name": "get_weather", "arguments": '{"city":"BCN"}'},
-        {"type": "function_call", "call_id": "call_2",
-         "name": "get_time", "arguments": "{}"},
+        {
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "get_weather",
+            "arguments": '{"city":"BCN"}',
+        },
+        {"type": "function_call", "call_id": "call_2", "name": "get_time", "arguments": "{}"},
         {"type": "function_call_output", "call_id": "call_1", "output": "22C sunny"},
         {"type": "function_call_output", "call_id": "call_2", "output": "14:00"},
         {"role": "assistant", "content": "It's 22C."},
@@ -369,11 +464,17 @@ def test_messages_to_input_translates_tool_call_history():
 
 
 def test_messages_to_input_keeps_assistant_text_alongside_calls():
-    items = cb._messages_to_input([
-        {"role": "assistant", "content": "checking…", "tool_calls": [
-            {"id": "c1", "type": "function",
-             "function": {"name": "f", "arguments": "{}"}}]},
-    ])
+    items = cb._messages_to_input(
+        [
+            {
+                "role": "assistant",
+                "content": "checking…",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+                ],
+            },
+        ]
+    )
     assert items == [
         {"role": "assistant", "content": "checking…"},
         {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
@@ -383,8 +484,9 @@ def test_messages_to_input_keeps_assistant_text_alongside_calls():
 def test_content_to_text_coerces_part_arrays():
     assert cb._content_to_text(None) == ""
     assert cb._content_to_text("x") == "x"
-    assert cb._content_to_text([{"type": "text", "text": "a"},
-                                {"type": "text", "text": "b"}]) == "ab"
+    assert (
+        cb._content_to_text([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "ab"
+    )
     assert cb._content_to_text(7) == "7"
 
 
@@ -395,16 +497,18 @@ def test_quota_headers_keeps_reset_signals_not_just_usage():
     contains none of ratelimit/usage/quota/percent."""
     import codex_backend as cb
 
-    kept = cb.quota_headers({
-        "x-codex-primary-used-percent": "98",
-        "x-codex-primary-reset-after-seconds": "3600",
-        "retry-after": "120",
-        "content-type": "application/json",
-        "set-cookie": "session=abc",
-    })
+    kept = cb.quota_headers(
+        {
+            "x-codex-primary-used-percent": "98",
+            "x-codex-primary-reset-after-seconds": "3600",
+            "retry-after": "120",
+            "content-type": "application/json",
+            "set-cookie": "session=abc",
+        }
+    )
 
-    assert "x-codex-primary-used-percent" in kept   # unchanged
+    assert "x-codex-primary-used-percent" in kept  # unchanged
     assert "x-codex-primary-reset-after-seconds" in kept
     assert "retry-after" in kept
-    assert "content-type" not in kept               # still narrow
-    assert "set-cookie" not in kept                 # never widen onto secrets
+    assert "content-type" not in kept  # still narrow
+    assert "set-cookie" not in kept  # never widen onto secrets

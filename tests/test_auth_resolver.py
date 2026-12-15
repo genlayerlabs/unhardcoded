@@ -2,6 +2,7 @@
 Host-side credential layer: provider `auth` descriptor → request headers.
 The router carries the `auth` blob opaquely; all auth semantics live here.
 """
+
 from __future__ import annotations
 
 import sys
@@ -19,30 +20,31 @@ def _env(mapping):
 
 # ---- auth kinds --------------------------------------------------------
 
+
 def test_bare_auth_env_is_treated_as_bearer():
-    headers, err = _resolve_auth_headers(
-        {"auth_env": "MY_KEY"}, _env({"MY_KEY": "sk-123"}))
+    headers, err = _resolve_auth_headers({"auth_env": "MY_KEY"}, _env({"MY_KEY": "sk-123"}))
     assert err is None
     assert headers == {"Authorization": "Bearer sk-123"}
 
 
 def test_bearer_missing_env_is_auth_error():
-    headers, err = _resolve_auth_headers(
-        {"auth_env": "MY_KEY"}, _env({}))
+    headers, err = _resolve_auth_headers({"auth_env": "MY_KEY"}, _env({}))
     assert headers is None
     assert err["error_kind"] == "auth_error"
 
 
 def test_kind_none_sends_no_authorization_header():
     headers, err = _resolve_auth_headers(
-        {"auth": {"kind": "none"}, "base_url": "http://localhost:8377/v1"}, _env({}))
+        {"auth": {"kind": "none"}, "base_url": "http://localhost:8377/v1"}, _env({})
+    )
     assert err is None
     assert headers == {}, "no Authorization header for kind=none"
 
 
 def test_kind_bearer_explicit_env():
     headers, err = _resolve_auth_headers(
-        {"auth": {"kind": "bearer", "env": "HEURIST"}}, _env({"HEURIST": "tok"}))
+        {"auth": {"kind": "bearer", "env": "HEURIST"}}, _env({"HEURIST": "tok"})
+    )
     assert err is None
     assert headers["Authorization"] == "Bearer tok"
 
@@ -58,8 +60,7 @@ def test_kind_oauth_uses_token_provider():
 
 
 def test_kind_oauth_without_provider_is_error():
-    headers, err = _resolve_auth_headers(
-        {"auth": {"kind": "oauth", "provider": "codex"}}, _env({}))
+    headers, err = _resolve_auth_headers({"auth": {"kind": "oauth", "provider": "codex"}}, _env({}))
     assert headers is None
     assert err["error_kind"] == "auth_error"
 
@@ -72,6 +73,7 @@ def test_unknown_kind_is_error():
 
 # ---- request prep ------------------------------------------------------
 
+
 def test_prepare_builds_url_body_and_headers():
     prep, err = _prepare_openai_call(
         {
@@ -82,7 +84,9 @@ def test_prepare_builds_url_body_and_headers():
             "temperature": 0.5,
             "auth": {"kind": "none"},
         },
-        _env({}), extra={}, timeout_s=30.0,
+        _env({}),
+        extra={},
+        timeout_s=30.0,
     )
     assert err is None
     url, body, headers, timeout = prep
@@ -98,7 +102,9 @@ def test_prepare_builds_url_body_and_headers():
 def test_prepare_propagates_auth_error():
     prep, err = _prepare_openai_call(
         {"served_model_id": "m", "base_url": "http://x", "auth_env": "UNSET"},
-        _env({}), extra={}, timeout_s=10.0,
+        _env({}),
+        extra={},
+        timeout_s=10.0,
     )
     assert prep is None
     assert err["error_kind"] == "auth_error"
@@ -106,7 +112,7 @@ def test_prepare_propagates_auth_error():
 
 def test_prepare_openai_call_prefers_offer_wire_model_id():
     request = {
-        "served_model_id": "qwen3-235b-a22b",       # curated family name
+        "served_model_id": "qwen3-235b-a22b",  # curated family name
         "offer": {"wire_model_id": "qwen3-235b-instruct"},  # what the peer serves
         "base_url": "http://localhost:8377/v1",
         "auth": {"kind": "none"},
@@ -123,8 +129,10 @@ def test_prepare_openai_call_pins_marketplace_peer_per_request():
     # offer's peer per request so the policy-selected peer is the one served.
     request = {
         "served_model_id": "claude-opus-4-8",
-        "offer": {"wire_model_id": "claude-opus-4-8",
-                  "peer_id": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c"},
+        "offer": {
+            "wire_model_id": "claude-opus-4-8",
+            "peer_id": "0329c5d3920e301740f78d6e17b8d1a11cca9b2c",
+        },
         "base_url": "http://localhost:8377/v1",
         "auth": {"kind": "none"},
         "messages": [{"role": "user", "content": "hi"}],
@@ -143,6 +151,7 @@ def test_prepare_openai_call_pins_marketplace_peer_per_request():
 
 # ---- Ollama auth --------------------------------------------------------
 
+
 def test_ollama_local_no_auth():
     """Local Ollama requires no authorization header (even with API key set)."""
     request = {
@@ -152,8 +161,7 @@ def test_ollama_local_no_auth():
         "auth_env": "OLLAMA_API_KEY",  # Explicitly set auth to verify suppression
         "messages": [{"role": "user", "content": "hi"}],
     }
-    prep, err = _prepare_openai_call(
-        request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
+    prep, err = _prepare_openai_call(request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
     assert err is None
     _url, _body, headers, _timeout = prep
     # Local Ollama should NOT use auth headers even if OLLAMA_API_KEY is set
@@ -169,8 +177,7 @@ def test_ollama_127_no_auth():
         "auth_env": "OLLAMA_API_KEY",  # Explicitly set auth to verify suppression
         "messages": [{"role": "user", "content": "hi"}],
     }
-    prep, err = _prepare_openai_call(
-        request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
+    prep, err = _prepare_openai_call(request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
     assert err is None
     _url, _body, headers, _timeout = prep
     # Local Ollama should NOT use auth headers
@@ -187,7 +194,8 @@ def test_ollama_cloud_requires_api_key():
     }
 
     prep, err = _prepare_openai_call(
-        request, _env({"OLLAMA_API_KEY": "sk-test-123"}), {}, 30.0, None)
+        request, _env({"OLLAMA_API_KEY": "sk-test-123"}), {}, 30.0, None
+    )
     assert err is None
     _url, _body, headers, _timeout = prep
     assert headers["Authorization"] == "Bearer sk-test-123"
@@ -202,8 +210,7 @@ def test_ollama_cloud_missing_api_key_is_error():
         "messages": [{"role": "user", "content": "hi"}],
     }
 
-    prep, err = _prepare_openai_call(
-        request, _env({}), {}, 30.0, None)
+    prep, err = _prepare_openai_call(request, _env({}), {}, 30.0, None)
     assert prep is None
     assert err["error_kind"] == "auth_error"
     assert "OLLAMA_API_KEY" in err["error_message"]
@@ -218,8 +225,7 @@ def test_ollama_detected_by_provider_id():
         "offer": {"seller_endpoint": "http://some-host:11434"},
         "messages": [{"role": "user", "content": "hi"}],
     }
-    prep, err = _prepare_openai_call(
-        request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
+    prep, err = _prepare_openai_call(request, _env({"OLLAMA_API_KEY": "test-key"}), {}, 30.0, None)
     assert err is None
     _url, _body, headers, _timeout = prep
     # Local endpoint (not ollama.com) should NOT use auth
@@ -235,8 +241,7 @@ def test_non_ollama_provider_unaffected():
         "auth_env": "OPENAI_API_KEY",
         "messages": [{"role": "user", "content": "hi"}],
     }
-    prep, err = _prepare_openai_call(
-        request, _env({"OPENAI_API_KEY": "sk-abc"}), {}, 30.0, None)
+    prep, err = _prepare_openai_call(request, _env({"OPENAI_API_KEY": "sk-abc"}), {}, 30.0, None)
     assert err is None
     _url, _body, headers, _timeout = prep
     assert headers["Authorization"] == "Bearer sk-abc"

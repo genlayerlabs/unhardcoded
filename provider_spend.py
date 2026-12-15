@@ -1,4 +1,5 @@
 """Configuration and cost handling for shared upstream spend admission."""
+
 from __future__ import annotations
 
 import json
@@ -33,8 +34,12 @@ def load(raw: str) -> SpendConfig:
         limits = {}
         identities = {}
         for identity, entry in data.items():
-            if (not identity or len(identity) > 128 or not isinstance(entry, dict)
-                    or set(entry) - {"daily_usd", "max_attempt_usd", "provider_ids"}):
+            if (
+                not identity
+                or len(identity) > 128
+                or not isinstance(entry, dict)
+                or set(entry) - {"daily_usd", "max_attempt_usd", "provider_ids"}
+            ):
                 raise ValueError
             limit = usd(entry.get("daily_usd"))
             reserve = usd(entry.get("max_attempt_usd"))
@@ -42,8 +47,12 @@ def load(raw: str) -> SpendConfig:
             if not reserve or not isinstance(providers, list) or not providers:
                 raise ValueError
             for provider_id in providers:
-                if (not isinstance(provider_id, str) or not provider_id or len(provider_id) > 128
-                        or provider_id in identities):
+                if (
+                    not isinstance(provider_id, str)
+                    or not provider_id
+                    or len(provider_id) > 128
+                    or provider_id in identities
+                ):
                     raise ValueError
                 identities[provider_id] = identity
             limits[identity] = (limit, reserve)

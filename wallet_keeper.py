@@ -71,6 +71,7 @@ move money). Every guardrail below is written to that asymmetry.
 
 Ships DARK: `antseed.keeper_enabled` defaults to 0 and must be armed deliberately.
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -121,14 +122,14 @@ CHAIN_READ_MAX_AGE_S = 900
 # --- hard limits. Deliberately NOT operator knobs: these bound the blast radius
 # of a misconfigured or hostile knob, so they must not be reachable from the same
 # surface that sets the knobs (the dashboard Config tab).
-MAX_TOPUP_USDC = 50          # mirrored server-side in antseed/control.js
-MIN_TOPUP_USDC = Decimal("0.01")          # below this a deposit is dust that only burns gas
-GAS_FLOOR_ETH = 0.0005         # reclaim needs gas; below this, do not try
-MAX_TX_PER_CYCLE = 8           # on-chain transactions one cycle may cause
+MAX_TOPUP_USDC = 50  # mirrored server-side in antseed/control.js
+MIN_TOPUP_USDC = Decimal("0.01")  # below this a deposit is dust that only burns gas
+GAS_FLOOR_ETH = 0.0005  # reclaim needs gas; below this, do not try
+MAX_TX_PER_CYCLE = 8  # on-chain transactions one cycle may cause
 MIN_CHANNEL_RECLAIMABLE = 0.05  # a channel holding less is not worth a close tx
-NO_SUCCESS_WINDOW_S = 3600     # "fully wedged" = zero successes over this window
+NO_SUCCESS_WINDOW_S = 3600  # "fully wedged" = zero successes over this window
 PUMP_EFFECTIVE_FRACTION = Decimal("0.8")  # a deposit must lift the escrow by >= this × amount
-PUMP_STRIKES_TO_HALT = 2       # consecutive ineffective deposits before a hard halt
+PUMP_STRIKES_TO_HALT = 2  # consecutive ineffective deposits before a hard halt
 
 # `route_observations` is written through a lossy queue that DROPS rows when full
 # (host_store._OBS_Q), so a small sample is not evidence of anything — least of
@@ -177,18 +178,20 @@ RATCHET_RESERVED_RATIO = 2
 # publishes its budgets on /budgets and the numbers below mirror them; the
 # margin absorbs connection setup and the response write.
 CONTROL_SLACK_S = 20.0
-CONTROL_QUEUE_WAIT_S = 30.0     # control.js QUEUE_WAIT_BUDGET_MS
-CONTROL_DB_S = 10.0             # control.js DB_TIMEOUT_MS
-CONTROL_STATUS_S = 30.0         # control.js STATUS_TIMEOUT_MS
-CONTROL_DEPOSIT_S = 120.0       # control.js DEPOSIT_TIMEOUT_MS
-CONTROL_RECLAIM_SCAN_S = 90.0   # control.js RECLAIM_SCAN_TIMEOUT_MS
-CONTROL_RECLAIM_TX_S = 240.0    # control.js RECLAIM_TX_TIMEOUT_MS
+CONTROL_QUEUE_WAIT_S = 30.0  # control.js QUEUE_WAIT_BUDGET_MS
+CONTROL_DB_S = 10.0  # control.js DB_TIMEOUT_MS
+CONTROL_STATUS_S = 30.0  # control.js STATUS_TIMEOUT_MS
+CONTROL_DEPOSIT_S = 120.0  # control.js DEPOSIT_TIMEOUT_MS
+CONTROL_RECLAIM_SCAN_S = 90.0  # control.js RECLAIM_SCAN_TIMEOUT_MS
+CONTROL_RECLAIM_TX_S = 240.0  # control.js RECLAIM_TX_TIMEOUT_MS
 
-DEPOSIT_TIMEOUT_S = (CONTROL_QUEUE_WAIT_S + CONTROL_DEPOSIT_S + CONTROL_STATUS_S
-                     + CONTROL_DB_S + CONTROL_SLACK_S)          # 210s
-RECLAIM_SCAN_TIMEOUT_S = CONTROL_RECLAIM_SCAN_S + CONTROL_SLACK_S   # 110s
-RECLAIM_TX_TIMEOUT_S = (CONTROL_QUEUE_WAIT_S + CONTROL_RECLAIM_TX_S
-                        + CONTROL_STATUS_S + CONTROL_DB_S + CONTROL_SLACK_S)  # 330s
+DEPOSIT_TIMEOUT_S = (
+    CONTROL_QUEUE_WAIT_S + CONTROL_DEPOSIT_S + CONTROL_STATUS_S + CONTROL_DB_S + CONTROL_SLACK_S
+)  # 210s
+RECLAIM_SCAN_TIMEOUT_S = CONTROL_RECLAIM_SCAN_S + CONTROL_SLACK_S  # 110s
+RECLAIM_TX_TIMEOUT_S = (
+    CONTROL_QUEUE_WAIT_S + CONTROL_RECLAIM_TX_S + CONTROL_STATUS_S + CONTROL_DB_S + CONTROL_SLACK_S
+)  # 330s
 
 # HTTP statuses from the control server that PROVE nothing could have been
 # broadcast, so the op cost nothing and may be retried freely. Everything else —
@@ -211,13 +214,15 @@ NOT_ATTEMPTED_STATUSES = frozenset({400, 401, 404, 405, 429})
 CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 # The sidecar control verbs the keeper may call. EXACT-MATCH allowlist.
-ALLOWED_CONTROL_OPS = frozenset({
-    "deposit",
-    "reclaim/scan",           # read-only
-    "reclaim/set-operator",   # 1 tx, moves no funds
-    "reclaim/request-close",  # 1 tx per eligible channel
-    "reclaim/withdraw",       # channel -> escrow; never leaves the escrow
-})
+ALLOWED_CONTROL_OPS = frozenset(
+    {
+        "deposit",
+        "reclaim/scan",  # read-only
+        "reclaim/set-operator",  # 1 tx, moves no funds
+        "reclaim/request-close",  # 1 tx per eligible channel
+        "reclaim/withdraw",  # channel -> escrow; never leaves the escrow
+    }
+)
 
 # `buyer withdraw` (escrow -> hot wallet) is absent BY CONSTRUCTION and must stay
 # absent. It is the only control verb that moves funds out of the system, i.e.
@@ -275,16 +280,19 @@ def load_knobs() -> Knobs:
         raise KnobError(
             f"antseed.topup_trigger_usdc ({usdc(k.topup_trigger_micro_usdc)}) must be ABOVE "
             f"antseed.min_available_usdc ({k.min_available_usdc}): funding has to "
-            "react before the offer tourniquet suppresses the provider")
+            "react before the offer tourniquet suppresses the provider"
+        )
     if k.topup_amount_micro_usdc > k.topup_daily_cap_micro_usdc:
         raise KnobError(
             f"antseed.topup_amount_usdc ({usdc(k.topup_amount_micro_usdc)}) exceeds "
             f"antseed.topup_daily_cap_usdc ({usdc(k.topup_daily_cap_micro_usdc)}): every "
-            "top-up would be rejected by its own cap")
+            "top-up would be rejected by its own cap"
+        )
     if k.topup_amount_micro_usdc > micro_usdc(MAX_TOPUP_USDC):
         raise KnobError(
             f"antseed.topup_amount_usdc ({usdc(k.topup_amount_micro_usdc)}) exceeds the hard "
-            f"per-deposit limit ({MAX_TOPUP_USDC} USDC)")
+            f"per-deposit limit ({MAX_TOPUP_USDC} USDC)"
+        )
     return k
 
 
@@ -292,14 +300,22 @@ def antseed_provider_ids(catalog: dict) -> list[str]:
     """The AntSeed buyer proxies in the loaded catalog — the same predicate
     `sources.antseed.AntSeedSource` uses, so keeper and source always agree on
     which providers exist."""
-    return [pid for pid, p in (catalog.get("providers") or {}).items()
-            if isinstance(p, dict) and p.get("discovery") == "marketplace"
-            and str(p.get("discovery_id", "")).startswith("antseed")]
+    return [
+        pid
+        for pid, p in (catalog.get("providers") or {}).items()
+        if isinstance(p, dict)
+        and p.get("discovery") == "marketplace"
+        and str(p.get("discovery_id", "")).startswith("antseed")
+    ]
 
 
 # Last cycle's decision per provider, for /x/runtime. Purely observational.
-KEEPER_STATE: dict[str, Any] = {"enabled": False, "last_cycle": None,
-                                "providers": {}, "error": None}
+KEEPER_STATE: dict[str, Any] = {
+    "enabled": False,
+    "last_cycle": None,
+    "providers": {},
+    "error": None,
+}
 
 
 class WalletKeeper:
@@ -317,8 +333,7 @@ class WalletKeeper:
         token = os.getenv("ANTSEED_CONTROL_TOKEN") or ""
         return (url, token) if (url and token) else (None, None)
 
-    async def _control_post(self, op: str, body: "dict | None",
-                            timeout: float) -> dict:
+    async def _control_post(self, op: str, body: "dict | None", timeout: float) -> dict:
         """The raw HTTP call to the sidecar control server. Overridden wholesale
         in tests — the allowlist that protects it lives in `control()`, above this
         seam, so a test double cannot widen the set of reachable verbs.
@@ -339,29 +354,36 @@ class WalletKeeper:
         USDC on Base mainnet with the ledger recording nothing."""
         url, token = self.control_endpoint()
         if not url:
-            return {"ok": False, "attempted": False,
-                    "error": "wallet control not configured"}
+            return {"ok": False, "attempted": False, "error": "wallet control not configured"}
         try:
             import httpx
-        except ImportError as exc:                  # nothing left the process
-            return {"ok": False, "attempted": False,
-                    "error": f"httpx unavailable: {exc}"}
+        except ImportError as exc:  # nothing left the process
+            return {"ok": False, "attempted": False, "error": f"httpx unavailable: {exc}"}
         try:
             async with httpx.AsyncClient() as c:
-                r = await c.post(f"{url}/{op}", json=body or {},
-                                 headers={"x-antseed-control-token": token},
-                                 timeout=timeout)
+                r = await c.post(
+                    f"{url}/{op}",
+                    json=body or {},
+                    headers={"x-antseed-control-token": token},
+                    timeout=timeout,
+                )
         except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
             # Raised while BUILDING the request, so nothing was sent. Listed
             # explicitly because they must be `attempted=False` while every other
             # transport error is True — and because `InvalidURL` is not an
             # HTTPError subclass at all, so it used to escape this function
             # entirely and leave the caller's intent row dangling as `pending`.
-            return {"ok": False, "attempted": False,
-                    "error": f"control endpoint misconfigured: {exc}"}
+            return {
+                "ok": False,
+                "attempted": False,
+                "error": f"control endpoint misconfigured: {exc}",
+            }
         except Exception as exc:  # noqa: BLE001 — timeout, reset, DNS, TLS, ...
-            return {"ok": False, "attempted": True,
-                    "error": f"control unreachable ({type(exc).__name__}): {exc}"}
+            return {
+                "ok": False,
+                "attempted": True,
+                "error": f"control unreachable ({type(exc).__name__}): {exc}",
+            }
         try:
             payload = r.json() or {}
             parsed = isinstance(payload, dict)
@@ -371,25 +393,30 @@ class WalletKeeper:
             attempted = payload.get("attempted") if parsed else None
             if not isinstance(attempted, bool):
                 attempted = r.status_code not in NOT_ATTEMPTED_STATUSES
-            return {"ok": False, "attempted": attempted,
-                    "status": r.status_code,
-                    "error": str((parsed and payload.get("error"))
-                                 or (r.text or "")[:300])}
+            return {
+                "ok": False,
+                "attempted": attempted,
+                "status": r.status_code,
+                "error": str((parsed and payload.get("error")) or (r.text or "")[:300]),
+            }
         if not parsed:
             # A 200 whose body we cannot read is NOT a success. The sidecar
             # always answers JSON, so this is something else answering — a proxy
             # error page, a truncated response — and the buyer CLI's fate is
             # unknown. Defaulting it to ok would record a deposit as `fired` on
             # no evidence at all.
-            return {"ok": False, "attempted": True,
-                    "error": f"control returned 200 with an unreadable body: "
-                             f"{(r.text or '')[:300]}"}
+            return {
+                "ok": False,
+                "attempted": True,
+                "error": f"control returned 200 with an unreadable body: {(r.text or '')[:300]}",
+            }
         payload.setdefault("ok", True)
         payload.setdefault("attempted", True)
         return payload
 
-    async def control(self, op: str, body: "dict | None" = None,
-                      timeout: float = DEPOSIT_TIMEOUT_S) -> dict:
+    async def control(
+        self, op: str, body: "dict | None" = None, timeout: float = DEPOSIT_TIMEOUT_S
+    ) -> dict:
         """Call one ALLOWLISTED sidecar verb. An op outside the allowlist raises
         rather than returning an error: it is a programming mistake, not a runtime
         condition, and the one op that must never be reachable (`withdraw`) is
@@ -397,7 +424,8 @@ class WalletKeeper:
         if op in FORBIDDEN_CONTROL_OPS:
             raise ValueError(
                 f"wallet keeper refuses to automate {op!r}: escrow->wallet "
-                "withdrawal is human-initiated only")
+                "withdrawal is human-initiated only"
+            )
         if op not in ALLOWED_CONTROL_OPS:
             raise ValueError(f"wallet keeper: {op!r} is not an allowlisted verb")
         return await self._control_post(op, body, timeout)
@@ -433,15 +461,20 @@ class WalletKeeper:
         here therefore means "no usable reading", which the deposit path treats
         as a refusal (and the reclaim gas floor deliberately does not)."""
         import sources as _sources
-        bal = ((_sources.SOURCE_STATE.get(self.source_name) or {})
-               .get("balances") or {}).get(pid) or {}
+
+        bal = ((_sources.SOURCE_STATE.get(self.source_name) or {}).get("balances") or {}).get(
+            pid
+        ) or {}
         fetched_at = bal.get("fetched_at")
         if not isinstance(fetched_at, (int, float)) or isinstance(fetched_at, bool):
             return {}
         if time.time() - float(fetched_at) > CHAIN_READ_MAX_AGE_S:
-            _log.warning("wallet keeper: chain reading for %s is %.0fs old "
-                         "(max %ds) — discarding it",
-                         pid, time.time() - float(fetched_at), CHAIN_READ_MAX_AGE_S)
+            _log.warning(
+                "wallet keeper: chain reading for %s is %.0fs old (max %ds) — discarding it",
+                pid,
+                time.time() - float(fetched_at),
+                CHAIN_READ_MAX_AGE_S,
+            )
             return {}
         return bal.get("detail") or {}
 
@@ -463,7 +496,8 @@ class WalletKeeper:
     def _error_strikes(self, pid: str, op: str, limit: int) -> int:
         return self._consecutive(
             host_store.wallet_ops_terminal(pid, op, limit=limit),
-            host_store.WALLET_OP_ERROR_OUTCOMES)
+            host_store.WALLET_OP_ERROR_OUTCOMES,
+        )
 
     # ---- guardrail: the money-pump breaker -------------------------------
 
@@ -477,13 +511,20 @@ class WalletKeeper:
             if row["op"] == "topup" or row["outcome"] != "pending":
                 continue
             host_store.wallet_op_finish(
-                row["id"], "unknown",
-                detail="reconciled: keeper restarted before the outcome was known")
-            _log.warning("wallet keeper: reconciled orphaned %s intent %s for %s "
-                         "as UNKNOWN", row["op"], row["id"], pid)
+                row["id"],
+                "unknown",
+                detail="reconciled: keeper restarted before the outcome was known",
+            )
+            _log.warning(
+                "wallet keeper: reconciled orphaned %s intent %s for %s as UNKNOWN",
+                row["op"],
+                row["id"],
+                pid,
+            )
 
-    def _settle_topups(self, pid: str, available: Decimal,
-                       reserved: "Decimal | None") -> "str | None":
+    def _settle_topups(
+        self, pid: str, available: Decimal, reserved: "Decimal | None"
+    ) -> "str | None":
         """Close out previously fired deposits and trip either breaker if deposits
         stop working.
 
@@ -521,23 +562,32 @@ class WalletKeeper:
                 # which is the only guardrail that can see a deposit nobody was
                 # ever able to measure.
                 host_store.wallet_op_finish(
-                    row["id"], "unknown", post_available=available,
+                    row["id"],
+                    "unknown",
+                    post_available=available,
                     post_reserved=reserved,
-                    detail="reconciled: keeper restarted before the outcome was known")
-                _log.warning("wallet keeper: reconciled orphaned topup intent %s "
-                             "for %s as UNKNOWN (counts against the daily cap)",
-                             row["id"], pid)
+                    detail="reconciled: keeper restarted before the outcome was known",
+                )
+                _log.warning(
+                    "wallet keeper: reconciled orphaned topup intent %s "
+                    "for %s as UNKNOWN (counts against the daily cap)",
+                    row["id"],
+                    pid,
+                )
                 continue
             if now - int(row["updated_at"] or row["ts"]) < SETTLE_AFTER_S:
-                continue                                  # no fresh reading yet
+                continue  # no fresh reading yet
             pre = _wallet_value(row, "pre_available")
             amount = _wallet_value(row, "amount_usdc")
             pre_reserved = _wallet_value(row, "pre_reserved")
             if pre is None or not amount:
-                host_store.wallet_op_finish(row["id"], "unknown",
-                                            post_available=available,
-                                            post_reserved=reserved,
-                                            detail="no pre-deposit reading to compare")
+                host_store.wallet_op_finish(
+                    row["id"],
+                    "unknown",
+                    post_available=available,
+                    post_reserved=reserved,
+                    detail="no pre-deposit reading to compare",
+                )
                 continue
             # Fall back to the spendable half only when a reserved reading is
             # missing on either end (a row written before the columns existed, or
@@ -546,31 +596,40 @@ class WalletKeeper:
             if pre_reserved is not None and reserved is not None:
                 reserved = Decimal(str(reserved))
                 gained = (available + reserved) - (pre + pre_reserved)
-                basis = (f"escrow {pre + pre_reserved:.6f} -> "
-                         f"{available + reserved:.6f}")
+                basis = f"escrow {pre + pre_reserved:.6f} -> {available + reserved:.6f}"
             else:
                 gained = available - pre
                 basis = f"available {pre} -> {available} (no reserved reading)"
             effective = gained >= PUMP_EFFECTIVE_FRACTION * amount
             host_store.wallet_op_finish(
-                row["id"], "effective" if effective else "ineffective",
-                post_available=available, post_reserved=reserved,
-                detail=f"{basis} (+{gained:.6f}) for a {amount} USDC deposit")
+                row["id"],
+                "effective" if effective else "ineffective",
+                post_available=available,
+                post_reserved=reserved,
+                detail=f"{basis} (+{gained:.6f}) for a {amount} USDC deposit",
+            )
             if not effective:
-                _log.warning("wallet keeper: topup %s on %s was INEFFECTIVE "
-                             "(+%.6f of %s USDC reached the escrow)",
-                             row["id"], pid, gained, amount)
+                _log.warning(
+                    "wallet keeper: topup %s on %s was INEFFECTIVE "
+                    "(+%.6f of %s USDC reached the escrow)",
+                    row["id"],
+                    pid,
+                    gained,
+                    amount,
+                )
 
-        settled = host_store.wallet_ops_settled(pid, "topup",
-                                                limit=PUMP_STRIKES_TO_HALT)
-        if (len(settled) >= PUMP_STRIKES_TO_HALT
-                and all(r["outcome"] == "ineffective" for r in settled)):
-            return self._halt_topups(pid, "pump_halt",
+        settled = host_store.wallet_ops_settled(pid, "topup", limit=PUMP_STRIKES_TO_HALT)
+        if len(settled) >= PUMP_STRIKES_TO_HALT and all(
+            r["outcome"] == "ineffective" for r in settled
+        ):
+            return self._halt_topups(
+                pid,
+                "pump_halt",
                 f"{PUMP_STRIKES_TO_HALT} consecutive deposits failed to lift the "
-                f"escrow by {PUMP_EFFECTIVE_FRACTION:.0%} of the amount")
+                f"escrow by {PUMP_EFFECTIVE_FRACTION:.0%} of the amount",
+            )
 
-        rows = host_store.wallet_ops_terminal(pid, "topup",
-                                              limit=TOPUP_ERROR_STRIKES_TO_HALT)
+        rows = host_store.wallet_ops_terminal(pid, "topup", limit=TOPUP_ERROR_STRIKES_TO_HALT)
         strikes = self._consecutive(rows, host_store.WALLET_OP_ERROR_OUTCOMES)
         if strikes >= TOPUP_ERROR_STRIKES_TO_HALT:
             # Say which KIND of failure, because the two mean different things to
@@ -582,11 +641,15 @@ class WalletKeeper:
             # also covers a CLI that ran and died before any RPC call — so the
             # claim made here is about BROADCAST, not about reaching the CLI.
             unresolved = sum(1 for r in rows[:strikes] if r["outcome"] == "unknown")
-            detail = (f", {unresolved} of which may have moved USDC" if unresolved
-                      else " — none of them could have broadcast a transaction, "
-                           "so this is a configuration fault, not a chain one")
-            return self._halt_topups(pid, "error_halt",
-                f"{strikes} consecutive deposits could not be completed{detail}")
+            detail = (
+                f", {unresolved} of which may have moved USDC"
+                if unresolved
+                else " — none of them could have broadcast a transaction, "
+                "so this is a configuration fault, not a chain one"
+            )
+            return self._halt_topups(
+                pid, "error_halt", f"{strikes} consecutive deposits could not be completed{detail}"
+            )
         return None
 
     @staticmethod
@@ -599,9 +662,14 @@ class WalletKeeper:
             # "HARD HALT" anyway would describe a breaker that evaporates on the
             # next restart. The cycle still stands down: the cap and cooldown
             # readers fail closed on the same broken store.
-            _log.error("wallet keeper: %s on %s could NOT be persisted (%s) — "
-                       "standing down this cycle, but the halt is NOT durable; "
-                       "fix the store", decision, pid, reason)
+            _log.error(
+                "wallet keeper: %s on %s could NOT be persisted (%s) — "
+                "standing down this cycle, but the halt is NOT durable; "
+                "fix the store",
+                decision,
+                pid,
+                reason,
+            )
         return decision
 
     # ---- reclaim (always before top-up) ----------------------------------
@@ -632,12 +700,12 @@ class WalletKeeper:
         this test — no evidence, no force-close."""
         if available < knobs.min_available_usdc:
             return True
-        counts = host_store.provider_attempt_counts(
-            pid, window_ms=NO_SUCCESS_WINDOW_S * 1000)
+        counts = host_store.provider_attempt_counts(pid, window_ms=NO_SUCCESS_WINDOW_S * 1000)
         return counts["total"] >= WEDGE_MIN_ATTEMPTS and counts["ok"] == 0
 
-    async def _maybe_reclaim(self, pid: str, knobs: Knobs, available: Decimal,
-                             reserved: "Decimal | None") -> str:
+    async def _maybe_reclaim(
+        self, pid: str, knobs: Knobs, available: Decimal, reserved: "Decimal | None"
+    ) -> str:
         """Unwind the escrow ratchet — recover USDC stuck in idle payment
         channels — but only when the provider is provably not using them."""
         if host_store.wallet_halted(pid, "reclaim"):
@@ -653,8 +721,9 @@ class WalletKeeper:
         # and never pull any back. A reserve that dwarfs the spendable escrow is
         # worth unwinding whatever the balance says.
         short = micro_usdc(available) < knobs.topup_trigger_micro_usdc
-        ratcheted = (reserved is not None and reserved >= RATCHET_RESERVED_RATIO
-                     * max(available, usdc(knobs.topup_trigger_micro_usdc)))
+        ratcheted = reserved is not None and reserved >= RATCHET_RESERVED_RATIO * max(
+            available, usdc(knobs.topup_trigger_micro_usdc)
+        )
         if not short and not ratcheted:
             return "not_short"
         if reserved is None or reserved <= knobs.reclaim_min_usdc:
@@ -665,9 +734,13 @@ class WalletKeeper:
             return "not_wedged"
         eth = as_float(self._chain_view(pid).get("wallet_eth"))
         if eth is not None and eth < GAS_FLOOR_ETH:
-            _log.error("wallet keeper: reclaim halted on %s — hot wallet has "
-                       "%.6f ETH, below the %.4f gas floor. Top up gas.",
-                       pid, eth, GAS_FLOOR_ETH)
+            _log.error(
+                "wallet keeper: reclaim halted on %s — hot wallet has "
+                "%.6f ETH, below the %.4f gas floor. Top up gas.",
+                pid,
+                eth,
+                GAS_FLOOR_ETH,
+            )
             return "gas_floor"
         # An UNREADABLE gas balance does not block, unlike the deposit path's
         # USDC floor. Failing closed on the one action that recovers money would
@@ -678,8 +751,7 @@ class WalletKeeper:
         # (the ledger is an audit trail of MONEY MOVEMENT, not of queries).
         scan = await self.control("reclaim/scan", timeout=RECLAIM_SCAN_TIMEOUT_S)
         if not scan.get("ok"):
-            _log.warning("wallet keeper: reclaim scan failed on %s: %s",
-                         pid, scan.get("error"))
+            _log.warning("wallet keeper: reclaim scan failed on %s: %s", pid, scan.get("error"))
             return "scan_failed"
 
         # Reclaim's cooldown, applied AFTER the read-only scan so /x/runtime
@@ -700,9 +772,13 @@ class WalletKeeper:
             # skips when already self) and moves no funds. One tx, then stop —
             # the next cycle re-scans against the new on-chain state.
             return await self._fire_reclaim_phase(
-                pid, "reclaim/set-operator", "reclaim_set_operator",
+                pid,
+                "reclaim/set-operator",
+                "reclaim_set_operator",
                 reason="bootstrap: buyer is not its own deposits operator",
-                pre_available=available, pre_reserved=reserved)
+                pre_available=available,
+                pre_reserved=reserved,
+            )
 
         channels = [c for c in (scan.get("channels") or []) if isinstance(c, dict)]
 
@@ -716,21 +792,25 @@ class WalletKeeper:
             # sidecar would reject is caught BEFORE the request goes out: a 400
             # comes back as `failed`, which feeds the reclaim breaker, so an
             # unusual id would eventually halt reclaim for no good reason.
-            return [str(c["id"]) for c in batch
-                    if c.get("id") and CHANNEL_ID_RE.match(str(c["id"]))]
+            return [
+                str(c["id"]) for c in batch if c.get("id") and CHANNEL_ID_RE.match(str(c["id"]))
+            ]
 
         withdrawable = [c for c in channels if c.get("closeRequested") and _worth_it(c)]
-        closable = [c for c in channels
-                    if not c.get("closeRequested") and _worth_it(c)]
+        closable = [c for c in channels if not c.get("closeRequested") and _worth_it(c)]
 
         # Harvest first: a channel whose challenge window has elapsed returns its
         # funds NOW, whereas request-close only starts a ~15 min clock. One
         # tx-firing phase per cycle keeps the blast radius of a bad scan small.
         for phase, op, batch, why in (
-                ("reclaim/withdraw", "reclaim_withdraw", withdrawable,
-                 "challenge window elapsed"),
-                ("reclaim/request-close", "reclaim_request_close", closable,
-                 "start the challenge window on idle channels")):
+            ("reclaim/withdraw", "reclaim_withdraw", withdrawable, "challenge window elapsed"),
+            (
+                "reclaim/request-close",
+                "reclaim_request_close",
+                closable,
+                "start the challenge window on idle channels",
+            ),
+        ):
             if not batch:
                 continue
             # The cap now BINDS: the sidecar is told which channels to act on
@@ -747,23 +827,38 @@ class WalletKeeper:
             if len(ids) != len(batch):
                 # A scan row with no id cannot be named, and an unnamed batch
                 # would fall back to the sidecar's act-on-everything path.
-                _log.error("wallet keeper: %s on %s — the scan returned a channel "
-                           "with no id; declining rather than firing an unbounded "
-                           "batch", phase, pid)
+                _log.error(
+                    "wallet keeper: %s on %s — the scan returned a channel "
+                    "with no id; declining rather than firing an unbounded "
+                    "batch",
+                    phase,
+                    pid,
+                )
                 return "scan_malformed"
             capped, over = ids[:MAX_TX_PER_CYCLE], max(0, len(ids) - MAX_TX_PER_CYCLE)
             if over:
-                _log.warning("wallet keeper: %s on %s has %d eligible channels; "
-                             "acting on %d this cycle (%d/cycle cap), %d to follow",
-                             phase, pid, len(ids), len(capped), MAX_TX_PER_CYCLE, over)
+                _log.warning(
+                    "wallet keeper: %s on %s has %d eligible channels; "
+                    "acting on %d this cycle (%d/cycle cap), %d to follow",
+                    phase,
+                    pid,
+                    len(ids),
+                    len(capped),
+                    MAX_TX_PER_CYCLE,
+                    over,
+                )
             return await self._fire_reclaim_phase(
-                pid, phase, op,
+                pid,
+                phase,
+                op,
                 reason=f"{why} ({len(capped)} of {len(channels)} channels)",
-                pre_available=available, pre_reserved=reserved, ids=capped)
+                pre_available=available,
+                pre_reserved=reserved,
+                ids=capped,
+            )
         return "no_eligible_channels"
 
-    RECLAIM_OPS = ("reclaim_set_operator", "reclaim_request_close",
-                   "reclaim_withdraw")
+    RECLAIM_OPS = ("reclaim_set_operator", "reclaim_request_close", "reclaim_withdraw")
 
     @classmethod
     def _last_reclaim_ts(cls, pid: str) -> "int | None":
@@ -771,10 +866,16 @@ class WalletKeeper:
         restart does not reset the cooldown). None when none ever has."""
         return host_store.wallet_ops_last_ts(pid, cls.RECLAIM_OPS)
 
-    async def _fire_reclaim_phase(self, pid: str, phase: str, op: str,
-                                  reason: str, pre_available: Decimal,
-                                  pre_reserved: "Decimal | None" = None,
-                                  ids: "list[str] | None" = None) -> str:
+    async def _fire_reclaim_phase(
+        self,
+        pid: str,
+        phase: str,
+        op: str,
+        reason: str,
+        pre_available: Decimal,
+        pre_reserved: "Decimal | None" = None,
+        ids: "list[str] | None" = None,
+    ) -> str:
         """Write the intent, then fire one on-chain reclaim phase on the NAMED
         channels. The intent row comes FIRST and a failure to persist it aborts
         the call: an on-chain action with no audit row is worse than a missed
@@ -786,16 +887,23 @@ class WalletKeeper:
             # exact opposite of what the caller decided. Unreachable from
             # `_maybe_reclaim`, which only calls this with a non-empty batch;
             # here so that it stays unreachable.
-            _log.error("wallet keeper: refusing to fire %s on %s with an EMPTY "
-                       "channel selection — that would act on every channel",
-                       op, pid)
+            _log.error(
+                "wallet keeper: refusing to fire %s on %s with an EMPTY "
+                "channel selection — that would act on every channel",
+                op,
+                pid,
+            )
             return "empty_selection"
-        op_id = host_store.wallet_op_begin(pid, op, reason=reason,
-                                           pre_available=pre_available,
-                                           pre_reserved=pre_reserved)
+        op_id = host_store.wallet_op_begin(
+            pid, op, reason=reason, pre_available=pre_available, pre_reserved=pre_reserved
+        )
         if op_id is None:
-            _log.error("wallet keeper: cannot persist the %s intent for %s — "
-                       "refusing to fire an unlogged transaction", op, pid)
+            _log.error(
+                "wallet keeper: cannot persist the %s intent for %s — "
+                "refusing to fire an unlogged transaction",
+                op,
+                pid,
+            )
             return "ledger_unavailable"
         try:
             body = {"ids": ids} if ids is not None else None
@@ -804,17 +912,19 @@ class WalletKeeper:
             # Shutdown mid-flight: the transaction may or may not have been sent,
             # so say so in the ledger rather than leaving a permanently `pending`
             # row (`_reconcile_orphans` is the backstop when even this misses).
-            host_store.wallet_op_finish(op_id, "unknown",
-                                        detail="cancelled before the outcome was known")
+            host_store.wallet_op_finish(
+                op_id, "unknown", detail="cancelled before the outcome was known"
+            )
             raise
         except Exception as exc:  # noqa: BLE001 — the row must never dangle
-            host_store.wallet_op_finish(op_id, "unknown",
-                                        detail=f"{type(exc).__name__}: {exc}")
+            host_store.wallet_op_finish(op_id, "unknown", detail=f"{type(exc).__name__}: {exc}")
             raise
         outcome = self._outcome_for(resp)
         host_store.wallet_op_finish(
-            op_id, "ok" if outcome == "fired" else outcome,
-            detail=str(resp if outcome == "fired" else resp.get("error"))[:2000])
+            op_id,
+            "ok" if outcome == "fired" else outcome,
+            detail=str(resp if outcome == "fired" else resp.get("error"))[:2000],
+        )
         if outcome == "fired" and ids is not None:
             # VERIFY the cap actually bound. The router and the sidecar are
             # separate images, so a rollout can leave a sidecar that predates
@@ -825,30 +935,38 @@ class WalletKeeper:
             # we notice; halting is what stops a second.
             echoed = resp.get("selected")
             if not isinstance(echoed, list) or set(map(str, echoed)) != set(ids):
-                reason = (f"{op} did NOT honour the channel selection (sent "
-                          f"{len(ids)}, echoed {echoed!r}) — the sidecar may have "
-                          "acted on every eligible channel; reclaim halted "
-                          "pending operator review")
+                reason = (
+                    f"{op} did NOT honour the channel selection (sent "
+                    f"{len(ids)}, echoed {echoed!r}) — the sidecar may have "
+                    "acted on every eligible channel; reclaim halted "
+                    "pending operator review"
+                )
                 host_store.wallet_halt(pid, "reclaim", reason)
-                _log.error("wallet keeper: HARD HALT on %s reclaim — %s. Check "
-                           "that the antseed sidecar image matches the router.",
-                           pid, reason)
+                _log.error(
+                    "wallet keeper: HARD HALT on %s reclaim — %s. Check "
+                    "that the antseed sidecar image matches the router.",
+                    pid,
+                    reason,
+                )
                 return f"{op}_unbounded"
         if outcome != "fired":
-            _log.warning("wallet keeper: %s %s on %s: %s",
-                         op, outcome, pid, resp.get("error"))
+            _log.warning("wallet keeper: %s %s on %s: %s", op, outcome, pid, resp.get("error"))
             strikes = self._error_strikes(pid, op, RECLAIM_ERROR_STRIKES_TO_HALT)
             if strikes >= RECLAIM_ERROR_STRIKES_TO_HALT:
-                reason = (f"{strikes} consecutive {op} phases could not be "
-                          "completed or confirmed — reclaim halted pending "
-                          "operator review")
+                reason = (
+                    f"{strikes} consecutive {op} phases could not be "
+                    "completed or confirmed — reclaim halted pending "
+                    "operator review"
+                )
                 if host_store.wallet_halt(pid, "reclaim", reason):
-                    _log.error("wallet keeper: HARD HALT on %s reclaim — %s",
-                               pid, reason)
+                    _log.error("wallet keeper: HARD HALT on %s reclaim — %s", pid, reason)
                 else:
-                    _log.error("wallet keeper: reclaim halt on %s could NOT be "
-                               "persisted (%s) — it is not durable; fix the store",
-                               pid, reason)
+                    _log.error(
+                        "wallet keeper: reclaim halt on %s could NOT be "
+                        "persisted (%s) — it is not durable; fix the store",
+                        pid,
+                        reason,
+                    )
             return f"{op}_failed"
         return op
 
@@ -882,8 +1000,7 @@ class WalletKeeper:
         last_spent = spend.get("last_ts")
         if last_spent is not None and now - int(last_spent) < knobs.topup_cooldown_s:
             return "cooldown"
-        rows = host_store.wallet_ops_terminal(pid, "topup",
-                                              limit=TOPUP_ERROR_STRIKES_TO_HALT)
+        rows = host_store.wallet_ops_terminal(pid, "topup", limit=TOPUP_ERROR_STRIKES_TO_HALT)
         strikes = self._consecutive(rows, host_store.WALLET_OP_ERROR_OUTCOMES)
         if not strikes:
             return None
@@ -892,8 +1009,9 @@ class WalletKeeper:
         last_error = int(rows[0]["updated_at"] or rows[0]["ts"])
         return "backoff" if now - last_error < backoff else None
 
-    async def _maybe_topup(self, pid: str, knobs: Knobs, available: Decimal,
-                           reserved: "Decimal | None" = None) -> str:
+    async def _maybe_topup(
+        self, pid: str, knobs: Knobs, available: Decimal, reserved: "Decimal | None" = None
+    ) -> str:
         """Deposit wallet -> escrow, subject to every guardrail. Ordered cheapest
         check first; every one of them is a REFUSAL to spend, never a licence."""
         if micro_usdc(available) >= knobs.topup_trigger_micro_usdc:
@@ -912,8 +1030,11 @@ class WalletKeeper:
         # Full-amount-or-nothing: a partial deposit that squeezes under the
         # remaining cap is usually below one channel reserve, i.e. dust that only
         # burns gas. Wait for the 24h window to roll instead.
-        if (spend["spent_micro_usdc"] is None or
-                spend["spent_micro_usdc"] + knobs.topup_amount_micro_usdc > knobs.topup_daily_cap_micro_usdc):
+        if (
+            spend["spent_micro_usdc"] is None
+            or spend["spent_micro_usdc"] + knobs.topup_amount_micro_usdc
+            > knobs.topup_daily_cap_micro_usdc
+        ):
             # A cap reached by deposits that DEMONSTRABLY worked is the cap doing
             # its job. A cap reached by deposits nobody could measure is a wedged
             # keeper about to go quiet for 24h — and, because no further row can
@@ -921,21 +1042,26 @@ class WalletKeeper:
             # strike on. Halt on the shorter run instead: it forfeits nothing the
             # cap was still going to allow, and it converts a silent day-long
             # stall into a persisted, operator-cleared alarm.
-            strikes = self._error_strikes(pid, "topup",
-                                          TOPUP_ERROR_STRIKES_TO_HALT)
+            strikes = self._error_strikes(pid, "topup", TOPUP_ERROR_STRIKES_TO_HALT)
             attempts_per_cap = max(
-                1, knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc)
-            capped_strikes_to_halt = min(
-                TOPUP_ERROR_STRIKES_TO_HALT, attempts_per_cap)
+                1, knobs.topup_daily_cap_micro_usdc // knobs.topup_amount_micro_usdc
+            )
+            capped_strikes_to_halt = min(TOPUP_ERROR_STRIKES_TO_HALT, attempts_per_cap)
             if strikes >= capped_strikes_to_halt:
-                return self._halt_topups(pid, "error_halt",
+                return self._halt_topups(
+                    pid,
+                    "error_halt",
                     f"{strikes} consecutive deposits could not be completed and "
                     f"the {usdc(knobs.topup_daily_cap_micro_usdc)} USDC daily cap can no "
                     f"longer admit another attempt ({spend['spent_usdc']:.4f} "
-                    "already consumed by deposits whose effect was never measured)")
-            _log.warning("wallet keeper: %s daily cap reached (%.4f of %.4f USDC "
-                         "in 24h) — no top-up", pid, spend["spent_usdc"],
-                         usdc(knobs.topup_daily_cap_micro_usdc))
+                    "already consumed by deposits whose effect was never measured)",
+                )
+            _log.warning(
+                "wallet keeper: %s daily cap reached (%.4f of %.4f USDC in 24h) — no top-up",
+                pid,
+                spend["spent_usdc"],
+                usdc(knobs.topup_daily_cap_micro_usdc),
+            )
             return "daily_cap"
 
         amount_micro = min(knobs.topup_amount_micro_usdc, micro_usdc(MAX_TOPUP_USDC))
@@ -953,68 +1079,93 @@ class WalletKeeper:
         # waiting for one is a delayed deposit, not a lost one.
         wallet_usdc = decimal_amount(self._chain_view(pid).get("wallet_usdc"))
         if wallet_usdc is None:
-            _log.warning("wallet keeper: %s top-up skipped — no usable hot-wallet "
-                         "reading (absent, stale, or the RPC is down), so the "
-                         "%.4f USDC floor cannot be checked",
-                         pid, usdc(knobs.topup_wallet_floor_micro_usdc))
+            _log.warning(
+                "wallet keeper: %s top-up skipped — no usable hot-wallet "
+                "reading (absent, stale, or the RPC is down), so the "
+                "%.4f USDC floor cannot be checked",
+                pid,
+                usdc(knobs.topup_wallet_floor_micro_usdc),
+            )
             return "wallet_unreadable"
         if micro_usdc(wallet_usdc) - amount_micro < knobs.topup_wallet_floor_micro_usdc:
-            _log.warning("wallet keeper: %s top-up skipped — hot wallet %.6f USDC "
-                         "would fall below the %.4f floor after a %.4f deposit",
-                         pid, wallet_usdc, usdc(knobs.topup_wallet_floor_micro_usdc), amount)
+            _log.warning(
+                "wallet keeper: %s top-up skipped — hot wallet %.6f USDC "
+                "would fall below the %.4f floor after a %.4f deposit",
+                pid,
+                wallet_usdc,
+                usdc(knobs.topup_wallet_floor_micro_usdc),
+                amount,
+            )
             return "wallet_floor"
 
         op_id = host_store.wallet_op_begin(
-            pid, "topup", amount_usdc=amount,
+            pid,
+            "topup",
+            amount_usdc=amount,
             reason=f"deposits_available {available} < trigger "
-                   f"{usdc(knobs.topup_trigger_micro_usdc)}",
-            pre_available=available, pre_reserved=reserved)
+            f"{usdc(knobs.topup_trigger_micro_usdc)}",
+            pre_available=available,
+            pre_reserved=reserved,
+        )
         if op_id is None:
-            _log.error("wallet keeper: cannot persist the topup intent for %s — "
-                       "refusing to fire an unlogged deposit", pid)
+            _log.error(
+                "wallet keeper: cannot persist the topup intent for %s — "
+                "refusing to fire an unlogged deposit",
+                pid,
+            )
             return "ledger_unavailable"
         try:
             # Amounts go to the CLI as a plain decimal string (control.js
             # validates the shape AND re-caps the value server-side).
-            resp = await self.control("deposit", {"amount": f"{amount:.6f}"},
-                                      timeout=DEPOSIT_TIMEOUT_S)
+            resp = await self.control(
+                "deposit", {"amount": f"{amount:.6f}"}, timeout=DEPOSIT_TIMEOUT_S
+            )
         except asyncio.CancelledError:
-            host_store.wallet_op_finish(op_id, "unknown",
-                                        detail="cancelled before the outcome was known")
+            host_store.wallet_op_finish(
+                op_id, "unknown", detail="cancelled before the outcome was known"
+            )
             raise
         except Exception as exc:  # noqa: BLE001 — the row must never dangle
             # `_control_post` converts transport failures into responses, so
             # reaching here means something unforeseen — an import failure, a
             # library raising outside its own hierarchy. The guard mirrors
             # `_fire_reclaim_phase`, which had it from the start.
-            host_store.wallet_op_finish(op_id, "unknown",
-                                        detail=f"{type(exc).__name__}: {exc}")
+            host_store.wallet_op_finish(op_id, "unknown", detail=f"{type(exc).__name__}: {exc}")
             raise
         outcome = self._outcome_for(resp)
         if outcome == "fired":
-            host_store.wallet_op_finish(op_id, "fired",
-                                        detail=str(resp.get("stdout") or "")[:2000])
-            _log.info("wallet keeper: deposited %.4f USDC into %s escrow "
-                      "(available was %s)", amount, pid, available)
+            host_store.wallet_op_finish(op_id, "fired", detail=str(resp.get("stdout") or "")[:2000])
+            _log.info(
+                "wallet keeper: deposited %.4f USDC into %s escrow (available was %s)",
+                amount,
+                pid,
+                available,
+            )
             return "topup_fired"
-        host_store.wallet_op_finish(op_id, outcome,
-                                    detail=str(resp.get("error"))[:2000])
+        host_store.wallet_op_finish(op_id, outcome, detail=str(resp.get("error"))[:2000])
         if outcome == "unknown":
             # The request reached the wire. The CLI may have broadcast a Base
             # mainnet transaction and been killed before it could say so, so this
             # counts against the cap and the cooldown exactly like a deposit that
             # succeeded — re-firing on top of a possible in-flight deposit is the
             # one mistake that actually loses money.
-            _log.error("wallet keeper: deposit on %s is UNRESOLVED (%s) — "
-                       "recorded as UNKNOWN and counted as spent; the transaction "
-                       "may have landed", pid, resp.get("error"))
+            _log.error(
+                "wallet keeper: deposit on %s is UNRESOLVED (%s) — "
+                "recorded as UNKNOWN and counted as spent; the transaction "
+                "may have landed",
+                pid,
+                resp.get("error"),
+            )
             return "topup_unknown"
         # `failed`: the sidecar proved no transaction could have reached Base
         # mainnet — either nothing was sent at all, or the buyer CLI ran and died
         # before its first RPC call. Costs neither cap nor cooldown; the error
         # backoff and the breaker are what stop it repeating.
-        _log.warning("wallet keeper: deposit on %s failed before it could "
-                     "broadcast: %s", pid, resp.get("error"))
+        _log.warning(
+            "wallet keeper: deposit on %s failed before it could broadcast: %s",
+            pid,
+            resp.get("error"),
+        )
         return "topup_failed"
 
     # ---- one cycle -------------------------------------------------------
@@ -1036,17 +1187,24 @@ class WalletKeeper:
         # direction, applied to age instead of absence.
         age_s = self._status_age_s(status)
         if age_s is None or age_s > STATUS_MAX_AGE_S:
-            _log.warning("wallet keeper: %s buyer_status is %s (max %ds) — "
-                         "standing down; is the sidecar alive?", pid,
-                         "undated" if age_s is None else f"{age_s:.0f}s old",
-                         STATUS_MAX_AGE_S)
+            _log.warning(
+                "wallet keeper: %s buyer_status is %s (max %ds) — "
+                "standing down; is the sidecar alive?",
+                pid,
+                "undated" if age_s is None else f"{age_s:.0f}s old",
+                STATUS_MAX_AGE_S,
+            )
             return {"decision": "status_stale", "age_s": age_s}
-        out: dict[str, Any] = {"available": str(available), "reserved": str(reserved) if reserved is not None else None}
+        out: dict[str, Any] = {
+            "available": str(available),
+            "reserved": str(reserved) if reserved is not None else None,
+        }
         self._reconcile_orphans(pid)
         halted = self._settle_topups(pid, available, reserved)
         out["reclaim"] = await self._maybe_reclaim(pid, knobs, available, reserved)
-        out["topup"] = halted if halted else await self._maybe_topup(
-            pid, knobs, available, reserved)
+        out["topup"] = (
+            halted if halted else await self._maybe_topup(pid, knobs, available, reserved)
+        )
         out["decision"] = "acted"
         return out
 
@@ -1073,8 +1231,7 @@ class WalletKeeper:
     async def cycle(self) -> dict:
         """One full pass. Never raises: a keeper that crashes the app is worse
         than a keeper that misses a tick."""
-        state: dict[str, Any] = {"last_cycle": int(time.time()), "providers": {},
-                                 "error": None}
+        state: dict[str, Any] = {"last_cycle": int(time.time()), "providers": {}, "error": None}
         try:
             knobs = load_knobs()
         except KnobError as exc:
@@ -1090,9 +1247,13 @@ class WalletKeeper:
             # on describing a keeper that had not run since. Report it in the
             # same place every other stand-down is reported.
             _log.exception("wallet keeper stood down: knobs unreadable")
-            KEEPER_STATE.update({**state, "enabled": False,
-                                 "error": f"knobs unreadable: "
-                                          f"{type(exc).__name__}: {exc}"})
+            KEEPER_STATE.update(
+                {
+                    **state,
+                    "enabled": False,
+                    "error": f"knobs unreadable: {type(exc).__name__}: {exc}",
+                }
+            )
             return KEEPER_STATE
         state["enabled"] = knobs.enabled
         if not knobs.enabled:
@@ -1110,8 +1271,10 @@ class WalletKeeper:
                 raise
             except Exception as exc:  # noqa: BLE001 — isolation is the contract
                 _log.exception("wallet keeper cycle failed for %s", pid)
-                state["providers"][pid] = {"decision": "error",
-                                           "error": f"{type(exc).__name__}: {exc}"}
+                state["providers"][pid] = {
+                    "decision": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
         KEEPER_STATE.update(state)
         return KEEPER_STATE
 

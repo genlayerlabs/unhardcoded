@@ -1,4 +1,5 @@
 """Blessed intent templates compile to real policies with enforceable behavior."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -124,18 +125,24 @@ return {
         ("openai_codex", "cheap-low"): 0,
     }
     for (provider, family), price in prices.items():
-        host.update_metrics(provider, family, {
-            "price_in": price,
-            "price_out": price,
-        })
+        host.update_metrics(
+            provider,
+            family,
+            {
+                "price_in": price,
+                "price_out": price,
+            },
+        )
     return host
 
 
 def _providers(host, term):
-    ranked, _ = host.rank({
-        "policy_ir": term,
-        "requirements": {"context": 8_000},
-    })
+    ranked, _ = host.rank(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000},
+        }
+    )
     return [row["candidate"]["provider_id"] for row in ranked]
 
 
@@ -161,10 +168,13 @@ def test_template_endpoint_returns_normalized_identified_policy(template_host):
     assert body["version"] == "sigma-pol/v2"
     assert body["intent"]["provider_order"][0] == ["openai_codex"]
     # The result is admitted by the real live-schema path, not just generated.
-    assert client.post(
-        "/x/rank",
-        json={"policy_ir": body["policy_ir"]},
-    ).status_code == 200
+    assert (
+        client.post(
+            "/x/rank",
+            json={"policy_ir": body["policy_ir"]},
+        ).status_code
+        == 200
+    )
 
 
 def test_parameterless_default_template_needs_no_request_body(template_host):
@@ -196,7 +206,8 @@ def test_agent_template_owns_quality_privacy_and_liveness_rails():
     assert ["cmp", "price_out", "le", 30.0] in predicates
 
     antseed_gate = next(
-        item for item in predicates
+        item
+        for item in predicates
         if item[0] == "or" and ["not", ["provider_eq", "antseed"]] in item
     )
     assert ["cmp", "reputation_score", "gt", 95] in antseed_gate
@@ -231,18 +242,23 @@ def test_cheapest_family_is_family_strict_and_really_cost_first(template_host):
     term, _ = build_policy_template("cheapest-family", {"family": FAMILY})
     providers = _providers(template_host, term)
     assert providers[0] == "other", "the cheapest route wins without provider precedence"
-    ranked, _ = template_host.rank({
-        "policy_ir": term,
-        "requirements": {"context": 8_000},
-    })
+    ranked, _ = template_host.rank(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000},
+        }
+    )
     assert {row["candidate"]["model_family"] for row in ranked} == {FAMILY}
 
 
 def test_ordered_family_is_strict_and_keeps_cost_order_inside_groups(template_host):
-    term, _ = build_policy_template("cheapest-family", {
-        "family": FAMILY,
-        "provider_strategy": "ordered",
-    })
+    term, _ = build_policy_template(
+        "cheapest-family",
+        {
+            "family": FAMILY,
+            "provider_strategy": "ordered",
+        },
+    )
     assert _providers(template_host, term) == [
         "openai_codex",
         "antseed",
@@ -263,42 +279,59 @@ def test_ordered_family_skips_open_breaker_before_provider_priority(template_hos
         },
     }
     template_host.restore_state(state)
-    term, _ = build_policy_template("cheapest-family", {
-        "family": FAMILY,
-        "provider_strategy": "ordered",
-    })
+    term, _ = build_policy_template(
+        "cheapest-family",
+        {
+            "family": FAMILY,
+            "provider_strategy": "ordered",
+        },
+    )
     providers = _providers(template_host, term)
     assert providers[:3] == ["antseed", "bedrock", "bedrock_market"]
-    assert providers[-1] == "openai_codex", \
+    assert providers[-1] == "openai_codex", (
         "an open route remains available, but only after every healthy route"
+    )
 
 
 def test_ordered_family_executes_the_declared_fallback_chain(template_host):
-    template_host.set_mock_response("openai_codex", FAMILY, {
-        "ok": False,
-        "error_kind": "server_error",
-        "latency_ms": 1,
-    })
-    template_host.set_mock_response("antseed", FAMILY, {
-        "ok": True,
-        "latency_ms": 1,
-        "response": {
-            "text": "from-antseed",
-            "finish_reason": "stop",
-            "tokens_in": 1,
-            "tokens_out": 1,
-            "tokens_total": 2,
+    template_host.set_mock_response(
+        "openai_codex",
+        FAMILY,
+        {
+            "ok": False,
+            "error_kind": "server_error",
+            "latency_ms": 1,
         },
-    })
-    term, _ = build_policy_template("cheapest-family", {
-        "family": FAMILY,
-        "provider_strategy": "ordered",
-    })
-    result = template_host.execute({
-        "policy_ir": term,
-        "requirements": {"context": 8_000},
-        "messages": [{"role": "user", "content": "hi"}],
-    })
+    )
+    template_host.set_mock_response(
+        "antseed",
+        FAMILY,
+        {
+            "ok": True,
+            "latency_ms": 1,
+            "response": {
+                "text": "from-antseed",
+                "finish_reason": "stop",
+                "tokens_in": 1,
+                "tokens_out": 1,
+                "tokens_total": 2,
+            },
+        },
+    )
+    term, _ = build_policy_template(
+        "cheapest-family",
+        {
+            "family": FAMILY,
+            "provider_strategy": "ordered",
+        },
+    )
+    result = template_host.execute(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000},
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+    )
     assert result["ok"]
     assert result["chosen"]["provider_id"] == "antseed"
     attempted = [
@@ -311,43 +344,46 @@ def test_ordered_family_executes_the_declared_fallback_chain(template_host):
 
 def test_smart_value_chooses_cheapest_inside_quality_shortlist(template_host):
     term, _ = build_policy_template("smart-value")
-    ranked, _ = template_host.rank({
-        "policy_ir": term,
-        "requirements": {"context": 8_000},
-    })
-    pairs = [
-        (row["candidate"]["provider_id"], row["candidate"]["model_family"])
-        for row in ranked
-    ]
+    ranked, _ = template_host.rank(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000},
+        }
+    )
+    pairs = [(row["candidate"]["provider_id"], row["candidate"]["model_family"]) for row in ranked]
     assert pairs[0] == ("openrouter", "frontier-expensive")
-    assert ("unpriced", "unpriced-top") not in pairs, \
+    assert ("unpriced", "unpriced-top") not in pairs, (
         "unknown prices must fail closed instead of collapsing cost ordering"
-    assert ("openai_codex", "cheap-low") not in pairs, \
+    )
+    assert ("openai_codex", "cheap-low") not in pairs, (
         "a free but out-of-shortlist model must not silently lower quality"
+    )
 
 
 def test_default_prefers_quality_then_subscription_provider_order(template_host):
     term, intent = build_policy_template("default")
-    ranked, _ = template_host.rank({
-        "policy_ir": term,
-        "requirements": {"context": 8_000},
-    })
-    pairs = [
-        (row["candidate"]["provider_id"], row["candidate"]["model_family"])
-        for row in ranked
-    ]
-    assert pairs[0] == ("antseed", "value"), \
+    ranked, _ = template_host.rank(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000},
+        }
+    )
+    pairs = [(row["candidate"]["provider_id"], row["candidate"]["model_family"]) for row in ranked]
+    assert pairs[0] == ("antseed", "value"), (
         "provider precedence wins among quality-shortlisted candidates"
+    )
     assert ("unpriced", "unpriced-top") not in pairs
     assert intent["provider_order"][0] == ["openai_codex"]
 
 
 def test_default_keeps_requested_family_outside_top_five(template_host):
     term, _ = build_policy_template("default")
-    ranked, _ = template_host.rank({
-        "policy_ir": term,
-        "requirements": {"context": 8_000, "model_family": FAMILY},
-    })
+    ranked, _ = template_host.rank(
+        {
+            "policy_ir": term,
+            "requirements": {"context": 8_000, "model_family": FAMILY},
+        }
+    )
     assert [row["candidate"]["provider_id"] for row in ranked] == [
         "openai_codex",
         "antseed",
@@ -378,14 +414,18 @@ def test_live_default_profile_is_exactly_the_published_default_template():
         == host.normalize_policy(generated)["fingerprint"]
     )
 
-    configured_rank, _ = host.rank({
-        "profile": "default",
-        "requirements": {"context": 8_000},
-    })
-    generated_rank, _ = host.rank({
-        "policy_ir": generated,
-        "requirements": {"context": 8_000},
-    })
+    configured_rank, _ = host.rank(
+        {
+            "profile": "default",
+            "requirements": {"context": 8_000},
+        }
+    )
+    generated_rank, _ = host.rank(
+        {
+            "policy_ir": generated,
+            "requirements": {"context": 8_000},
+        }
+    )
     configured_pairs = [
         (row["candidate"]["provider_id"], row["candidate"]["model_family"])
         for row in configured_rank
@@ -420,14 +460,18 @@ def test_live_agent_profile_is_exactly_the_published_agent_template():
         == host.normalize_policy(generated)["fingerprint"]
     )
 
-    configured_rank, _ = host.rank({
-        "profile": "agent",
-        "requirements": {"context": 128_000},
-    })
-    generated_rank, _ = host.rank({
-        "policy_ir": generated,
-        "requirements": {"context": 128_000},
-    })
+    configured_rank, _ = host.rank(
+        {
+            "profile": "agent",
+            "requirements": {"context": 128_000},
+        }
+    )
+    generated_rank, _ = host.rank(
+        {
+            "policy_ir": generated,
+            "requirements": {"context": 128_000},
+        }
+    )
     configured_pairs = [
         (row["candidate"]["provider_id"], row["candidate"]["model_family"])
         for row in configured_rank
@@ -452,10 +496,15 @@ def test_live_agent_profile_is_exactly_the_published_agent_template():
             "response": {"text": "fallback", "finish_reason": "stop"},
         }
 
-    result = asyncio.run(host.execute_async({
-        "prompt": "hi",
-        "profile": "agent",
-    }, call_override=override))
+    result = asyncio.run(
+        host.execute_async(
+            {
+                "prompt": "hi",
+                "profile": "agent",
+            },
+            call_override=override,
+        )
+    )
     assert result["ok"] and result["response"]["text"] == "fallback"
     assert len(seen) == 2
     assert all(req["first_token_timeout_ms"] == 10_000 for req in seen)
@@ -466,8 +515,11 @@ def test_live_agent_profile_is_exactly_the_published_agent_template():
     ("template", "options", "message"),
     [
         ("cheapest-family", {}, "requires a non-empty family"),
-        ("cheapest-family", {"family": FAMILY, "provider_strategy": "magic"},
-         "must be 'cost' or 'ordered'"),
+        (
+            "cheapest-family",
+            {"family": FAMILY, "provider_strategy": "magic"},
+            "must be 'cost' or 'ordered'",
+        ),
         ("smart-value", {"top_n": 0}, "positive integer"),
         ("smart-value", {"surprise": True}, "unknown option"),
         ("missing", {}, "unknown policy template"),

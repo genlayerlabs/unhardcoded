@@ -7,6 +7,7 @@ ingress runway) share the store; the ingress writes it, the router re-reads it o
 /x/config/reload. Unknown keys and out-of-range values are ignored — the default
 always wins, so a bad override can never break ranking.
 """
+
 from __future__ import annotations
 
 import os
@@ -21,10 +22,15 @@ from env_coerce import env_int
 # key -> declarative knob. `provider` groups it in the UI; type/min/max validate.
 SCHEMA: dict[str, dict[str, Any]] = {
     "compaction.at_tokens": {
-        "provider": "compaction", "type": "int", "default": env_int("COMPACT_AT_TOKENS", 24000),
-        "min": 1000, "max": 2000000, "label": "Suggest compaction at (input tokens)",
+        "provider": "compaction",
+        "type": "int",
+        "default": env_int("COMPACT_AT_TOKENS", 24000),
+        "min": 1000,
+        "max": 2000000,
+        "label": "Suggest compaction at (input tokens)",
         "help": "When a call's input exceeds this, the response carries "
-                "x_router.compact=true so the agent knows to POST /v1/compact."},
+        "x_router.compact=true so the agent knows to POST /v1/compact.",
+    },
 }
 # Per-provider knobs are declared next to each provider in `providers.py` (the
 # modular 4th aspect) and merged here, so `settings.get()` and the Config tab keep
@@ -76,8 +82,11 @@ def _validate(d: dict, value: Any) -> Any:
         if isinstance(value, float):
             return None
         amount = decimal_amount(value)
-        if (amount is None or not d["min"] <= amount <= d["max"]
-                or not -12 <= amount.as_tuple().exponent <= 12):
+        if (
+            amount is None
+            or not d["min"] <= amount <= d["max"]
+            or not -12 <= amount.as_tuple().exponent <= 12
+        ):
             return None
         return format(amount, "f")
     if d["type"] == "usdc":
@@ -114,12 +123,22 @@ def snapshot():
 def current(extra=None) -> list[dict[str, Any]]:
     """Every knob with value/default/schema for the dashboard Config tab."""
     ov = snapshot()
-    return [{"key": key, "provider": d["provider"], "type": d["type"],
-             "label": d["label"], "help": d["help"],
-             "min": d["min"], "max": d["max"], "default": d["default"],
-             "value": value_for(d, ov.get(key)), "overridden": key in ov}
-            for key, d in (SCHEMA | (extra or {})).items()
-            if key.startswith("funding.") or ".runway_" not in key]
+    return [
+        {
+            "key": key,
+            "provider": d["provider"],
+            "type": d["type"],
+            "label": d["label"],
+            "help": d["help"],
+            "min": d["min"],
+            "max": d["max"],
+            "default": d["default"],
+            "value": value_for(d, ov.get(key)),
+            "overridden": key in ov,
+        }
+        for key, d in (SCHEMA | (extra or {})).items()
+        if key.startswith("funding.") or ".runway_" not in key
+    ]
 
 
 def validate_and_write(updates: dict[str, Any], extra=None) -> tuple[dict[str, Any], list[str]]:
@@ -140,11 +159,14 @@ def validate_and_write(updates: dict[str, Any], extra=None) -> tuple[dict[str, A
         c = _validate(d, value)
         if c is None:
             errors.append(
-                f"{key}: expected off, exhausted or low" if d["type"] == "level" else
-                f"{key}: expected a decimal string in [{d['min']}, {d['max']}] with up to 12 places"
-                if d["type"] == "decimal" else
-                f"{key}: must be a list of <= {d['max']} items" if d["type"] == "list"
-                else f"{key}: must be {d['type']} in [{d['min']}, {d['max']}]")
+                f"{key}: expected off, exhausted or low"
+                if d["type"] == "level"
+                else f"{key}: expected a decimal string in [{d['min']}, {d['max']}] with up to 12 places"
+                if d["type"] == "decimal"
+                else f"{key}: must be a list of <= {d['max']} items"
+                if d["type"] == "list"
+                else f"{key}: must be {d['type']} in [{d['min']}, {d['max']}]"
+            )
             continue
         new[key] = c
     if errors:

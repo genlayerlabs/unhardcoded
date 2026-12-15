@@ -1,4 +1,5 @@
 """Intent-to-term adapter. All admission, ranking and execution belong to Σ_pol."""
+
 from __future__ import annotations
 
 import asyncio
@@ -37,8 +38,15 @@ _decision_trace = contextvars.ContextVar("saas_decision_trace", default=None)
 
 def automatic_trace():
     decision = _decision_trace.get()
-    return ({**(_revision.get() or {}), "automatic": dict(decision),
-             "policy_id": decision.get("policy_id")} if decision else {})
+    return (
+        {
+            **(_revision.get() or {}),
+            "automatic": dict(decision),
+            "policy_id": decision.get("policy_id"),
+        }
+        if decision
+        else {}
+    )
 
 
 class ScopedHost:
@@ -51,18 +59,24 @@ class ScopedHost:
     async def execute_async(self, contract, *, shared_allowance=None, **kwargs):
         host = _active.get() or self.base
         if host._tenant_id is not None and contract.get("session"):
-            scope_id = host._env.get('SAAS_TENANT_SCOPE', str(host._tenant_id))
+            scope_id = host._env.get("SAAS_TENANT_SCOPE", str(host._tenant_id))
             contract = {**contract, "session": f"tenant:{scope_id}:{contract['session']}"}
         if execution := _automatic.get():
             from decision_providers import DecisionError
             from policy_selection import select_policy
+
             if shared_allowance is not None and host._discover_hook is not None:
                 # The first eligibility rank runs off-loop. Reuse that request's
                 # discovery snapshot, including misses, for rechecks and inference.
                 host._discover_hook = cache(host._discover_hook)
             try:
-                contract, _ = await select_policy(host, contract, execution, trace=_decision_trace.get(),
-                                                  allowance=shared_allowance)
+                contract, _ = await select_policy(
+                    host,
+                    contract,
+                    execution,
+                    trace=_decision_trace.get(),
+                    allowance=shared_allowance,
+                )
             except (ValueError, DecisionError):
                 return {"ok": False, "error": "no_candidates", "trace": automatic_trace()}
         result = await host.execute_async(contract, **kwargs)
@@ -70,7 +84,9 @@ class ScopedHost:
         if provider and host._tenant_id is None:
             result["credential_origin"] = "managed"
         elif host._tenant_id is not None and provider in host._tenant_allowed:
-            result["credential_origin"] = "managed" if provider in host._tenant_managed else "tenant"
+            result["credential_origin"] = (
+                "managed" if provider in host._tenant_managed else "tenant"
+            )
         if revision := _revision.get():
             result.setdefault("trace", {}).update(revision)
         if _automatic.get():
@@ -80,8 +96,14 @@ class ScopedHost:
 
 def choices(host):
     """Read candidate identities from the engine, never a second catalog."""
-    term = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]],
-            ["zero"], ["ordered"], ["id"], ["always", {"action": "abort"}]]
+    term = [
+        "policy",
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["zero"],
+        ["ordered"],
+        ["id"],
+        ["always", {"action": "abort"}],
+    ]
     ranked, _ = host.rank({"policy_ir": term})
     out = {}
     for row in ranked:
@@ -90,11 +112,15 @@ def choices(host):
         if pid not in (host._tenant_allowed or set()):
             continue
         key = f"{pid}|{family}"
-        out[key] = {"id": key, "provider": pid, "family": family,
-                    "label": f"{family} · {label(pid)}",
-                    "tools": bool((c.get("capabilities") or {}).get("supports_tools")),
-                    "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
-                    "price_out": finite(c.get("raw_price_out", c.get("price_out")))}
+        out[key] = {
+            "id": key,
+            "provider": pid,
+            "family": family,
+            "label": f"{family} · {label(pid)}",
+            "tools": bool((c.get("capabilities") or {}).get("supports_tools")),
+            "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
+            "price_out": finite(c.get("raw_price_out", c.get("price_out"))),
+        }
     # A curated family and its marketplace twin (`openrouter` / `openrouter_market`)
     # are one choice for the user: keep the curated identity, which carries the
     # benchmark ranking, and drop the duplicate label.
@@ -119,7 +145,11 @@ def _peer_controls(intent, gates):
         raise ValueError("Configure peer signals for up to four providers.")
     scores = []
     for provider, config in controls.items():
-        if not _provider_id(provider) or not isinstance(config, dict) or config.keys() - {"thresholds", "weights"}:
+        if (
+            not _provider_id(provider)
+            or not isinstance(config, dict)
+            or config.keys() - {"thresholds", "weights"}
+        ):
             raise ValueError("Choose valid provider peer signal settings.")
         scope = ["provider_eq", provider]
         for kind in ("thresholds", "weights"):
@@ -130,11 +160,15 @@ def _peer_controls(intent, gates):
                 direction, maximum = _PEER_SIGNALS[signal]
                 limit = 1 if kind == "weights" else maximum
                 if type(value) not in (int, float) or not 0 <= value <= limit:
-                    raise ValueError(f"{kind.capitalize()} for {signal} must be between 0 and {limit}.")
+                    raise ValueError(
+                        f"{kind.capitalize()} for {signal} must be between 0 and {limit}."
+                    )
                 field = f"peer_{signal}"
                 known = ["cmp", field, "ge", 0]
                 if kind == "thresholds":
-                    gates.append(["or", ["not", scope], ["and", known, ["cmp", field, direction, value]]])
+                    gates.append(
+                        ["or", ["not", scope], ["and", known, ["cmp", field, direction, value]]]
+                    )
                 elif value:
                     score = ["clamp", 0, 1, ["scale", 1 / maximum, ["field", field]]]
                     if direction == "le":
@@ -148,10 +182,13 @@ def compile_intent(intent):
     if not isinstance(intent, dict):
         raise ValueError("Choose a route configuration.")
     goal = intent.get("goal", "reliability")
-    preferences = intent.get('allowed_preferences', [])
-    if (not isinstance(preferences, list) or len(preferences) > len(_GOALS)
-            or any(p not in _GOALS for p in preferences)):
-        raise ValueError('Choose supported task preferences.')
+    preferences = intent.get("allowed_preferences", [])
+    if (
+        not isinstance(preferences, list)
+        or len(preferences) > len(_GOALS)
+        or any(p not in _GOALS for p in preferences)
+    ):
+        raise ValueError("Choose supported task preferences.")
     workload = intent.get("workload", "chat")
     if goal not in _GOALS or workload not in {"chat", "agent", "extraction"}:
         raise ValueError("Choose a supported task and goal.")
@@ -161,7 +198,9 @@ def compile_intent(intent):
     predicates = []
     if targets != "all":
         if not isinstance(targets, list) or not 1 <= len(targets) <= 4:
-            raise ValueError("Choose all eligible models, or a primary model and up to three alternatives.")
+            raise ValueError(
+                "Choose all eligible models, or a primary model and up to three alternatives."
+            )
         pairs = []
         for value in targets:
             if not isinstance(value, str) or len(value) > 240 or value.count("|") != 1:
@@ -172,7 +211,9 @@ def compile_intent(intent):
             pairs.append({"provider": provider, "model": family})
         if len(set(targets)) != len(targets):
             raise ValueError("Choose each model only once.")
-        predicates = [["and", ["provider_eq", p["provider"]], ["family_eq", p["model"]]] for p in pairs]
+        predicates = [
+            ["and", ["provider_eq", p["provider"]], ["family_eq", p["model"]]] for p in pairs
+        ]
         gates.append(["or", *predicates])
         selector = ["chain", pairs]
     timeout = intent.get("timeout_seconds", 8)
@@ -185,14 +226,29 @@ def compile_intent(intent):
     for field in ("price_in", "price_out"):
         value = intent.get(f"max_{field}")
         if value is not None:
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= 1000:
-                raise ValueError("Price limits must be positive numbers up to $1,000 per million tokens.")
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 < value <= 1000
+            ):
+                raise ValueError(
+                    "Price limits must be positive numbers up to $1,000 per million tokens."
+                )
             gates.append(["cmp", field, "le", value])
     if goal == "cost":
         # Token-price estimate for a stated 80% input / 20% output mix.
-        scorer = ["neg", ["normalize", ["add",
-                   ["scale", .8, ["field", "price_in"]],
-                   ["scale", .2, ["field", "price_out"]]]]]
+        scorer = [
+            "neg",
+            [
+                "normalize",
+                [
+                    "add",
+                    ["scale", 0.8, ["field", "price_in"]],
+                    ["scale", 0.2, ["field", "price_out"]],
+                ],
+            ],
+        ]
         gates.extend([["cmp", "price_in", "le", 1e9], ["cmp", "price_out", "le", 1e9]])
         selector = ["argmax"]
     elif goal == "speed":
@@ -212,30 +268,43 @@ def compile_intent(intent):
             selector = ["argmax"]
         scorer = ["add", scorer, *peer_scores]
     priority = intent.get("provider_priority", [])
-    if (not isinstance(priority, list) or len(priority) > _MAX_PROVIDERS
-            or any(not _provider_id(provider) for provider in priority)
-            or len(set(priority)) != len(priority)):
+    if (
+        not isinstance(priority, list)
+        or len(priority) > _MAX_PROVIDERS
+        or any(not _provider_id(provider) for provider in priority)
+        or len(set(priority)) != len(priority)
+    ):
         raise ValueError("Prioritize up to four distinct providers.")
     for provider in reversed(priority):
         selector = ["prefer", ["provider_eq", provider], selector]
     # Never retry refusals, invalid requests or a stream already delivered.
     failure = ["always", {"action": "abort"}]
-    for reason in ("timeout", "server_error", "network_error", "rate_limit",
-                   "auth_error", "payment_required", "model_unavailable", "context_overflow"):
+    for reason in (
+        "timeout",
+        "server_error",
+        "network_error",
+        "rate_limit",
+        "auth_error",
+        "payment_required",
+        "model_unavailable",
+        "context_overflow",
+    ):
         failure = ["override", failure, reason, {"action": "next_candidate"}]
-    return ["policy", gates, scorer, selector,
-            ["set_param", "timeout_ms", timeout * 1000], failure]
+    return ["policy", gates, scorer, selector, ["set_param", "timeout_ms", timeout * 1000], failure]
 
 
 def preview(host, intent):
     if isinstance(intent, dict) and intent.get("kind") == "automatic":
         from policy_selection import compile_automatic
+
         return compile_automatic(host, intent)
     term = compile_intent(intent)
     if intent.get("peer_signals"):
         providers = host.catalog().get("providers", {})
-        if any(providers.get(provider, {}).get("discovery") != "marketplace"
-               for provider in intent["peer_signals"]):
+        if any(
+            providers.get(provider, {}).get("discovery") != "marketplace"
+            for provider in intent["peer_signals"]
+        ):
             raise ValueError("Choose marketplace providers for peer signal settings.")
     normalized = host.normalize_policy(term, admit=True)
     ranked, rejected = host.rank({"policy_ir": normalized["policy_ir"]})
@@ -243,11 +312,16 @@ def preview(host, intent):
     explained = 0
     for r in ranked:
         c = r["candidate"]
-        rows.append({"id": f"{c['provider_id']}|{c['model_family']}",
-                     "provider": c["provider_id"], "family": c["model_family"],
-                     "label": f"{c['model_family']} · {label(c['provider_id'])}",
-                     "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
-                     "price_out": finite(c.get("raw_price_out", c.get("price_out")))})
+        rows.append(
+            {
+                "id": f"{c['provider_id']}|{c['model_family']}",
+                "provider": c["provider_id"],
+                "family": c["model_family"],
+                "label": f"{c['model_family']} · {label(c['provider_id'])}",
+                "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
+                "price_out": finite(c.get("raw_price_out", c.get("price_out"))),
+            }
+        )
         offer = c.get("offer") or {}
         if offer.get("peer_id") and explained < _MAX_PEER_EXPLANATIONS:
             rows[-1]["peer_signals"] = {
@@ -260,8 +334,16 @@ def preview(host, intent):
     excluded_targets = set()
     if intent["targets"] != "all":
         excluded_targets = set(intent["targets"]) - {r["id"] for r in rows}
-    reasons = {f"{r.get('provider')}|{r.get('model', r.get('model_family'))}": r.get("reason", "requirements")
-               for r in rejected} if excluded_targets else {}
+    reasons = (
+        {
+            f"{r.get('provider')}|{r.get('model', r.get('model_family'))}": r.get(
+                "reason", "requirements"
+            )
+            for r in rejected
+        }
+        if excluded_targets
+        else {}
+    )
     exclusions = []
     for target in excluded_targets:
         reason = reasons.get(target, "not_available")
@@ -274,39 +356,78 @@ def preview(host, intent):
         else:
             explanation = "Does not meet the mandatory requirements."
         pid, _, family = target.partition("|")
-        exclusions.append({"id": target, "label": f"{family} · {label(pid)}", "reason": explanation})
+        exclusions.append(
+            {"id": target, "label": f"{family} · {label(pid)}", "reason": explanation}
+        )
     warnings = []
     if len(rows) == 1:
         warnings.append("Only one model qualifies. There is no fallback if it fails.")
     if intent.get("goal") == "speed":
-        warnings.append("Speed uses observed response latency. New models may have no measurements yet; this is not a latency guarantee.")
+        warnings.append(
+            "Speed uses observed response latency. New models may have no measurements yet; this is not a latency guarantee."
+        )
     if intent.get("goal") == "cost":
-        warnings.append("Price ranking assumes 80% input and 20% output tokens. Your actual token mix and provider discounts can change the cost.")
+        warnings.append(
+            "Price ranking assumes 80% input and 20% output tokens. Your actual token mix and provider discounts can change the cost."
+        )
     if intent.get("goal") == "quality":
-        warnings.append("Quality uses the model intelligence benchmark. Models without a benchmark remain eligible.")
+        warnings.append(
+            "Quality uses the model intelligence benchmark. Models without a benchmark remain eligible."
+        )
     task_policies, task_previews = {}, []
-    for preference in intent.get('allowed_preferences', []):
-        variant = host.normalize_policy(compile_intent({**intent, 'goal': preference,
-                                                        'allowed_preferences': []}), admit=True)
-        task_policies[preference] = {'policy_ir': variant['policy_ir'], 'policy_id': variant['policy_id']}
-        candidates, _ = host.rank({'policy_ir': variant['policy_ir']})
-        task_previews.append({'preference': preference, 'eligible': len(candidates),
-            'first': (label(candidates[0]['candidate']['provider_id']) + ' · ' + candidates[0]['candidate']['model_family']) if candidates else None})
-    return {**normalized, "ranked": rows, "excluded": exclusions, "warnings": warnings, 'task_previews': task_previews,
-            "execution": {"timeout_ms": intent.get("timeout_seconds", 8) * 1000,
-                          "first_token_timeout_ms": intent.get("timeout_seconds", 8) * 1000,
-                          "task_policies": task_policies}}
+    for preference in intent.get("allowed_preferences", []):
+        variant = host.normalize_policy(
+            compile_intent({**intent, "goal": preference, "allowed_preferences": []}), admit=True
+        )
+        task_policies[preference] = {
+            "policy_ir": variant["policy_ir"],
+            "policy_id": variant["policy_id"],
+        }
+        candidates, _ = host.rank({"policy_ir": variant["policy_ir"]})
+        task_previews.append(
+            {
+                "preference": preference,
+                "eligible": len(candidates),
+                "first": (
+                    label(candidates[0]["candidate"]["provider_id"])
+                    + " · "
+                    + candidates[0]["candidate"]["model_family"]
+                )
+                if candidates
+                else None,
+            }
+        )
+    return {
+        **normalized,
+        "ranked": rows,
+        "excluded": exclusions,
+        "warnings": warnings,
+        "task_previews": task_previews,
+        "execution": {
+            "timeout_ms": intent.get("timeout_seconds", 8) * 1000,
+            "first_token_timeout_ms": intent.get("timeout_seconds", 8) * 1000,
+            "task_policies": task_policies,
+        },
+    }
 
 
 def install(app, scoped, handle_chat, chat_request):
     @app.middleware("http")
     async def tenant_context(request: Request, call_next):
         raw = request.headers.get("x-llm-router-tenant")
-        scope_headers = [request.headers.get(name) for name in (
-            "x-unhardcoded-scope-version", "x-unhardcoded-project", "x-unhardcoded-environment")]
+        scope_headers = [
+            request.headers.get(name)
+            for name in (
+                "x-unhardcoded-scope-version",
+                "x-unhardcoded-project",
+                "x-unhardcoded-environment",
+            )
+        ]
         if raw is None:
             if any(value is not None for value in scope_headers):
-                return JSONResponse({"error": {"message": "Scope requires trusted tenant context"}}, status_code=403)
+                return JSONResponse(
+                    {"error": {"message": "Scope requires trusted tenant context"}}, status_code=403
+                )
             return await call_next(request)
         if not cp.enabled() or not cp.internal_secret_ok(request.headers):
             return JSONResponse({"error": {"message": "Untrusted tenant context"}}, status_code=403)
@@ -320,47 +441,77 @@ def install(app, scoped, handle_chat, chat_request):
         if any(value is not None for value in scope_headers):
             try:
                 version, project, environment = scope_headers
-                if version != "2" or any(not value or not value.isascii() or not value.isdigit() for value in (project, environment)):
+                if version != "2" or any(
+                    not value or not value.isascii() or not value.isdigit()
+                    for value in (project, environment)
+                ):
                     raise ValueError()
                 scope = {"project_id": int(project), "environment_id": int(environment)}
                 if min(scope.values()) <= 0:
                     raise ValueError()
             except (ValueError, TypeError):
-                return JSONResponse({"error": {"message": "Invalid project/environment scope"}}, status_code=400)
-        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
+                return JSONResponse(
+                    {"error": {"message": "Invalid project/environment scope"}}, status_code=400
+                )
+        allowed = {
+            shared_cost.PATH,
+            shared_cost.ORIGIN_PATH,
+            "/v1/chat/completions",
+            "/v1/responses",
+            "/x/saas/catalog",
+            "/x/saas/preview",
+            "/x/saas/test",
+            "/x/saas/connections",
+        }
         if request.url.path not in allowed:
-            return JSONResponse({"error": {"message": "Unsupported tenant endpoint"}}, status_code=404)
+            return JSONResponse(
+                {"error": {"message": "Unsupported tenant endpoint"}}, status_code=404
+            )
         # Read current credentials for each request: revocation/rotation is immediate.
         # The bounded request-local VM cannot retain stale tenant secrets/health.
         try:
             env, connections_config, managed = await cp.tenant_connections(
-                tenant_id, credential_names(scoped.base.catalog()), **scope)
+                tenant_id, credential_names(scoped.base.catalog()), **scope
+            )
             child = await asyncio.to_thread(
-                scoped.base.for_tenant, tenant_id, env, managed, connections_config, **scope)
+                scoped.base.for_tenant, tenant_id, env, managed, connections_config, **scope
+            )
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
-            return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
-        if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:
+            return JSONResponse(
+                {"error": {"message": "Scoped credentials unavailable"}}, status_code=503
+            )
+        if request.url.path not in {"/x/saas/connections", shared_cost.PATH}:
             from tenant_providers import prepare
+
             await prepare(child)
         env_token = cp.activate_tenant_env(child._env)
         try:
             host_token = _active.set(child)
             auto_payload = None
-            if request.url.path in ("/v1/chat/completions", "/v1/responses", shared_cost.PATH, shared_cost.ORIGIN_PATH):
+            if request.url.path in (
+                "/v1/chat/completions",
+                "/v1/responses",
+                shared_cost.PATH,
+                shared_cost.ORIGIN_PATH,
+            ):
                 try:
                     payload = await request.json()
-                    auto_payload = payload.get("_auto_contract") if isinstance(payload, dict) else None
+                    auto_payload = (
+                        payload.get("_auto_contract") if isinstance(payload, dict) else None
+                    )
                 except ValueError:
                     pass  # request validation returns the normal bad-body error
             auto_token = _automatic.set(auto_payload)
             decision_token = _decision_trace.set({})
-            rev_token = _revision.set({
-                "route": request.headers.get("x-unhardcoded-route"),
-                "route_revision": request.headers.get("x-unhardcoded-revision"),
-                "policy_id": request.headers.get("x-unhardcoded-policy-id"),
-                'routing_preference': request.headers.get('x-unhardcoded-preference'),
-                **scope,
-            })
+            rev_token = _revision.set(
+                {
+                    "route": request.headers.get("x-unhardcoded-route"),
+                    "route_revision": request.headers.get("x-unhardcoded-revision"),
+                    "policy_id": request.headers.get("x-unhardcoded-policy-id"),
+                    "routing_preference": request.headers.get("x-unhardcoded-preference"),
+                    **scope,
+                }
+            )
             try:
                 return await call_next(request)
             finally:
@@ -380,8 +531,12 @@ def install(app, scoped, handle_chat, chat_request):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         from auto_policies import catalog as automatic_catalog
         from policy_selection import enabled
-        return {"models": choices(scoped), "connection_errors": getattr(scoped, '_connection_errors', {}),
-                "automatic_policies": automatic_catalog() if enabled() else []}
+
+        return {
+            "models": choices(scoped),
+            "connection_errors": getattr(scoped, "_connection_errors", {}),
+            "automatic_policies": automatic_catalog() if enabled() else [],
+        }
 
     @app.get("/x/saas/connections")
     def connection_catalog(request: Request):
@@ -405,14 +560,28 @@ def install(app, scoped, handle_chat, chat_request):
         body = await request.json()
         prompt = body.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 8000:
-            return JSONResponse({"error": {"message": "Enter a test prompt of up to 8,000 characters."}}, status_code=400)
+            return JSONResponse(
+                {"error": {"message": "Enter a test prompt of up to 8,000 characters."}},
+                status_code=400,
+            )
         try:
             built = await asyncio.to_thread(preview, scoped, body.get("intent"))
-            req = chat_request(model="", policy_ir=built["policy_ir"], max_tokens=512,
-                               messages=[{"role": "user", "content": prompt}],
-                               **{k: v for k, v in built['execution'].items() if k not in ('task_policies', 'automatic')})
-            token = _automatic.set({**built['execution'], 'automatic_mode': 'active'}
-                                  if 'automatic' in built['execution'] else None)
+            req = chat_request(
+                model="",
+                policy_ir=built["policy_ir"],
+                max_tokens=512,
+                messages=[{"role": "user", "content": prompt}],
+                **{
+                    k: v
+                    for k, v in built["execution"].items()
+                    if k not in ("task_policies", "automatic")
+                },
+            )
+            token = _automatic.set(
+                {**built["execution"], "automatic_mode": "active"}
+                if "automatic" in built["execution"]
+                else None
+            )
             try:
                 return await handle_chat(req)
             finally:

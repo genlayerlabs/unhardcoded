@@ -7,57 +7,23 @@
     "state": {
       "kind": "data",
       "operation": "project",
-      "path": [
-        "state"
-      ],
-      "inputs": [
-        "input"
-      ]
+      "path": ["state"],
+      "inputs": ["input"]
     },
     "items": {
       "kind": "data",
       "operation": "project",
-      "path": [
-        "items"
-      ],
-      "inputs": [
-        "input"
-      ]
+      "path": ["items"],
+      "inputs": ["input"]
     },
     "classify": {
       "kind": "decision",
       "policy": [
         "policy",
-        [
-          "and",
-          [
-            "meets_req"
-          ],
-          [
-            "not",
-            [
-              "is",
-              "disabled"
-            ]
-          ]
-        ],
-        [
-          "neg",
-          [
-            "field",
-            "price_in"
-          ]
-        ],
-        [
-          "top_k",
-          4,
-          [
-            "argmax"
-          ]
-        ],
-        [
-          "id"
-        ],
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["neg", ["field", "price_in"]],
+        ["top_k", 4, ["argmax"]],
+        ["id"],
         [
           "always",
           {
@@ -78,54 +44,23 @@
       },
       "on_error": "input",
       "timeout_ms": 7000,
-      "inputs": [
-        "state"
-      ]
+      "inputs": ["state"]
     },
     "selected": {
       "kind": "data",
       "operation": "select",
       "field": "choice",
       "equals": "summarize",
-      "inputs": [
-        "items",
-        "classify"
-      ]
+      "inputs": ["items", "classify"]
     },
     "generate": {
       "kind": "llm",
       "policy": [
         "policy",
-        [
-          "and",
-          [
-            "meets_req"
-          ],
-          [
-            "not",
-            [
-              "is",
-              "disabled"
-            ]
-          ]
-        ],
-        [
-          "neg",
-          [
-            "field",
-            "price_in"
-          ]
-        ],
-        [
-          "top_k",
-          4,
-          [
-            "argmax"
-          ]
-        ],
-        [
-          "id"
-        ],
+        ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+        ["neg", ["field", "price_in"]],
+        ["top_k", 4, ["argmax"]],
+        ["id"],
         [
           "always",
           {
@@ -140,19 +75,14 @@
       "on_error": "input",
       "max_tokens": 512,
       "timeout_ms": 20000,
-      "inputs": [
-        "selected"
-      ]
+      "inputs": ["selected"]
     },
     "removed": {
       "kind": "data",
       "operation": "select",
       "field": "choice",
       "equals": "archive",
-      "inputs": [
-        "items",
-        "classify"
-      ]
+      "inputs": ["items", "classify"]
     },
     "patch": {
       "kind": "data",
@@ -161,17 +91,11 @@
       "max_string_bytes": 256,
       "only_shrink": true,
       "on_error": "input",
-      "inputs": [
-        "items",
-        "generate",
-        "removed"
-      ]
+      "inputs": ["items", "generate", "removed"]
     },
     "output": {
       "kind": "output",
-      "inputs": [
-        "patch"
-      ]
+      "inputs": ["patch"]
     }
   }
 ]

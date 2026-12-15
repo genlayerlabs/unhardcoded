@@ -11,6 +11,7 @@ CodexAuthStore.reload() treats non-underscore *.json files in that dir as
 accounts. The file never contains OAuth tokens; only the short-lived
 device_auth_id/user_code pair (useless without the user's in-browser approval).
 """
+
 from __future__ import annotations
 
 import json
@@ -21,8 +22,8 @@ import threading
 import time
 from pathlib import Path
 
-INVITE_TTL_S = 24 * 3600        # invite link lifetime
-DEVICE_CODE_TTL_S = 15 * 60     # OpenAI device codes expire after 15 minutes
+INVITE_TTL_S = 24 * 3600  # invite link lifetime
+DEVICE_CODE_TTL_S = 15 * 60  # OpenAI device codes expire after 15 minutes
 
 log = logging.getLogger(__name__)
 
@@ -76,14 +77,18 @@ class CodexInviteStore:
 
     def create(self, name: str, *, ttl_s: int = INVITE_TTL_S) -> dict:
         from codex_auth import _safe_account_name
+
         slug = _safe_account_name(name)
         now = self._now()
         token = secrets.token_urlsafe(32)
         with self._lock:
             invites = self._load()
             # One pending link per name; used invites are kept for audit.
-            invites = {t: inv for t, inv in invites.items()
-                       if not (inv.get("name") == slug and not inv.get("used_at"))}
+            invites = {
+                t: inv
+                for t, inv in invites.items()
+                if not (inv.get("name") == slug and not inv.get("used_at"))
+            }
             invites[token] = {"name": slug, "created_at": now, "expires_at": now + ttl_s}
             self._save(invites)
             return {"token": token, **invites[token]}
@@ -94,8 +99,9 @@ class CodexInviteStore:
 
     def list(self) -> list[dict]:
         out = []
-        for token, inv in sorted(self._load().items(),
-                                 key=lambda kv: kv[1].get("created_at", 0), reverse=True):
+        for token, inv in sorted(
+            self._load().items(), key=lambda kv: kv[1].get("created_at", 0), reverse=True
+        ):
             out.append({"token": token, **inv, "status": self.status_of(inv)})
         return out
 
@@ -112,15 +118,31 @@ class CodexInviteStore:
 
     def set_device(self, token: str, device: dict) -> None:
         now = self._now()
-        self._mutate(token, lambda inv: inv.update(
-            device_auth_id=device["device_auth_id"], user_code=device["user_code"],
-            interval=device.get("interval", 5), device_started_at=now, last_poll_at=None))
+        self._mutate(
+            token,
+            lambda inv: inv.update(
+                device_auth_id=device["device_auth_id"],
+                user_code=device["user_code"],
+                interval=device.get("interval", 5),
+                device_started_at=now,
+                last_poll_at=None,
+            ),
+        )
 
     def clear_device(self, token: str) -> None:
-        self._mutate(token, lambda inv: [
-            inv.pop(k, None)
-            for k in ("device_auth_id", "user_code", "interval",
-                      "device_started_at", "last_poll_at")])
+        self._mutate(
+            token,
+            lambda inv: [
+                inv.pop(k, None)
+                for k in (
+                    "device_auth_id",
+                    "user_code",
+                    "interval",
+                    "device_started_at",
+                    "last_poll_at",
+                )
+            ],
+        )
 
     def mark_used(self, token: str) -> None:
         self._mutate(token, lambda inv: inv.update(used_at=self._now()))

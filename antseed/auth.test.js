@@ -10,8 +10,8 @@ test('token compare is exact and total', () => {
   assert.equal(tokenMatches(t.slice(1), t), false);
   assert.equal(tokenMatches(undefined, t), false);
   assert.equal(tokenMatches(['a'], t), false);
-  assert.equal(tokenMatches('', ''), false);        // unset token never matches
-  assert.equal(tokenMatches('é'.repeat(16), t), false);  // multibyte, same char count
+  assert.equal(tokenMatches('', ''), false); // unset token never matches
+  assert.equal(tokenMatches('é'.repeat(16), t), false); // multibyte, same char count
 });
 
 test('control server compares in constant time and binds pod-local by default', () => {

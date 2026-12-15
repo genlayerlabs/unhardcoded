@@ -15,6 +15,7 @@ runtime — so it runs in the ordinary unit suite. The live behave e2e remains t
 only thing that exercises the real Node writer end to end; this guards the part
 that actually drifts: the column contract.
 """
+
 import re
 from pathlib import Path
 
@@ -33,8 +34,10 @@ def _create_columns(sql: str, table: str) -> set:
     `table`. The composite-PK clause is dropped first so its inner `(col, col)`
     is not mistaken for two columns."""
     m = re.search(
-        r'CREATE TABLE IF NOT EXISTS\s+' + re.escape(table) + r'\s*\((.*?)\n\s*\)"""',
-        sql, re.DOTALL)
+        r"CREATE TABLE IF NOT EXISTS\s+" + re.escape(table) + r'\s*\((.*?)\n\s*\)"""',
+        sql,
+        re.DOTALL,
+    )
     assert m, f"no CREATE TABLE for {table} found in host_store.py"
     body = re.sub(r"PRIMARY KEY\s*\([^)]*\)", "", m.group(1))
     cols = set()
@@ -50,7 +53,7 @@ def _insert_columns(src: str, table: str) -> set:
     writer or a Python test mimic). The capture stops at the column list's close
     paren, before VALUES; quotes/newlines from literal concatenation are harmless
     because we extract identifiers rather than split on punctuation."""
-    m = re.search(r'INSERT INTO\s+' + re.escape(table) + r'\s*\((.*?)\)', src, re.DOTALL)
+    m = re.search(r"INSERT INTO\s+" + re.escape(table) + r"\s*\((.*?)\)", src, re.DOTALL)
     assert m, f"no INSERT INTO {table} found"
     return set(re.findall(r"[a-z_][a-z0-9_]*", m.group(1)))
 
@@ -62,15 +65,16 @@ def test_peer_offers_column_contract():
     assert schema, "parsed no columns — the CREATE-TABLE parser drifted"
     assert schema == node, (
         "peer_offers: Python schema vs Node writer (antseed/write-market.js) disagree."
-        f"\n  schema-only: {sorted(schema - node)}\n  writer-only: {sorted(node - schema)}")
+        f"\n  schema-only: {sorted(schema - node)}\n  writer-only: {sorted(node - schema)}"
+    )
     assert schema == mimic, (
         "peer_offers: Python schema vs test mimic (conftest.seed_peer_offers) disagree."
-        f"\n  schema-only: {sorted(schema - mimic)}\n  mimic-only: {sorted(mimic - schema)}")
+        f"\n  schema-only: {sorted(schema - mimic)}\n  mimic-only: {sorted(mimic - schema)}"
+    )
 
 
 def test_peer_offer_reachability_upsert_preserves_known_value():
-    clause = ("last_reached_at=COALESCE(EXCLUDED.last_reached_at, "
-              "peer_offers.last_reached_at)")
+    clause = "last_reached_at=COALESCE(EXCLUDED.last_reached_at, peer_offers.last_reached_at)"
     assert clause in _WRITE_MARKET, "Node writer can erase known peer reachability"
     # Keep the functional test fixture faithful to the cross-language writer.
     assert clause in _CONFTEST, "Python peer-offer mimic drifted from the Node upsert"
@@ -83,7 +87,9 @@ def test_buyer_status_column_contract():
     assert schema, "parsed no columns — the CREATE-TABLE parser drifted"
     assert schema == node, (
         "buyer_status: Python schema vs Node writer (antseed/store.js) disagree."
-        f"\n  schema-only: {sorted(schema - node)}\n  writer-only: {sorted(node - schema)}")
+        f"\n  schema-only: {sorted(schema - node)}\n  writer-only: {sorted(node - schema)}"
+    )
     assert schema == mimic, (
         "buyer_status: Python schema vs test mimic (conftest.seed_buyer_status) disagree."
-        f"\n  schema-only: {sorted(schema - mimic)}\n  mimic-only: {sorted(mimic - schema)}")
+        f"\n  schema-only: {sorted(schema - mimic)}\n  mimic-only: {sorted(mimic - schema)}"
+    )

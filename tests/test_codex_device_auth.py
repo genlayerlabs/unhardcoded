@@ -58,9 +58,12 @@ def test_token_poll_pending_then_success():
     assert device_token_poll("da-1", "AB-12", http_post=lambda u, json=None: _Resp(403)) is None
     assert device_token_poll("da-1", "AB-12", http_post=lambda u, json=None: _Resp(404)) is None
     ok = device_token_poll(
-        "da-1", "AB-12",
-        http_post=lambda u, json=None: _Resp(200, {
-            "authorization_code": "code-1", "code_challenge": "ch", "code_verifier": "ver"}))
+        "da-1",
+        "AB-12",
+        http_post=lambda u, json=None: _Resp(
+            200, {"authorization_code": "code-1", "code_challenge": "ch", "code_verifier": "ver"}
+        ),
+    )
     assert ok == {"authorization_code": "code-1", "code_verifier": "ver"}
     with pytest.raises(DeviceAuthError):
         device_token_poll("da-1", "AB-12", http_post=lambda u, json=None: _Resp(500))
@@ -71,15 +74,24 @@ def test_exchange_is_form_encoded_and_builds_auth_json():
 
     def post_form(url, data=None):
         seen["url"], seen["data"] = url, data
-        return _Resp(200, {"access_token": "at-1", "refresh_token": "rt-1",
-                           "id_token": _fake_id_token("acct-42")})
+        return _Resp(
+            200,
+            {
+                "access_token": "at-1",
+                "refresh_token": "rt-1",
+                "id_token": _fake_id_token("acct-42"),
+            },
+        )
 
     out = device_code_exchange("code-1", "ver", http_post_form=post_form)
     assert seen["url"] == "https://auth.openai.com/oauth/token"
     assert seen["data"] == {
-        "grant_type": "authorization_code", "code": "code-1",
+        "grant_type": "authorization_code",
+        "code": "code-1",
         "redirect_uri": "https://auth.openai.com/deviceauth/callback",
-        "client_id": "app_EMoamEEZ73f0CkXaXp7hrann", "code_verifier": "ver"}
+        "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+        "code_verifier": "ver",
+    }
     t = out["tokens"]
     assert t["access_token"] == "at-1" and t["refresh_token"] == "rt-1"
     assert t["account_id"] == "acct-42" and out["last_refresh"]
@@ -89,12 +101,14 @@ def test_exchange_failure_and_missing_token_raise():
     with pytest.raises(DeviceAuthError):
         device_code_exchange("c", "v", http_post_form=lambda u, data=None: _Resp(400))
     with pytest.raises(DeviceAuthError):
-        device_code_exchange("c", "v",
-                             http_post_form=lambda u, data=None: _Resp(200, {"id_token": "x"}))
+        device_code_exchange(
+            "c", "v", http_post_form=lambda u, data=None: _Resp(200, {"id_token": "x"})
+        )
     # access_token present but id_token missing the account claim -> fail fast
     with pytest.raises(DeviceAuthError):
-        device_code_exchange("c", "v",
-                             http_post_form=lambda u, data=None: _Resp(200, {"access_token": "at"}))
+        device_code_exchange(
+            "c", "v", http_post_form=lambda u, data=None: _Resp(200, {"access_token": "at"})
+        )
 
 
 def test_network_errors_surface_as_device_auth_error():

@@ -21,7 +21,9 @@ import codex_auth  # noqa: E402
 def _admin(monkeypatch):
     monkeypatch.setattr(auth_proxy, "DASHBOARD_SESSION_SECRET", "test-dashboard-session-secret")
     client = TestClient(auth_proxy.app)
-    client.cookies.set(auth_proxy.DASHBOARD_COOKIE_NAME, auth_proxy._make_dashboard_session("admin"))
+    client.cookies.set(
+        auth_proxy.DASHBOARD_COOKIE_NAME, auth_proxy._make_dashboard_session("admin")
+    )
     return client
 
 
@@ -39,12 +41,19 @@ def _wire(monkeypatch, tmp_path):
 
 def test_invites_admin_create_list_revoke(monkeypatch, tmp_path):
     _wire(monkeypatch, tmp_path)
-    assert TestClient(auth_proxy.app).post(
-        "/dashboard/api/codex/invites", json={"name": "x"}).status_code == 401
+    assert (
+        TestClient(auth_proxy.app)
+        .post("/dashboard/api/codex/invites", json={"name": "x"})
+        .status_code
+        == 401
+    )
 
     admin = _admin(monkeypatch)
-    r = admin.post("/dashboard/api/codex/invites", json={"name": "Team One!"},
-                   headers={"x-forwarded-proto": "https", "x-forwarded-host": "router.example"})
+    r = admin.post(
+        "/dashboard/api/codex/invites",
+        json={"name": "Team One!"},
+        headers={"x-forwarded-proto": "https", "x-forwarded-host": "router.example"},
+    )
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["name"] == "team-one"
@@ -80,21 +89,35 @@ def test_onboard_full_flow(monkeypatch, tmp_path):
     token = url.rsplit("/", 1)[1]
     anon = TestClient(auth_proxy.app)
 
-    monkeypatch.setattr(codex_auth, "device_usercode_request", lambda **kw: {
-        "device_auth_id": "da-1", "user_code": "AB-12", "interval": 0})
+    monkeypatch.setattr(
+        codex_auth,
+        "device_usercode_request",
+        lambda **kw: {"device_auth_id": "da-1", "user_code": "AB-12", "interval": 0},
+    )
     started = anon.post(f"/codex/onboard/{token}/start")
     assert started.status_code == 200
-    assert started.json() == {"user_code": "AB-12",
-                              "verification_url": codex_auth.DEVICE_VERIFY_URL,
-                              "interval": 0}
+    assert started.json() == {
+        "user_code": "AB-12",
+        "verification_url": codex_auth.DEVICE_VERIFY_URL,
+        "interval": 0,
+    }
 
     # pending first, then approved
     polls = iter([None, {"authorization_code": "code-1", "code_verifier": "ver"}])
     monkeypatch.setattr(codex_auth, "device_token_poll", lambda *a, **kw: next(polls))
-    monkeypatch.setattr(codex_auth, "device_code_exchange", lambda *a, **kw: {
-        "tokens": {"access_token": "at", "refresh_token": "rt",
-                   "id_token": "id", "account_id": "acct-9"},
-        "last_refresh": "2026-07-22T00:00:00+00:00"})
+    monkeypatch.setattr(
+        codex_auth,
+        "device_code_exchange",
+        lambda *a, **kw: {
+            "tokens": {
+                "access_token": "at",
+                "refresh_token": "rt",
+                "id_token": "id",
+                "account_id": "acct-9",
+            },
+            "last_refresh": "2026-07-22T00:00:00+00:00",
+        },
+    )
 
     assert anon.get(f"/codex/onboard/{token}/status").json()["status"] == "awaiting"
     done = anon.get(f"/codex/onboard/{token}/status").json()
@@ -115,8 +138,15 @@ def test_onboard_page_content(monkeypatch, tmp_path):
     url = admin.post("/dashboard/api/codex/invites", json={"name": "t1"}).json()["url"]
     token = url.rsplit("/", 1)[1]
     html = TestClient(auth_proxy.app).get(f"/codex/onboard/{token}").text
-    for needle in ("Sign in with ChatGPT", "noindex", "t1",
-                   "/start", "/status", "cancel", "one-time code"):
+    for needle in (
+        "Sign in with ChatGPT",
+        "noindex",
+        "t1",
+        "/start",
+        "/status",
+        "cancel",
+        "one-time code",
+    ):
         assert needle in html, needle
 
 
@@ -126,13 +156,15 @@ def test_onboard_status_respects_poll_interval(monkeypatch, tmp_path):
     url = admin.post("/dashboard/api/codex/invites", json={"name": "t1"}).json()["url"]
     token = url.rsplit("/", 1)[1]
     anon = TestClient(auth_proxy.app)
-    monkeypatch.setattr(codex_auth, "device_usercode_request", lambda **kw: {
-        "device_auth_id": "da-1", "user_code": "AB-12", "interval": 5})
+    monkeypatch.setattr(
+        codex_auth,
+        "device_usercode_request",
+        lambda **kw: {"device_auth_id": "da-1", "user_code": "AB-12", "interval": 5},
+    )
     anon.post(f"/codex/onboard/{token}/start")
 
     calls = []
-    monkeypatch.setattr(codex_auth, "device_token_poll",
-                        lambda *a, **kw: calls.append(1) or None)
+    monkeypatch.setattr(codex_auth, "device_token_poll", lambda *a, **kw: calls.append(1) or None)
     assert anon.get(f"/codex/onboard/{token}/status").json()["status"] == "awaiting"
     assert anon.get(f"/codex/onboard/{token}/status").json()["status"] == "awaiting"
     assert len(calls) == 1  # second request inside the 5s interval: no upstream poll
@@ -162,8 +194,11 @@ def test_onboard_poll_error_resets_device_state(monkeypatch, tmp_path):
     url = admin.post("/dashboard/api/codex/invites", json={"name": "t1"}).json()["url"]
     token = url.rsplit("/", 1)[1]
     anon = TestClient(auth_proxy.app)
-    monkeypatch.setattr(codex_auth, "device_usercode_request", lambda **kw: {
-        "device_auth_id": "da-1", "user_code": "AB-12", "interval": 0})
+    monkeypatch.setattr(
+        codex_auth,
+        "device_usercode_request",
+        lambda **kw: {"device_auth_id": "da-1", "user_code": "AB-12", "interval": 0},
+    )
     anon.post(f"/codex/onboard/{token}/start")
 
     def boom(*a, **kw):

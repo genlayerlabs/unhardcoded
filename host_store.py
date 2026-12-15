@@ -28,6 +28,7 @@ the two containers starting at once). Retention on the ledger is bounded by
 `DELETE WHERE ts < cutoff` (the discipline that fixed the usage-history OOMKilled
 crashloop).
 """
+
 from __future__ import annotations
 
 import json
@@ -55,8 +56,8 @@ _log = logging.getLogger("unhardcoded.host_store")
 # A fixed 64-bit advisory-lock key for schema init (arbitrary constant).
 _SCHEMA_LOCK_KEY = 0x686F7374_73746F72
 
-_PRUNE_EVERY = 500          # run a retention sweep once per this many inserts
-_WRITE_QUEUE_MAX = 10_000   # cap the background ledger-write backlog
+_PRUNE_EVERY = 500  # run a retention sweep once per this many inserts
+_WRITE_QUEUE_MAX = 10_000  # cap the background ledger-write backlog
 HOUR_SECONDS = 3600
 REFUSAL_BUCKET_SECONDS = HOUR_SECONDS
 ROUTE_LATENCY_BOUNDS_MS = (100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000)
@@ -69,8 +70,7 @@ def _set_dashboard_statement_timeout(conn: Any) -> None:
         timeout_ms = max(100, min(int(raw), 60_000))
     except (TypeError, ValueError):
         timeout_ms = 10_000
-    conn.execute("SELECT set_config('statement_timeout', %s, true)",
-                 [str(timeout_ms)])
+    conn.execute("SELECT set_config('statement_timeout', %s, true)", [str(timeout_ms)])
 
 
 def _retention_days() -> int:
@@ -527,13 +527,11 @@ def _pool_timeout() -> float:
 
 def _pool_sizes() -> tuple[int, int]:
     try:
-        minimum = max(0, min(8, int(os.getenv(
-            "HOST_STORE_POOL_MIN_SIZE", "1"))))
+        minimum = max(0, min(8, int(os.getenv("HOST_STORE_POOL_MIN_SIZE", "1"))))
     except (TypeError, ValueError):
         minimum = 1
     try:
-        maximum = max(1, min(32, int(os.getenv(
-            "HOST_STORE_POOL_MAX_SIZE", "8"))))
+        maximum = max(1, min(32, int(os.getenv("HOST_STORE_POOL_MAX_SIZE", "8"))))
     except (TypeError, ValueError):
         maximum = 8
     return min(minimum, maximum), maximum
@@ -568,8 +566,7 @@ def _init_schema(pool: ConnectionPool) -> None:
             conn.execute(stmt)
 
 
-def _route_key(provider: "str | None", family: "str | None",
-               served: "str | None") -> "str | None":
+def _route_key(provider: "str | None", family: "str | None", served: "str | None") -> "str | None":
     """The denormalized route identity for indexing/derivation. provider|family|
     served (peer granularity is not in the usage row yet — a later concern)."""
     if not provider and not family:
@@ -579,51 +576,88 @@ def _route_key(provider: "str | None", family: "str | None",
 
 # ---- calls ledger (best-effort telemetry) --------------------------------------
 
+
 def routing_summary(trace) -> dict | None:
     """Bounded explanation only: never persist prompts, output, raw error bodies
     or the full candidate catalog in the tenant activity ledger."""
     if not isinstance(trace, dict):
         return None
-    summary = {key: str(trace[key])[:100] for key in ('route', 'route_revision', 'policy_id', 'routing_preference', 'project_id', 'environment_id', 'key_id', 'subject')
-               if trace.get(key) is not None}
-    summary['attempts'] = [
-        {key: str(step[key])[:160] for key in ('provider_id', 'model_family', 'error_kind')
-         if step.get(key) is not None}
-        for step in (trace.get('decision_path') or [])[:32]
-        if isinstance(step, dict) and step.get('event') == 'attempted'
+    summary = {
+        key: str(trace[key])[:100]
+        for key in (
+            "route",
+            "route_revision",
+            "policy_id",
+            "routing_preference",
+            "project_id",
+            "environment_id",
+            "key_id",
+            "subject",
+        )
+        if trace.get(key) is not None
+    }
+    summary["attempts"] = [
+        {
+            key: str(step[key])[:160]
+            for key in ("provider_id", "model_family", "error_kind")
+            if step.get(key) is not None
+        }
+        for step in (trace.get("decision_path") or [])[:32]
+        if isinstance(step, dict) and step.get("event") == "attempted"
     ]
-    summary['deadline_exceeded'] = trace.get('request_deadline_exceeded') is True
+    summary["deadline_exceeded"] = trace.get("request_deadline_exceeded") is True
     from provider_adapters.diagnostics import bounded_diagnostics
-    diagnostics = trace.get('provider_diagnostics')
+
+    diagnostics = trace.get("provider_diagnostics")
     if isinstance(diagnostics, list):
-        summary['provider_diagnostics'] = [bounded_diagnostics(item) for item in diagnostics[:32]
-                                           if isinstance(item, dict)]
-    decision = trace.get('automatic')
+        summary["provider_diagnostics"] = [
+            bounded_diagnostics(item) for item in diagnostics[:32] if isinstance(item, dict)
+        ]
+    decision = trace.get("automatic")
     if isinstance(decision, dict):
         # A closed allowlist excludes payloads, instructions and arbitrary provider bodies.
-        summary['automatic'] = {key: str(decision[key])[:160] for key in (
-            'decision_id', 'mode', 'catalog_version', 'instruction_version', 'configuration_id',
-            'selected_id', 'proposed_id', 'policy_id', 'provider', 'model', 'fallback_reason')
-            if decision.get(key) is not None}
-        for key in ('latency_ms', 'cost_usd', 'confidence', 'normalized_entropy', 'attempts'):
+        summary["automatic"] = {
+            key: str(decision[key])[:160]
+            for key in (
+                "decision_id",
+                "mode",
+                "catalog_version",
+                "instruction_version",
+                "configuration_id",
+                "selected_id",
+                "proposed_id",
+                "policy_id",
+                "provider",
+                "model",
+                "fallback_reason",
+            )
+            if decision.get(key) is not None
+        }
+        for key in ("latency_ms", "cost_usd", "confidence", "normalized_entropy", "attempts"):
             value = decision.get(key)
             if type(value) in (int, float) and math.isfinite(value) and value >= 0:
-                summary['automatic'][key] = value
-        summary['automatic']['cost_known'] = decision.get('cost_usd') is not None
-        summary['automatic']['fallback_used'] = decision.get('fallback_used') is True
-        summary['automatic']['disagrees_with_default'] = decision.get('disagrees_with_default') is True
-        summary['automatic']['legal_choice_ids'] = [str(v)[:64] for v in
-            (decision.get('legal_choice_ids') or [])[:32]]
+                summary["automatic"][key] = value
+        summary["automatic"]["cost_known"] = decision.get("cost_usd") is not None
+        summary["automatic"]["fallback_used"] = decision.get("fallback_used") is True
+        summary["automatic"]["disagrees_with_default"] = (
+            decision.get("disagrees_with_default") is True
+        )
+        summary["automatic"]["legal_choice_ids"] = [
+            str(v)[:64] for v in (decision.get("legal_choice_ids") or [])[:32]
+        ]
     return summary
+
 
 def _wide(fn):
     """Run with a decimal context wide enough for NUMERIC(30,12) arithmetic: the
     default 28 digits rejects, or rounds, amounts the column accepts."""
+
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with localcontext() as context:
             context.prec = 40
             return fn(*args, **kwargs)
+
     return wrapper
 
 
@@ -640,8 +674,13 @@ def _admission_values(row: dict[str, Any]) -> tuple[str | None, Decimal | None, 
         hold = _budget_cost(row.get("admission_hold_usd"))
     except Exception:  # noqa: BLE001 — provenance must not drop the usage row
         hold = None
-    if (not isinstance(scope, str) or not scope or len(scope) > 128 or hold is None
-            or hold >= _LEDGER_AMOUNT_LIMIT):
+    if (
+        not isinstance(scope, str)
+        or not scope
+        or len(scope) > 128
+        or hold is None
+        or hold >= _LEDGER_AMOUNT_LIMIT
+    ):
         return None, None, None
     try:
         charge = _budget_cost(row.get("admission_charge_usd"))
@@ -663,29 +702,38 @@ def insert_call(row: dict[str, Any]) -> None:
             summary["no_candidates"] = True
         values = (
             int(row.get("ts") or time.time()),
-            row.get("usage_event_id"), row.get("session"),
+            row.get("usage_event_id"),
+            row.get("session"),
             sha if isinstance(sha, str) else None,
-            row.get("caller"), _route_key(provider, family, served),
-            provider, family, served, row.get("requested_model"),
+            row.get("caller"),
+            _route_key(provider, family, served),
+            provider,
+            family,
+            served,
+            row.get("requested_model"),
             int(row["status"]) if str(row.get("status") or "").isdigit() else None,
             row.get("error_type"),
             float(row["latency_ms"]) if row.get("latency_ms") is not None else None,
-            row.get("tokens_in"), row.get("tokens_out"), row.get("tokens_total"),
+            row.get("tokens_in"),
+            row.get("tokens_out"),
+            row.get("tokens_total"),
             row.get("tokens_cached"),
             float(row["cost_usd"]) if row.get("cost_usd") is not None else None,
             # which route actually served the call (marketplace peer or provider),
             # stamped by the engine on `chosen` — the per-route identity #4 derives
             # route stats from. Raw here; combining into a route key is a later step.
             row.get("served_by"),
-            row.get("cost_basis"),   # how cost_usd was determined (reported/computed/…)
+            row.get("cost_basis"),  # how cost_usd was determined (reported/computed/…)
             json.dumps(summary),
-            row.get("input_usd_per_million"), row.get("output_usd_per_million"),
-            row.get("winning_inference_cost_usd"), row.get("winning_inference_cost_basis"),
+            row.get("input_usd_per_million"),
+            row.get("output_usd_per_million"),
+            row.get("winning_inference_cost_usd"),
+            row.get("winning_inference_cost_basis"),
             json.dumps(row["usage_cost_details"]) if row.get("usage_cost_details") else None,
             *_admission_values(row),
             *(row.get(field) for field in EXACT_COST_FIELDS),
         )
-        with _get_pool().connection() as conn:   # one transaction, auto commit/rollback
+        with _get_pool().connection() as conn:  # one transaction, auto commit/rollback
             conn.execute(
                 "INSERT INTO calls (ts, usage_event_id, session_id, consumer_sha,"
                 " caller, route_key, provider_id, model_family, served_model_id,"
@@ -695,7 +743,9 @@ def insert_call(row: dict[str, Any]) -> None:
                 " winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details,"
                 " admission_scope, admission_hold_usd, admission_charge_usd,"
                 " cost_usd_exact, winning_inference_cost_usd_exact, decision_cost_usd_exact)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s)", values)
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s)",
+                values,
+            )
             caller = row.get("caller")
             cost = row.get("cost_usd")
             if caller and isinstance(cost, (int, float)) and float(cost) > 0:
@@ -705,7 +755,8 @@ def insert_call(row: dict[str, Any]) -> None:
                     " ON CONFLICT(consumer) DO UPDATE SET"
                     " spent_usd=consumer_budget_usage.spent_usd+EXCLUDED.spent_usd,"
                     " updated_at=EXCLUDED.updated_at",
-                    [str(caller), float(cost), int(time.time())])
+                    [str(caller), float(cost), int(time.time())],
+                )
         _maybe_prune()
     except Exception as exc:  # noqa: BLE001 — the ledger must never break a request
         _log.warning("host_store insert_call failed: %s", exc)
@@ -726,24 +777,35 @@ def _prune() -> None:
         now = time.time()
         # calls.ts is in SECONDS; route_observations.ts is in MILLISECONDS.
         with _get_pool().connection() as conn:
-            conn.execute("DELETE FROM calls WHERE ts < %s",
-                         (int(now) - _RETENTION_DAYS * 86400,))
-            conn.execute("DELETE FROM route_observations WHERE ts < %s",
-                         (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,))
-            conn.execute("DELETE FROM login_history WHERE ts < %s",
-                         (int(now) - _RETENTION_DAYS * 86400,))
-            conn.execute("DELETE FROM ingress_refusals WHERE hour_ts < %s",
-                         (_hourly_retention_floor(int(now)),))
-            conn.execute("DELETE FROM route_outcome_hours WHERE hour_ts < %s",
-                         (_hourly_retention_floor(int(now)),))
-            conn.execute("DELETE FROM provider_daily_spend WHERE utc_day <"
-                         " (statement_timestamp() AT TIME ZONE 'UTC')::date - 1")
+            conn.execute("DELETE FROM calls WHERE ts < %s", (int(now) - _RETENTION_DAYS * 86400,))
+            conn.execute(
+                "DELETE FROM route_observations WHERE ts < %s",
+                (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,),
+            )
+            conn.execute(
+                "DELETE FROM login_history WHERE ts < %s", (int(now) - _RETENTION_DAYS * 86400,)
+            )
+            conn.execute(
+                "DELETE FROM ingress_refusals WHERE hour_ts < %s",
+                (_hourly_retention_floor(int(now)),),
+            )
+            conn.execute(
+                "DELETE FROM route_outcome_hours WHERE hour_ts < %s",
+                (_hourly_retention_floor(int(now)),),
+            )
+            conn.execute(
+                "DELETE FROM provider_daily_spend WHERE utc_day <"
+                " (statement_timestamp() AT TIME ZONE 'UTC')::date - 1"
+            )
             # Swept and precharged reservations allow reconciliation through
             # one day after expiry. Pruning a precharge leaves its spend intact.
-            conn.execute("DELETE FROM subject_budget_reservations"
-                         " WHERE released AND expires_at < %s", (now - 86400,))
-            conn.execute("DELETE FROM request_allowance_periods WHERE period_end <= %s",
-                         (int(now),))
+            conn.execute(
+                "DELETE FROM subject_budget_reservations WHERE released AND expires_at < %s",
+                (now - 86400,),
+            )
+            conn.execute(
+                "DELETE FROM request_allowance_periods WHERE period_end <= %s", (int(now),)
+            )
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store prune failed: %s", exc)
 
@@ -798,10 +860,21 @@ def _writer_loop(jobs: queue.Queue) -> None:
             jobs.task_done()
 
 
-threading.Thread(target=_writer_loop, args=(_write_q,), name="host-store-writer", daemon=True).start()
-threading.Thread(target=_writer_loop, args=(_refusal_q,), name="host-store-refusals", daemon=True).start()
-threading.Thread(target=_writer_loop, args=(_provider_outcome_q,), name="host-store-provider-outcomes", daemon=True).start()
-threading.Thread(target=_writer_loop, args=(_route_outcome_q,), name="host-store-route-outcomes", daemon=True).start()
+threading.Thread(
+    target=_writer_loop, args=(_write_q,), name="host-store-writer", daemon=True
+).start()
+threading.Thread(
+    target=_writer_loop, args=(_refusal_q,), name="host-store-refusals", daemon=True
+).start()
+threading.Thread(
+    target=_writer_loop,
+    args=(_provider_outcome_q,),
+    name="host-store-provider-outcomes",
+    daemon=True,
+).start()
+threading.Thread(
+    target=_writer_loop, args=(_route_outcome_q,), name="host-store-route-outcomes", daemon=True
+).start()
 
 
 # Tests set HOST_STORE_SYNC_WRITES=1 so every write runs INLINE (no background
@@ -856,13 +929,13 @@ def _insert_ingress_refusal(tenant_id: int, subject: str, reason: str, ts: int) 
             " count = ingress_refusals.count + 1,"
             " first_ts = LEAST(ingress_refusals.first_ts, EXCLUDED.first_ts),"
             " last_ts = GREATEST(ingress_refusals.last_ts, EXCLUDED.last_ts)",
-            (tenant_id, hour_ts, subject, reason, ts, ts))
+            (tenant_id, hour_ts, subject, reason, ts, ts),
+        )
     _maybe_prune()
 
 
 def insert_ingress_refusal_async(tenant_id: int, subject: str | None, reason: str, ts: int) -> None:
-    _enqueue(lambda: _insert_ingress_refusal(tenant_id, subject or "", reason, ts),
-             jobs=_refusal_q)
+    _enqueue(lambda: _insert_ingress_refusal(tenant_id, subject or "", reason, ts), jobs=_refusal_q)
 
 
 def ingress_refusals(tenant_id: int, since_ts: int, until_ts: int) -> list[dict[str, Any]]:
@@ -873,10 +946,18 @@ def ingress_refusals(tenant_id: int, since_ts: int, until_ts: int) -> list[dict[
             "SELECT subject, reason, SUM(count), MIN(first_ts), MAX(last_ts)"
             " FROM ingress_refusals WHERE tenant_id = %s AND hour_ts >= %s AND hour_ts < %s"
             " GROUP BY subject, reason ORDER BY subject, reason",
-            (tenant_id, since_ts, until_ts)).fetchall()
-    return [{"subject": subject or None, "reason": reason, "count": int(count),
-             "first_ts": first_ts, "last_ts": last_ts}
-            for subject, reason, count, first_ts, last_ts in rows]
+            (tenant_id, since_ts, until_ts),
+        ).fetchall()
+    return [
+        {
+            "subject": subject or None,
+            "reason": reason,
+            "count": int(count),
+            "first_ts": first_ts,
+            "last_ts": last_ts,
+        }
+        for subject, reason, count, first_ts, last_ts in rows
+    ]
 
 
 def _latency_sample(ms: float | None) -> list[int]:
@@ -886,13 +967,21 @@ def _latency_sample(ms: float | None) -> list[int]:
     return bins
 
 
-def _insert_route_outcome(tenant_id: int, environment_id: int, route: str, hour_ts: int,
-                          outcome: str, fallback: bool, first_token_ms: float | None,
-                          full_answer_ms: float | None) -> None:
+def _insert_route_outcome(
+    tenant_id: int,
+    environment_id: int,
+    route: str,
+    hour_ts: int,
+    outcome: str,
+    fallback: bool,
+    first_token_ms: float | None,
+    full_answer_ms: float | None,
+) -> None:
     if hour_ts < _hourly_retention_floor(int(time.time())):
         return
     with _get_pool().connection() as conn:
-        conn.execute("""
+        conn.execute(
+            """
             INSERT INTO route_outcome_hours AS h
                 (tenant_id, environment_id, route, hour_ts, calls, successes, upstream_errors,
                  timeouts, fallbacks, first_token_ms, full_answer_ms)
@@ -909,34 +998,66 @@ def _insert_route_outcome(tenant_id: int, environment_id: int, route: str, hour_
                 full_answer_ms = ARRAY(
                     SELECT a + b FROM unnest(h.full_answer_ms, EXCLUDED.full_answer_ms)
                     WITH ORDINALITY AS bins(a, b, n) ORDER BY n)
-            """, (tenant_id, environment_id, route, hour_ts, int(outcome == "success"),
-                  int(outcome == "upstream_error"), int(outcome == "timeout"), int(fallback),
-                  _latency_sample(first_token_ms), _latency_sample(full_answer_ms)))
+            """,
+            (
+                tenant_id,
+                environment_id,
+                route,
+                hour_ts,
+                int(outcome == "success"),
+                int(outcome == "upstream_error"),
+                int(outcome == "timeout"),
+                int(fallback),
+                _latency_sample(first_token_ms),
+                _latency_sample(full_answer_ms),
+            ),
+        )
     _maybe_prune()
 
 
-def insert_route_outcome_async(tenant_id: int, environment_id: int, route: str, ts: int,
-                               outcome: str, fallback: bool, first_token_ms: float | None,
-                               full_answer_ms: float | None) -> None:
+def insert_route_outcome_async(
+    tenant_id: int,
+    environment_id: int,
+    route: str,
+    ts: int,
+    outcome: str,
+    fallback: bool,
+    first_token_ms: float | None,
+    full_answer_ms: float | None,
+) -> None:
     hour_ts = ts // HOUR_SECONDS * HOUR_SECONDS
-    _enqueue(lambda: _insert_route_outcome(tenant_id, environment_id, route, hour_ts,
-                                           outcome, fallback, first_token_ms, full_answer_ms),
-             jobs=_route_outcome_q)
+    _enqueue(
+        lambda: _insert_route_outcome(
+            tenant_id,
+            environment_id,
+            route,
+            hour_ts,
+            outcome,
+            fallback,
+            first_token_ms,
+            full_answer_ms,
+        ),
+        jobs=_route_outcome_q,
+    )
 
 
-def route_outcomes(tenant_id: int, environment_id: int, route: str,
-                   since_ts: int, until_ts: int) -> list[dict[str, Any]]:
+def route_outcomes(
+    tenant_id: int, environment_id: int, route: str, since_ts: int, until_ts: int
+) -> list[dict[str, Any]]:
     since_ts = max(since_ts, _hourly_retention_floor(int(time.time())))
     with _get_pool().connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         _set_dashboard_statement_timeout(conn)
-        return cur.execute("""
+        return cur.execute(
+            """
             SELECT hour_ts, calls, successes, upstream_errors, timeouts, fallbacks,
                    first_token_ms, full_answer_ms
             FROM route_outcome_hours
             WHERE tenant_id = %s AND environment_id = %s AND route = %s
               AND hour_ts >= %s AND hour_ts < %s
             ORDER BY hour_ts
-            """, (tenant_id, environment_id, route, since_ts, until_ts)).fetchall()
+            """,
+            (tenant_id, environment_id, route, since_ts, until_ts),
+        ).fetchall()
 
 
 def _watermark_lag_s() -> float:
@@ -968,19 +1089,29 @@ def observe_route_call_async(row: dict[str, Any]) -> None:
     _enqueue(lambda: _insert_route_observation(snap))
 
 
-def recent_calls(limit: int = 100, caller: "str | None" = None, *, project_id=None, environment_id=None, strict=False) -> list[dict[str, Any]]:
+def recent_calls(
+    limit: int = 100,
+    caller: "str | None" = None,
+    *,
+    project_id=None,
+    environment_id=None,
+    strict=False,
+) -> list[dict[str, Any]]:
     """The most recent calls, newest first (operator view / verification).
     Optionally scoped to one caller (control-plane activity feed)."""
     try:
         where, params = ("", []) if caller is None else (" WHERE caller = %s", [caller])
         if project_id is not None or environment_id is not None:
-            where, params = _usage_where(caller=caller, project_id=project_id, environment_id=environment_id)
+            where, params = _usage_where(
+                caller=caller, project_id=project_id, environment_id=environment_id
+            )
         with _get_pool().connection() as conn:
             if strict:
                 _set_dashboard_statement_timeout(conn)
             with conn.cursor(row_factory=dict_row) as cur:
-                cur.execute(f"SELECT * FROM calls{where} ORDER BY id DESC LIMIT %s",
-                            params + [int(limit)])
+                cur.execute(
+                    f"SELECT * FROM calls{where} ORDER BY id DESC LIMIT %s", params + [int(limit)]
+                )
                 return cur.fetchall()
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store recent_calls failed: %s", exc)
@@ -999,6 +1130,7 @@ def count() -> int:
 
 
 # ---- settings_overrides (durable operator state) -------------------------------
+
 
 def _decode_overrides(rows):
     out = {}
@@ -1030,12 +1162,12 @@ def set_overrides(overrides: dict[str, Any]) -> bool:
     try:
         now = int(time.time())
         rows = [(k, json.dumps(v), now) for k, v in (overrides or {}).items()]
-        with _get_pool().connection() as conn:   # atomic: commit/rollback per block
+        with _get_pool().connection() as conn:  # atomic: commit/rollback per block
             conn.execute("DELETE FROM settings_overrides")
             if rows:
                 conn.cursor().executemany(
-                    "INSERT INTO settings_overrides(key, value, updated_at)"
-                    " VALUES (%s,%s,%s)", rows)
+                    "INSERT INTO settings_overrides(key, value, updated_at) VALUES (%s,%s,%s)", rows
+                )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store set_overrides failed: %s", exc)
@@ -1044,14 +1176,17 @@ def set_overrides(overrides: dict[str, Any]) -> bool:
 
 # ---- provider relays ---------------------------------------------------------
 
+
 def get_provider_relays(provider_ids: list[str]) -> dict[str, str]:
     if not provider_ids:
         return {}
     with _get_pool().connection() as conn:
-        return dict(conn.execute(
-            "SELECT provider_id, base_url FROM provider_relays WHERE provider_id = ANY(%s)",
-            (provider_ids,),
-        ).fetchall())
+        return dict(
+            conn.execute(
+                "SELECT provider_id, base_url FROM provider_relays WHERE provider_id = ANY(%s)",
+                (provider_ids,),
+            ).fetchall()
+        )
 
 
 def set_provider_relay(provider_id: str, base_url: str | None) -> None:
@@ -1067,6 +1202,7 @@ def set_provider_relay(provider_id: str, base_url: str | None) -> None:
 
 
 # ---- provider telemetry -----------------------------------------------------
+
 
 def observe_provider_outcome_async(provider_id: str, origin: str, exhausted: bool) -> None:
     # Keep the latest success even when this replica never saw a failure.
@@ -1104,7 +1240,8 @@ def _write_provider_outcomes(batch) -> None:
                    ON CONFLICT (provider_id, origin) DO UPDATE SET
                        outcome_ns = EXCLUDED.outcome_ns, exhausted = EXCLUDED.exhausted
                    WHERE provider_funding.outcome_ns < EXCLUDED.outcome_ns""",
-                [(*key, *batch[key]) for key in sorted(batch)])
+                [(*key, *batch[key]) for key in sorted(batch)],
+            )
 
 
 def observe_balance_async(provider_id: str, reading: dict) -> None:
@@ -1127,7 +1264,8 @@ def observe_balance_async(provider_id: str, reading: dict) -> None:
                        fetched_at = EXCLUDED.fetched_at
                    WHERE provider_funding.fetched_at IS NULL
                       OR provider_funding.fetched_at < EXCLUDED.fetched_at""",
-                (provider_id, kind, value, fetched))
+                (provider_id, kind, value, fetched),
+            )
 
     _enqueue(write)
 
@@ -1136,8 +1274,10 @@ def funding_config() -> tuple[dict, dict]:
     """Bound settings and overlay reads on the metrics endpoint."""
     with _get_pool().connection(timeout=0.5) as conn:
         conn.execute("SET LOCAL statement_timeout = 500")
-        overrides = conn.execute("SELECT key, value FROM settings_overrides"
-                                 " WHERE key LIKE 'funding.%' OR key LIKE '%.runway_%'").fetchall()
+        overrides = conn.execute(
+            "SELECT key, value FROM settings_overrides"
+            " WHERE key LIKE 'funding.%' OR key LIKE '%.runway_%'"
+        ).fetchall()
         overlay = conn.execute("SELECT provider_id, entry FROM provider_overlays").fetchall()
     return _decode_overrides(overrides), {k: json.loads(v) for k, v in overlay}
 
@@ -1147,7 +1287,9 @@ def operator_spend_today(provider_ids) -> dict[str, Decimal] | None:
     try:
         with _get_pool().connection(timeout=0.5) as conn:
             conn.execute("SET LOCAL statement_timeout = 1000")
-            return dict(conn.execute("""
+            return dict(
+                conn.execute(
+                    """
                 SELECT leg.pid, SUM(leg.amount)
                 FROM calls
                 CROSS JOIN LATERAL (VALUES
@@ -1162,7 +1304,10 @@ def operator_spend_today(provider_ids) -> dict[str, Decimal] | None:
                   AND ts < extract(epoch FROM date_trunc('day', now(), 'UTC'))::bigint + 86400
                   AND leg.origin = 'managed' AND leg.pid = ANY(%s) AND leg.amount IS NOT NULL
                 GROUP BY leg.pid
-            """, (list(provider_ids),)).fetchall())
+            """,
+                    (list(provider_ids),),
+                ).fetchall()
+            )
     except Exception as exc:
         _log.warning("operator spend unavailable: %s", exc)
         return None
@@ -1176,10 +1321,13 @@ def provider_funding(*, managed_only: bool = False) -> list[dict]:
                 """SELECT provider_id, origin, balance_kind, balance, fetched_at,
                           CASE WHEN exhausted THEN outcome_ns / 1e9::float8 ELSE 0 END AS exhausted_at
                    FROM provider_funding WHERE (%s OR origin = 'managed')
-                   ORDER BY provider_id, origin""", (not managed_only,)).fetchall()
+                   ORDER BY provider_id, origin""",
+                (not managed_only,),
+            ).fetchall()
 
 
 # ---- provider facts ----------------------------------------------------------
+
 
 def get_provider_fact(provider_id: str, name: str) -> dict[str, Any] | None:
     with _get_pool().connection() as conn:
@@ -1191,20 +1339,24 @@ def get_provider_fact(provider_id: str, name: str) -> dict[str, Any] | None:
             ).fetchone()
 
 
-def upsert_provider_fact(provider_id: str, name: str, value: bool,
-                         observed_at_ms: int, detail: Any = None) -> bool:
+def upsert_provider_fact(
+    provider_id: str, name: str, value: bool, observed_at_ms: int, detail: Any = None
+) -> bool:
     """An older observation cannot replace a newer one."""
     with _get_pool().connection() as conn:
-        return conn.execute(
-            """INSERT INTO provider_facts (name, provider_id, value, observed_at_ms, detail)
+        return (
+            conn.execute(
+                """INSERT INTO provider_facts (name, provider_id, value, observed_at_ms, detail)
                VALUES (%s, %s, %s, %s, %s)
                ON CONFLICT (name, provider_id) DO UPDATE SET
                    value = EXCLUDED.value,
                    observed_at_ms = EXCLUDED.observed_at_ms,
                    detail = EXCLUDED.detail
                WHERE provider_facts.observed_at_ms <= EXCLUDED.observed_at_ms""",
-            (name, provider_id, value, observed_at_ms, Json(detail)),
-        ).rowcount == 1
+                (name, provider_id, value, observed_at_ms, Json(detail)),
+            ).rowcount
+            == 1
+        )
 
 
 def load_provider_facts(limit: int) -> list[tuple[str, str, int]]:
@@ -1218,6 +1370,7 @@ def load_provider_facts(limit: int) -> list[tuple[str, str, int]]:
 
 
 # ---- provider_overlays (durable operator state) --------------------------------
+
 
 def get_provider_overlays() -> dict[str, Any]:
     """The operator-added provider overlay as {'providers': {pid: entry}}."""
@@ -1240,14 +1393,17 @@ def set_provider_overlays(providers: dict[str, Any]) -> bool:
     """Replace the FULL overlay set. Returns True on success, False on failure."""
     try:
         now = int(time.time())
-        rows = [(pid, json.dumps(entry), int((entry or {}).get("added_at") or now))
-                for pid, entry in (providers or {}).items()]
+        rows = [
+            (pid, json.dumps(entry), int((entry or {}).get("added_at") or now))
+            for pid, entry in (providers or {}).items()
+        ]
         with _get_pool().connection() as conn:
             conn.execute("DELETE FROM provider_overlays")
             if rows:
                 conn.cursor().executemany(
-                    "INSERT INTO provider_overlays(provider_id, entry, added_at)"
-                    " VALUES (%s,%s,%s)", rows)
+                    "INSERT INTO provider_overlays(provider_id, entry, added_at) VALUES (%s,%s,%s)",
+                    rows,
+                )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store set_provider_overlays failed: %s", exc)
@@ -1255,6 +1411,7 @@ def set_provider_overlays(providers: dict[str, Any]) -> bool:
 
 
 # ---- consumer_keys (durable operator state, credentials) -----------------------
+
 
 def get_consumer_keys() -> "tuple[dict[str, Any], bool]":
     """(records, ok). `ok` is False on a store error OR any UNREADABLE row — a
@@ -1269,8 +1426,9 @@ def get_consumer_keys() -> "tuple[dict[str, Any], bool]":
                 try:
                     out[consumer] = json.loads(rec)
                 except (TypeError, ValueError):
-                    _log.warning("host_store: undecodable consumer_keys row %r;"
-                                 " failing closed", consumer)
+                    _log.warning(
+                        "host_store: undecodable consumer_keys row %r; failing closed", consumer
+                    )
                     return {}, False
             return out, True
     except Exception as exc:  # noqa: BLE001
@@ -1283,15 +1441,14 @@ def get_consumer_key(consumer: str) -> "tuple[Any | None, bool]":
     try:
         with _get_pool().connection() as conn:
             row = conn.execute(
-                "SELECT record FROM consumer_keys WHERE consumer=%s",
-                (consumer,)).fetchone()
+                "SELECT record FROM consumer_keys WHERE consumer=%s", (consumer,)
+            ).fetchone()
         if row is None:
             return None, True
         try:
             value = json.loads(row[0])
         except (TypeError, ValueError):
-            _log.warning("host_store: undecodable consumer_keys row %r;"
-                         " failing closed", consumer)
+            _log.warning("host_store: undecodable consumer_keys row %r; failing closed", consumer)
             return None, False
         # Shape validation belongs to the caller's fail-closed normalizer. A
         # syntactically valid but malformed value means "inactive", whereas an
@@ -1302,10 +1459,11 @@ def get_consumer_key(consumer: str) -> "tuple[Any | None, bool]":
         return None, False
 
 
-def set_consumer_keys(records: dict[str, Any],
-                      key_digests: "dict[str, str] | None" = None,
-                      delete_key_digests: "list[tuple[str, str]] | None" = None
-                      ) -> bool:
+def set_consumer_keys(
+    records: dict[str, Any],
+    key_digests: "dict[str, str] | None" = None,
+    delete_key_digests: "list[tuple[str, str]] | None" = None,
+) -> bool:
     """Replace the FULL set of consumer records. Returns True on success, False on
     a persistence failure — a swallowed failure here would let a key revocation be
     reported as saved while still working after restart.
@@ -1317,17 +1475,16 @@ def set_consumer_keys(records: dict[str, Any],
     have learned."""
     try:
         now = int(time.time())
-        rows = [(consumer, json.dumps(rec), now)
-                for consumer, rec in (records or {}).items()]
+        rows = [(consumer, json.dumps(rec), now) for consumer, rec in (records or {}).items()]
         digest_rows = _valid_consumer_digest_rows(key_digests or {}, now)
-        digest_deletions = _valid_consumer_digest_deletions(
-            delete_key_digests or [])
+        digest_deletions = _valid_consumer_digest_deletions(delete_key_digests or [])
         with _get_pool().connection() as conn:
             conn.execute("DELETE FROM consumer_keys")
             if rows:
                 conn.cursor().executemany(
-                    "INSERT INTO consumer_keys(consumer, record, updated_at)"
-                    " VALUES (%s,%s,%s)", rows)
+                    "INSERT INTO consumer_keys(consumer, record, updated_at) VALUES (%s,%s,%s)",
+                    rows,
+                )
             if digest_rows:
                 conn.cursor().executemany(
                     "INSERT INTO consumer_key_digests"
@@ -1335,13 +1492,13 @@ def set_consumer_keys(records: dict[str, Any],
                     " VALUES (%s,%s,%s,%s)"
                     " ON CONFLICT(digest) DO UPDATE SET"
                     " consumer=EXCLUDED.consumer, updated_at=EXCLUDED.updated_at",
-                    digest_rows)
+                    digest_rows,
+                )
             if digest_deletions:
                 conn.cursor().executemany(
-                    "DELETE FROM consumer_key_digests"
-                    " WHERE consumer=%s AND digest LIKE %s",
-                    [(consumer, prefix + "%")
-                     for consumer, prefix in digest_deletions])
+                    "DELETE FROM consumer_key_digests WHERE consumer=%s AND digest LIKE %s",
+                    [(consumer, prefix + "%") for consumer, prefix in digest_deletions],
+                )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store set_consumer_keys failed: %s", exc)
@@ -1366,8 +1523,7 @@ def _valid_consumer_digest_rows(mapping: dict[str, str], now: int) -> list[tuple
     return rows
 
 
-def _valid_consumer_digest_deletions(
-        deletions: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _valid_consumer_digest_deletions(deletions: list[tuple[str, str]]) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     for consumer, prefix in deletions:
         consumer = str(consumer or "").strip()
@@ -1399,7 +1555,8 @@ def upsert_consumer_key_digests(mapping: dict[str, str]) -> bool:
                 " VALUES (%s,%s,%s,%s)"
                 " ON CONFLICT(digest) DO UPDATE SET"
                 " consumer=EXCLUDED.consumer, updated_at=EXCLUDED.updated_at",
-                rows)
+                rows,
+            )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store upsert_consumer_key_digests failed: %s", exc)
@@ -1418,8 +1575,8 @@ def consumer_for_digest(digest: str) -> "tuple[str | None, bool]":
     try:
         with _get_pool().connection() as conn:
             row = conn.execute(
-                "SELECT consumer FROM consumer_key_digests WHERE digest=%s",
-                (digest,)).fetchone()
+                "SELECT consumer FROM consumer_key_digests WHERE digest=%s", (digest,)
+            ).fetchone()
         return (str(row[0]), True) if row else (None, True)
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store consumer_for_digest failed: %s", exc)
@@ -1433,43 +1590,56 @@ def reserve_provider_spend(provider_id: str, limit: Decimal, amount: Decimal) ->
     """Atomically charge the maximum attempt cost before upstream dispatch."""
     with _get_pool().connection(timeout=0.3) as conn:
         conn.execute("SET LOCAL statement_timeout = '500ms'")
-        conn.execute(f"""
+        conn.execute(
+            f"""
             INSERT INTO provider_daily_spend (utc_day, provider_id)
             VALUES ({_PROVIDER_SPEND_DAY}, %s)
             ON CONFLICT (provider_id) DO UPDATE
             SET utc_day = EXCLUDED.utc_day, committed_usd = 0, override_usd = NULL
             WHERE provider_daily_spend.utc_day < EXCLUDED.utc_day
-        """, (provider_id,))
-        row = conn.execute(f"""
+        """,
+            (provider_id,),
+        )
+        row = conn.execute(
+            f"""
             UPDATE provider_daily_spend
             SET committed_usd = committed_usd + %s
             WHERE utc_day = {_PROVIDER_SPEND_DAY} AND provider_id = %s
               AND committed_usd + %s <= COALESCE(override_usd, %s)
             RETURNING utc_day
-        """, (amount, provider_id, amount, limit)).fetchone()
+        """,
+            (amount, provider_id, amount, limit),
+        ).fetchone()
     return row[0] if row else None
 
 
 def settle_provider_spend_async(provider_id: str, day: date, adjustment: Decimal) -> None:
     """Adjust the original day's charge once. Dropped refunds keep the charge."""
+
     def settle():
         with _get_pool().connection(timeout=0.3) as conn:
             conn.execute("SET LOCAL statement_timeout = '500ms'")
-            conn.execute("""
+            conn.execute(
+                """
                 UPDATE provider_daily_spend SET committed_usd = committed_usd + %s
                 WHERE utc_day = %s AND provider_id = %s
-            """, (adjustment, day, provider_id))
+            """,
+                (adjustment, day, provider_id),
+            )
+
     if adjustment:
         _enqueue(settle)
 
 
-def provider_spend_state(provider_id: str, limit: Decimal, amount: Decimal,
-                         override: tuple[Decimal | None] | None = None) -> dict:
+def provider_spend_state(
+    provider_id: str, limit: Decimal, amount: Decimal, override: tuple[Decimal | None] | None = None
+) -> dict:
     """Read today's ceiling, or set/clear today's override and return its state."""
     with _get_pool().connection(timeout=0.3) as conn:
         conn.execute("SET LOCAL statement_timeout = '500ms'")
         if override is not None:
-            conn.execute(f"""
+            conn.execute(
+                f"""
                 INSERT INTO provider_daily_spend (utc_day, provider_id, override_usd)
                 VALUES ({_PROVIDER_SPEND_DAY}, %s, %s)
                 ON CONFLICT (provider_id) DO UPDATE SET
@@ -1478,19 +1648,27 @@ def provider_spend_state(provider_id: str, limit: Decimal, amount: Decimal,
                         THEN provider_daily_spend.committed_usd ELSE 0 END,
                     override_usd = EXCLUDED.override_usd
                 WHERE provider_daily_spend.utc_day <= EXCLUDED.utc_day
-            """, (provider_id, override[0]))
-        day, committed, overridden = conn.execute(f"""
+            """,
+                (provider_id, override[0]),
+            )
+        day, committed, overridden = conn.execute(
+            f"""
             SELECT today.utc_day, COALESCE(spend.committed_usd, 0), spend.override_usd
             FROM (SELECT {_PROVIDER_SPEND_DAY} AS utc_day) today
             LEFT JOIN provider_daily_spend spend
               ON spend.utc_day = today.utc_day AND spend.provider_id = %s
-        """, (provider_id,)).fetchone()
+        """,
+            (provider_id,),
+        ).fetchone()
     ceiling = limit if overridden is None else overridden
     return {
-        "provider_id": provider_id, "utc_day": day.isoformat(),
+        "provider_id": provider_id,
+        "utc_day": day.isoformat(),
         "resets_at": f"{day + timedelta(days=1)}T00:00:00Z",
-        "daily_usd": str(limit), "max_attempt_usd": str(amount),
-        "ceiling_usd": str(ceiling), "committed_usd": str(committed),
+        "daily_usd": str(limit),
+        "max_attempt_usd": str(amount),
+        "ceiling_usd": str(ceiling),
+        "committed_usd": str(committed),
         "override_usd": str(overridden) if overridden is not None else None,
         "can_admit": committed + amount <= ceiling,
     }
@@ -1506,18 +1684,22 @@ def reserve_connection_check(tenant_id: int, interval: int) -> bool:
              WHERE next_check < statement_timestamp() - interval '1 hour'
              ORDER BY next_check LIMIT 32 FOR UPDATE SKIP LOCKED
         )""")
-        row = conn.execute("""
+        row = conn.execute(
+            """
             INSERT INTO connection_check_limits(tenant_id, next_check)
             VALUES (%s, statement_timestamp() + make_interval(secs => %s))
             ON CONFLICT (tenant_id) DO UPDATE SET next_check = EXCLUDED.next_check
             WHERE connection_check_limits.next_check <= statement_timestamp()
             RETURNING tenant_id
-        """, (tenant_id, interval)).fetchone()
+        """,
+            (tenant_id, interval),
+        ).fetchone()
     return row is not None
 
 
-def consume_rate_token(consumer: str, rate_per_min: int, burst: int, *,
-                       now: "float | None" = None) -> "tuple[bool, bool, float]":
+def consume_rate_token(
+    consumer: str, rate_per_min: int, burst: int, *, now: "float | None" = None
+) -> "tuple[bool, bool, float]":
     """Atomically consume one token from a global per-consumer token bucket.
 
     Returns ``(allowed, store_ok, retry_after_s)``.  The row is locked for one
@@ -1536,18 +1718,22 @@ def consume_rate_token(consumer: str, rate_per_min: int, burst: int, *,
             conn.execute(
                 "INSERT INTO consumer_rate_buckets(consumer,tokens,updated_at)"
                 " VALUES (%s,%s,%s) ON CONFLICT(consumer) DO NOTHING",
-                (consumer, float(capacity), stamp))
+                (consumer, float(capacity), stamp),
+            )
             row = conn.execute(
-                "SELECT tokens,updated_at FROM consumer_rate_buckets"
-                " WHERE consumer=%s FOR UPDATE", (consumer,)).fetchone()
-            tokens = min(float(capacity), float(row[0]) +
-                         max(0.0, stamp - float(row[1])) * refill_per_s)
+                "SELECT tokens,updated_at FROM consumer_rate_buckets WHERE consumer=%s FOR UPDATE",
+                (consumer,),
+            ).fetchone()
+            tokens = min(
+                float(capacity), float(row[0]) + max(0.0, stamp - float(row[1])) * refill_per_s
+            )
             allowed = tokens >= 1.0
             if allowed:
                 tokens -= 1.0
             conn.execute(
-                "UPDATE consumer_rate_buckets SET tokens=%s,updated_at=%s"
-                " WHERE consumer=%s", (tokens, stamp, consumer))
+                "UPDATE consumer_rate_buckets SET tokens=%s,updated_at=%s WHERE consumer=%s",
+                (tokens, stamp, consumer),
+            )
         retry_after = 0.0 if allowed else max(0.01, (1.0 - tokens) / refill_per_s)
         return allowed, True, retry_after
     except Exception as exc:  # noqa: BLE001
@@ -1555,8 +1741,7 @@ def consume_rate_token(consumer: str, rate_per_min: int, burst: int, *,
         return False, False, 0.0
 
 
-def _peer_lease_args(peer_id: str, lease_id: str, ttl_s: float = 120.0) \
-        -> tuple[str, str, float]:
+def _peer_lease_args(peer_id: str, lease_id: str, ttl_s: float = 120.0) -> tuple[str, str, float]:
     peer = str(peer_id or "").strip().lower()
     lease = str(lease_id or "").strip().lower()
     ttl = max(5.0, min(3600.0, float(ttl_s)))
@@ -1567,8 +1752,9 @@ def _peer_lease_args(peer_id: str, lease_id: str, ttl_s: float = 120.0) \
     return peer, lease, ttl
 
 
-def try_acquire_peer_lease(peer_id: str, lease_id: str, cap: int, *,
-                           ttl_s: float = 120.0) -> "tuple[bool, bool]":
+def try_acquire_peer_lease(
+    peer_id: str, lease_id: str, cap: int, *, ttl_s: float = 120.0
+) -> "tuple[bool, bool]":
     """Atomically claim one global concurrency slot for a marketplace peer.
 
     Returns ``(acquired, store_ok)``. The transaction-scoped advisory lock is
@@ -1579,32 +1765,33 @@ def try_acquire_peer_lease(peer_id: str, lease_id: str, cap: int, *,
         peer, lease, ttl = _peer_lease_args(peer_id, lease_id, ttl_s)
         capacity = max(1, min(1000, int(cap)))
         with _get_pool().connection() as conn:
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                (peer,))
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (peer,))
             conn.execute(
                 "DELETE FROM peer_concurrency_leases"
                 " WHERE peer_id=%s"
                 " AND expires_at <= EXTRACT(EPOCH FROM clock_timestamp())",
-                (peer,))
-            used = int(conn.execute(
-                "SELECT COUNT(*) FROM peer_concurrency_leases"
-                " WHERE peer_id=%s", (peer,)).fetchone()[0])
+                (peer,),
+            )
+            used = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM peer_concurrency_leases WHERE peer_id=%s", (peer,)
+                ).fetchone()[0]
+            )
             if used >= capacity:
                 return False, True
             conn.execute(
                 "INSERT INTO peer_concurrency_leases"
                 " (lease_id,peer_id,expires_at) VALUES"
                 " (%s,%s,EXTRACT(EPOCH FROM clock_timestamp()) + %s)",
-                (lease, peer, ttl))
+                (lease, peer, ttl),
+            )
         return True, True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store try_acquire_peer_lease failed: %s", exc)
         return False, False
 
 
-def renew_peer_lease(peer_id: str, lease_id: str, *,
-                     ttl_s: float = 120.0) -> bool:
+def renew_peer_lease(peer_id: str, lease_id: str, *, ttl_s: float = 120.0) -> bool:
     """Extend one live lease. False means it expired/disappeared or DB failed."""
     try:
         peer, lease, ttl = _peer_lease_args(peer_id, lease_id, ttl_s)
@@ -1613,7 +1800,8 @@ def renew_peer_lease(peer_id: str, lease_id: str, *,
                 "UPDATE peer_concurrency_leases"
                 " SET expires_at=EXTRACT(EPOCH FROM clock_timestamp()) + %s"
                 " WHERE peer_id=%s AND lease_id=%s RETURNING lease_id",
-                (ttl, peer, lease)).fetchone()
+                (ttl, peer, lease),
+            ).fetchone()
         return row is not None
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store renew_peer_lease failed: %s", exc)
@@ -1626,8 +1814,9 @@ def release_peer_lease(peer_id: str, lease_id: str) -> bool:
         peer, lease, _ttl = _peer_lease_args(peer_id, lease_id)
         with _get_pool().connection() as conn:
             conn.execute(
-                "DELETE FROM peer_concurrency_leases"
-                " WHERE peer_id=%s AND lease_id=%s", (peer, lease))
+                "DELETE FROM peer_concurrency_leases WHERE peer_id=%s AND lease_id=%s",
+                (peer, lease),
+            )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store release_peer_lease failed: %s", exc)
@@ -1635,6 +1824,7 @@ def release_peer_lease(peer_id: str, lease_id: str) -> bool:
 
 
 # ---- route_observations (per-attempt raw; reliability/latency derived on the fly)
+
 
 def _insert_route_observation(row: dict[str, Any]) -> None:
     """Append one per-attempt route observation. Fail-soft; best-effort telemetry."""
@@ -1645,13 +1835,19 @@ def _insert_route_observation(row: dict[str, Any]) -> None:
                 " (ts, provider_id, model_family, served_by, ok, latency_ms,"
                 " error_kind, http_status, tools_requested, tool_calls_emitted)"
                 " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (int(row.get("ts") or time.time() * 1000),
-                 row.get("provider_id"), row.get("model_family"), row.get("served_by"),
-                 bool(row.get("ok")),
-                 float(row["latency_ms"]) if row.get("latency_ms") is not None else None,
-                 row.get("error_kind"),
-                 int(row["http_status"]) if row.get("http_status") is not None else None,
-                 bool(row.get("tools_requested")), bool(row.get("tool_calls_emitted"))))
+                (
+                    int(row.get("ts") or time.time() * 1000),
+                    row.get("provider_id"),
+                    row.get("model_family"),
+                    row.get("served_by"),
+                    bool(row.get("ok")),
+                    float(row["latency_ms"]) if row.get("latency_ms") is not None else None,
+                    row.get("error_kind"),
+                    int(row["http_status"]) if row.get("http_status") is not None else None,
+                    bool(row.get("tools_requested")),
+                    bool(row.get("tool_calls_emitted")),
+                ),
+            )
     except Exception as exc:  # noqa: BLE001 — the fold must never break a request
         _log.warning("host_store route observation insert failed: %s", exc)
 
@@ -1672,14 +1868,17 @@ def route_stats(window_ms: int = 900_000) -> dict[str, dict[str, Any]]:
                 " avg(latency_ms) FILTER (WHERE ok AND latency_ms IS NOT NULL) AS latency_ms,"
                 " count(*) AS n"
                 " FROM route_observations WHERE ts >= %s"
-                " GROUP BY provider_id, model_family, served_by", (cutoff,))
+                " GROUP BY provider_id, model_family, served_by",
+                (cutoff,),
+            )
             out: dict[str, dict[str, Any]] = {}
             for prov, fam, sby, sr, lat, n in cur.fetchall():
                 key = f"{prov}|{fam}|{sby}"
                 out[key] = {
                     "success_rate": float(sr) if sr is not None else None,
                     "latency_ms": int(round(lat)) if lat is not None else None,
-                    "count": int(n)}
+                    "count": int(n),
+                }
             return out
     except Exception as exc:  # noqa: BLE001 — measurement read is best-effort
         _log.warning("host_store route_stats failed: %s", exc)
@@ -1689,17 +1888,29 @@ def route_stats(window_ms: int = 900_000) -> dict[str, dict[str, Any]]:
 # Failures in these classes describe the request rather than the route. They
 # remain in route_stats() for backwards-compatible measured reliability, but do
 # not put a marketplace seller into a durable cooldown.
-_ROUTE_HEALTH_NEUTRAL_ERRORS = frozenset({
-    "bad_request", "content_filter", "context_overflow", "payment_required",
-})
+_ROUTE_HEALTH_NEUTRAL_ERRORS = frozenset(
+    {
+        "bad_request",
+        "content_filter",
+        "context_overflow",
+        "payment_required",
+    }
+)
 
 # A failure in one service can prove the whole peer unhealthy only for transport,
 # capacity and server faults. A model_unavailable/404 is deliberately absent: it
 # quarantines that peer+family route without hiding the peer's other models.
-_PEER_HEALTH_FAILURE_ERRORS = frozenset({
-    "rate_limit", "timeout", "server_error", "network_error", "auth_error",
-    "bad_response", "unknown",
-})
+_PEER_HEALTH_FAILURE_ERRORS = frozenset(
+    {
+        "rate_limit",
+        "timeout",
+        "server_error",
+        "network_error",
+        "auth_error",
+        "bad_response",
+        "unknown",
+    }
+)
 
 
 def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dict:
@@ -1713,15 +1924,18 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
     out: dict[str, dict[str, Any]] = {}
     for family, served_by, ts, ok, error_kind, http_status in rows:
         key = served_by if peer else f"{provider_id}|{family}|{served_by}"
-        state = out.setdefault(key, {
-            "consecutive_failures": 0,
-            "last_failure_at": None,
-            "last_success_at": None,
-            "latest_error_kind": None,
-            "latest_http_status": None,
-            "sample_count": 0,
-            "_ended": False,
-        })
+        state = out.setdefault(
+            key,
+            {
+                "consecutive_failures": 0,
+                "last_failure_at": None,
+                "last_success_at": None,
+                "latest_error_kind": None,
+                "latest_http_status": None,
+                "sample_count": 0,
+                "_ended": False,
+            },
+        )
         state["sample_count"] += 1
         if state["_ended"]:
             continue
@@ -1731,7 +1945,8 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
             continue
         kind = str(error_kind) if error_kind else None
         attributable = (
-            kind in _PEER_HEALTH_FAILURE_ERRORS if peer
+            kind in _PEER_HEALTH_FAILURE_ERRORS
+            if peer
             else kind not in _ROUTE_HEALTH_NEUTRAL_ERRORS
         )
         if not attributable:
@@ -1740,8 +1955,7 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
         if state["last_failure_at"] is None:
             state["last_failure_at"] = int(ts)
             state["latest_error_kind"] = kind
-            state["latest_http_status"] = (
-                int(http_status) if http_status is not None else None)
+            state["latest_http_status"] = int(http_status) if http_status is not None else None
     for key in list(out):
         state = out[key]
         state.pop("_ended", None)
@@ -1751,8 +1965,9 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
     return out
 
 
-def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
-                             sample_limit: int = 64) -> dict[str, dict]:
+def marketplace_route_health(
+    provider_id: str, window_ms: int = 86_400_000, sample_limit: int = 64
+) -> dict[str, dict]:
     """Bounded durable health for one marketplace provider.
 
     Returns ``{"routes": {provider|family|peer: state}, "peers": {peer: state}}``.
@@ -1773,7 +1988,8 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
                     " FROM route_observations WHERE provider_id=%s AND ts >= %s) recent"
                     " WHERE rn <= %s"
                     f" ORDER BY {order_prefix},ts DESC,id DESC",
-                    (provider_id, cutoff, limit))
+                    (provider_id, cutoff, limit),
+                )
                 return list(cur.fetchall())
 
         route_rows = read("model_family,served_by", "served_by,model_family")
@@ -1802,7 +2018,8 @@ def provider_attempt_counts(provider_id: str, window_ms: int = 3_600_000) -> dic
             row = conn.execute(
                 "SELECT coalesce(sum(CASE WHEN ok THEN 1 ELSE 0 END),0), count(*)"
                 " FROM route_observations WHERE provider_id=%s AND ts >= %s",
-                (provider_id, cutoff)).fetchone()
+                (provider_id, cutoff),
+            ).fetchone()
         ok, total = int(row[0] or 0), int(row[1] or 0)
         return {"ok": ok, "failed": total - ok, "total": total}
     except Exception as exc:  # noqa: BLE001
@@ -1818,7 +2035,8 @@ def provider_recent_ok(provider_id: str, limit: int = 10) -> list[bool]:
             cur = conn.execute(
                 "SELECT ok FROM route_observations WHERE provider_id=%s"
                 " ORDER BY ts DESC, id DESC LIMIT %s",
-                (provider_id, max(1, min(int(limit), 1000))))
+                (provider_id, max(1, min(int(limit), 1000))),
+            )
             return [bool(r[0]) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store provider_recent_ok failed: %s", exc)
@@ -1841,7 +2059,8 @@ def tool_incapable_routes(window_ms: int = 1_800_000, min_samples: int = 20) -> 
                 " GROUP BY provider_id, model_family, served_by"
                 " HAVING count(*) >= %s AND"
                 " coalesce(sum(CASE WHEN tool_calls_emitted THEN 1 ELSE 0 END), 0) = 0",
-                (cutoff, min_samples))
+                (cutoff, min_samples),
+            )
             return {f"{p}|{f}|{s}" for p, f, s in cur.fetchall()}
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store tool_incapable_routes failed: %s", exc)
@@ -1853,8 +2072,13 @@ def tool_incapable_routes(window_ms: int = 1_800_000, min_samples: int = 20) -> 
 # model_family / served_by / tokens / cost / caller — everything the in-process
 # cache-affinity + session-meter folds held, now derived (fleet-consistent).
 
-_SESSION_TOTALS_ZERO = {"calls": 0, "tokens_in": 0, "tokens_out": 0,
-                        "tokens_cached": 0, "cost_usd": 0.0}
+_SESSION_TOTALS_ZERO = {
+    "calls": 0,
+    "tokens_in": 0,
+    "tokens_out": 0,
+    "tokens_cached": 0,
+    "cost_usd": 0.0,
+}
 
 
 def _session_where(session: str, owner: "str | None") -> "tuple[str, list]":
@@ -1881,9 +2105,12 @@ def hot_route(session: "str | None", owner: "str | None" = None) -> "str | None"
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             row = conn.execute(
-                "SELECT provider_id, model_family, served_by FROM calls" + where +
-                " AND status < 400 AND served_by IS NOT NULL"
-                " ORDER BY ts DESC, id DESC LIMIT 1", params).fetchone()
+                "SELECT provider_id, model_family, served_by FROM calls"
+                + where
+                + " AND status < 400 AND served_by IS NOT NULL"
+                " ORDER BY ts DESC, id DESC LIMIT 1",
+                params,
+            ).fetchone()
             return f"{row[0]}|{row[1]}|{row[2]}" if row else None
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store hot_route failed: %s", exc)
@@ -1903,9 +2130,16 @@ def session_totals(session: "str | None", owner: "str | None" = None) -> dict[st
             r = conn.execute(
                 "SELECT count(*), coalesce(sum(tokens_in),0), coalesce(sum(tokens_out),0),"
                 " coalesce(sum(tokens_cached),0), coalesce(sum(cost_usd),0)"
-                " FROM calls" + where, params).fetchone()
-            return {"calls": int(r[0]), "tokens_in": int(r[1]), "tokens_out": int(r[2]),
-                    "tokens_cached": int(r[3]), "cost_usd": round(float(r[4]), 6)}
+                " FROM calls" + where,
+                params,
+            ).fetchone()
+            return {
+                "calls": int(r[0]),
+                "tokens_in": int(r[1]),
+                "tokens_out": int(r[2]),
+                "tokens_cached": int(r[3]),
+                "cost_usd": round(float(r[4]), 6),
+            }
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store session_totals failed: %s", exc)
         return dict(_SESSION_TOTALS_ZERO)
@@ -1924,9 +2158,10 @@ def session_warm(session: "str | None", owner: "str | None" = None) -> list[dict
                 "SELECT DISTINCT ON (model_family) model_family, provider_id, served_by"
                 " FROM calls" + where + " AND status < 400"
                 " AND model_family IS NOT NULL"
-                " ORDER BY model_family, ts DESC, id DESC LIMIT 64", params)
-            return [{"family": f, "provider": p, "served_by": s or p}
-                    for f, p, s in cur.fetchall()]
+                " ORDER BY model_family, ts DESC, id DESC LIMIT 64",
+                params,
+            )
+            return [{"family": f, "provider": p, "served_by": s or p} for f, p, s in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store session_warm failed: %s", exc)
         return []
@@ -1942,8 +2177,8 @@ def session_owner(session: "str | None") -> "str | None":
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             row = conn.execute(
-                "SELECT caller FROM calls" + where +
-                " ORDER BY ts ASC, id ASC LIMIT 1", params).fetchone()
+                "SELECT caller FROM calls" + where + " ORDER BY ts ASC, id ASC LIMIT 1", params
+            ).fetchone()
             return row[0] if row else None
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store session_owner failed: %s", exc)
@@ -1961,10 +2196,18 @@ def all_session_totals() -> dict[str, dict[str, Any]]:
                 " coalesce(sum(cost_usd),0) FROM calls"
                 " WHERE session_id IS NOT NULL AND ts >= %s GROUP BY session_id"
                 " ORDER BY max(ts) DESC LIMIT 5000",
-                [int(time.time()) - _retention_days() * 86_400])
-            return {s: {"calls": int(c), "tokens_in": int(ti), "tokens_out": int(to),
-                        "tokens_cached": int(tc), "cost_usd": round(float(cu), 6)}
-                    for s, c, ti, to, tc, cu in cur.fetchall()}
+                [int(time.time()) - _retention_days() * 86_400],
+            )
+            return {
+                s: {
+                    "calls": int(c),
+                    "tokens_in": int(ti),
+                    "tokens_out": int(to),
+                    "tokens_cached": int(tc),
+                    "cost_usd": round(float(cu), 6),
+                }
+                for s, c, ti, to, tc, cu in cur.fetchall()
+            }
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store all_session_totals failed: %s", exc)
         return {}
@@ -1984,12 +2227,22 @@ def cost_by_route(window_s: int = 86_400) -> list[dict[str, Any]]:
                 " coalesce(sum((cost_basis = 'reported')::int),0)"
                 " FROM calls WHERE ts >= %s AND cost_usd IS NOT NULL"
                 " AND provider_id IS NOT NULL AND model_family IS NOT NULL"
-                " GROUP BY provider_id, model_family", (floor,))
-            return [{"provider": p, "family": f, "calls": int(c),
-                     "tokens_in": int(ti), "tokens_out": int(to),
-                     "tokens_cached": int(tc), "cost_usd": round(float(cu), 6),
-                     "n_reported": int(nr)}
-                    for p, f, c, ti, to, tc, cu, nr in cur.fetchall()]
+                " GROUP BY provider_id, model_family",
+                (floor,),
+            )
+            return [
+                {
+                    "provider": p,
+                    "family": f,
+                    "calls": int(c),
+                    "tokens_in": int(ti),
+                    "tokens_out": int(to),
+                    "tokens_cached": int(tc),
+                    "cost_usd": round(float(cu), 6),
+                    "n_reported": int(nr),
+                }
+                for p, f, c, ti, to, tc, cu, nr in cur.fetchall()
+            ]
     except Exception as exc:  # noqa: BLE001 — panel is best-effort
         _log.warning("host_store cost_by_route failed: %s", exc)
         return []
@@ -2007,18 +2260,39 @@ _COST_SOURCE_SQL = (
     " ELSE 'estimated' END AS cost_source"
 )
 
-_USAGE_COLS = ("ts", "caller", "provider_id", "model_family", "served_model_id",
-               "served_by", "status", "error_type", "tokens_in", "tokens_out",
-               "tokens_total", "tokens_cached", "cost_usd", "requested_model",
-               "consumer_sha", "usage_event_id", "cost_source")
+_USAGE_COLS = (
+    "ts",
+    "caller",
+    "provider_id",
+    "model_family",
+    "served_model_id",
+    "served_by",
+    "status",
+    "error_type",
+    "tokens_in",
+    "tokens_out",
+    "tokens_total",
+    "tokens_cached",
+    "cost_usd",
+    "requested_model",
+    "consumer_sha",
+    "usage_event_id",
+    "cost_source",
+)
 _USAGE_SELECT = ", ".join(_USAGE_COLS[:-1] + (_COST_SOURCE_SQL,))
 
 
-def _usage_where(since_ts: "int | None" = None, caller: "str | None" = None,
-                 caller_is_null: bool = False, consumer_sha: "str | None" = None,
-                 provider: "str | None" = None,
-                 model_family: "str | None" = None, project_id=None, environment_id=None,
-                 until_ts: "int | None" = None) -> "tuple[str, list[Any]]":
+def _usage_where(
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    caller_is_null: bool = False,
+    consumer_sha: "str | None" = None,
+    provider: "str | None" = None,
+    model_family: "str | None" = None,
+    project_id=None,
+    environment_id=None,
+    until_ts: "int | None" = None,
+) -> "tuple[str, list[Any]]":
     """The shared WHERE for every calls-derived usage read. "all" (since_ts=None)
     is still bounded to the retention horizon so the read is ALWAYS time-bounded
     (never a bare table scan): rows older than retention are pruned anyway, so the
@@ -2031,22 +2305,31 @@ def _usage_where(since_ts: "int | None" = None, caller: "str | None" = None,
     if since_ts is not None:
         floor = max(int(since_ts), floor)
     clauses, params = ["ts >= %s"], [floor]
-    if until_ts is not None:   # half-open window [since_ts, until_ts)
-        clauses.append("ts < %s"); params.append(int(until_ts))
+    if until_ts is not None:  # half-open window [since_ts, until_ts)
+        clauses.append("ts < %s")
+        params.append(int(until_ts))
     if caller is not None:
-        clauses.append("caller = %s"); params.append(caller)
+        clauses.append("caller = %s")
+        params.append(caller)
     elif caller_is_null:
         clauses.append("caller IS NULL")
     if consumer_sha is not None:
-        clauses.append("consumer_sha = %s"); params.append(consumer_sha)
+        clauses.append("consumer_sha = %s")
+        params.append(consumer_sha)
     if provider is not None:
-        clauses.append("provider_id = %s"); params.append(provider)
+        clauses.append("provider_id = %s")
+        params.append(provider)
     if model_family is not None:
-        clauses.append("model_family = %s"); params.append(model_family)
+        clauses.append("model_family = %s")
+        params.append(model_family)
     if project_id is not None or environment_id is not None:
         if not caller or any(type(v) is not int or v <= 0 for v in (project_id, environment_id)):
-            raise ValueError("A caller and complete positive project/environment scope are required")
-        clauses.extend(["routing_summary->>'project_id' = %s", "routing_summary->>'environment_id' = %s"])
+            raise ValueError(
+                "A caller and complete positive project/environment scope are required"
+            )
+        clauses.extend(
+            ["routing_summary->>'project_id' = %s", "routing_summary->>'environment_id' = %s"]
+        )
         params.extend([str(project_id), str(environment_id)])
     return " WHERE " + " AND ".join(clauses), params
 
@@ -2055,54 +2338,70 @@ def _map_usage_row(r: tuple) -> dict[str, Any]:
     """Map a `calls` row to the usage-history row keys the aggregation expects."""
     d = dict(zip(_USAGE_COLS, r))
     return {
-        "event": "request", "ts": d["ts"], "caller": d["caller"],
-        "provider": d["provider_id"], "model_family": d["model_family"],
-        "served_model_id": d["served_model_id"], "served_by": d["served_by"],
-        "status": d["status"], "error_type": d["error_type"],
-        "tokens_in": d["tokens_in"], "tokens_out": d["tokens_out"],
-        "tokens_total": d["tokens_total"], "tokens_cached": d["tokens_cached"],
-        "cost_usd": d["cost_usd"], "cost_source": d["cost_source"],
+        "event": "request",
+        "ts": d["ts"],
+        "caller": d["caller"],
+        "provider": d["provider_id"],
+        "model_family": d["model_family"],
+        "served_model_id": d["served_model_id"],
+        "served_by": d["served_by"],
+        "status": d["status"],
+        "error_type": d["error_type"],
+        "tokens_in": d["tokens_in"],
+        "tokens_out": d["tokens_out"],
+        "tokens_total": d["tokens_total"],
+        "tokens_cached": d["tokens_cached"],
+        "cost_usd": d["cost_usd"],
+        "cost_source": d["cost_source"],
         "requested_model": d["requested_model"],
         "key_sha256": d["consumer_sha"],
         "key_sha256_prefix": (d["consumer_sha"] or "")[:12] or None,
-        "usage_event_id": d.get("usage_event_id")}
+        "usage_event_id": d.get("usage_event_id"),
+    }
 
 
-def usage_rows(since_ts: "int | None" = None,
-               caller: "str | None" = None) -> list[dict[str, Any]]:
+def usage_rows(since_ts: "int | None" = None, caller: "str | None" = None) -> list[dict[str, Any]]:
     """Calls in the legacy usage-history ROW SHAPE (#5: replaces usage-history.jsonl),
     so the dashboard timeframe aggregation consumes them unchanged. Optionally
     filtered by ts >= since_ts and/or caller. ts in SECONDS. Fail-soft -> []."""
     try:
         where, params = _usage_where(since_ts=since_ts, caller=caller)
         with _get_pool().connection() as conn:
-            cur = conn.execute(
-                f"SELECT {_USAGE_SELECT} FROM calls{where} ORDER BY ts",
-                params)
+            cur = conn.execute(f"SELECT {_USAGE_SELECT} FROM calls{where} ORDER BY ts", params)
             return [_map_usage_row(r) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_rows failed: %s", exc)
         return []
 
 
-def usage_rows_page(since_ts: "int | None" = None, caller: "str | None" = None,
-                    caller_is_null: bool = False, consumer_sha: "str | None" = None,
-                    provider: "str | None" = None, model_family: "str | None" = None,
-                    limit: int = 200) -> list[dict[str, Any]]:
+def usage_rows_page(
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    caller_is_null: bool = False,
+    consumer_sha: "str | None" = None,
+    provider: "str | None" = None,
+    model_family: "str | None" = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
     """The newest `limit` usage rows in the window (dashboard Activity), newest
     first — a LIMIT'd query instead of loading the whole window to slice it.
     Tie order (ts DESC, id ASC) matches the old stable reverse sort over an
     ascending read. Fail-soft -> []."""
     try:
-        where, params = _usage_where(since_ts=since_ts, caller=caller,
-                                     caller_is_null=caller_is_null,
-                                     consumer_sha=consumer_sha, provider=provider,
-                                     model_family=model_family)
+        where, params = _usage_where(
+            since_ts=since_ts,
+            caller=caller,
+            caller_is_null=caller_is_null,
+            consumer_sha=consumer_sha,
+            provider=provider,
+            model_family=model_family,
+        )
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             cur = conn.execute(
-                f"SELECT {_USAGE_SELECT} FROM calls{where}"
-                " ORDER BY ts DESC, id ASC LIMIT %s", params + [int(limit)])
+                f"SELECT {_USAGE_SELECT} FROM calls{where} ORDER BY ts DESC, id ASC LIMIT %s",
+                params + [int(limit)],
+            )
             return [_map_usage_row(r) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_rows_page failed: %s", exc)
@@ -2161,62 +2460,104 @@ def _agg_counter(row: tuple) -> dict[str, Any]:
     requests, errors, tin, tout, ttotal, cached, cost, priced, last_seen = row
     requests, tin, ttotal, cached = int(requests), int(tin), int(ttotal), int(cached)
     cost = float(cost)
-    return {"requests": requests, "errors": int(errors),
-            "tokens_in": int(tin), "tokens_out": int(tout),
-            "tokens_total": ttotal, "tokens_cached": cached, "cost_usd": cost,
-            "cost_per_mtok": round(cost * 1_000_000 / ttotal, 4) if ttotal else None,
-            "cost_per_request": round(cost / requests, 6) if requests else None,
-            "cache_hit_rate": round(cached / tin, 4) if tin else None,
-            "priced": int(priced),
-            "last_seen": int(last_seen) if last_seen is not None else None}
+    return {
+        "requests": requests,
+        "errors": int(errors),
+        "tokens_in": int(tin),
+        "tokens_out": int(tout),
+        "tokens_total": ttotal,
+        "tokens_cached": cached,
+        "cost_usd": cost,
+        "cost_per_mtok": round(cost * 1_000_000 / ttotal, 4) if ttotal else None,
+        "cost_per_request": round(cost / requests, 6) if requests else None,
+        "cache_hit_rate": round(cached / tin, 4) if tin else None,
+        "priced": int(priced),
+        "last_seen": int(last_seen) if last_seen is not None else None,
+    }
 
 
 def _empty_usage_aggregate() -> dict[str, Any]:
-    return {"totals": {"requests": 0, "errors": 0, "tokens_in": 0, "tokens_out": 0,
-                       "tokens_total": 0, "tokens_cached": 0, "cost_usd": 0.0,
-                       "cost_per_mtok": None, "cost_per_request": None,
-                       "cache_hit_rate": None, "priced": 0,
-                       "last_seen": None},
-            "by_caller": {}, "by_provider": {}, "by_model_family": {},
-            "by_route": {}, "by_served_model": {}, "by_status": {}, "by_day": {}}
+    return {
+        "totals": {
+            "requests": 0,
+            "errors": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "tokens_total": 0,
+            "tokens_cached": 0,
+            "cost_usd": 0.0,
+            "cost_per_mtok": None,
+            "cost_per_request": None,
+            "cache_hit_rate": None,
+            "priced": 0,
+            "last_seen": None,
+        },
+        "by_caller": {},
+        "by_provider": {},
+        "by_model_family": {},
+        "by_route": {},
+        "by_served_model": {},
+        "by_status": {},
+        "by_day": {},
+    }
 
 
-def usage_aggregate(since_ts: "int | None" = None, caller: "str | None" = None,
-                    caller_is_null: bool = False, consumer_sha: "str | None" = None,
-                    provider: "str | None" = None,
-                    model_family: "str | None" = None, *, project_id=None, environment_id=None,
-                    until_ts: "int | None" = None, strict=False) -> dict[str, Any]:
+def usage_aggregate(
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    caller_is_null: bool = False,
+    consumer_sha: "str | None" = None,
+    provider: "str | None" = None,
+    model_family: "str | None" = None,
+    *,
+    project_id=None,
+    environment_id=None,
+    until_ts: "int | None" = None,
+    strict=False,
+) -> dict[str, Any]:
     """Every dashboard stats aggregate in ONE window scan: overall totals plus
     the by_caller / by_provider / by_model_family / by_route / by_served_model /
     by_status / by_day breakdowns, as raw counters (see _agg_counter). Fail-soft
     -> the empty shape (same as aggregating zero rows)."""
     try:
-        where, params = _usage_where(since_ts=since_ts, caller=caller,
-                                     caller_is_null=caller_is_null,
-                                     consumer_sha=consumer_sha, provider=provider,
-                                     model_family=model_family, project_id=project_id, environment_id=environment_id,
-                                     until_ts=until_ts)
-        sql = ("SELECT grouping(caller_k, provider_k, family_k, route_k,"
-               " served_k, status_k, day_k) AS gset,"
-               " caller_k, provider_k, family_k, route_k, served_k, status_k,"
-               " day_k," + _AGG_MEASURES +
-               f" FROM ({_AGG_INNER}{where}) c"
-               " GROUP BY GROUPING SETS ((), (caller_k), (provider_k),"
-               " (family_k), (route_k), (served_k), (status_k), (day_k))")
+        where, params = _usage_where(
+            since_ts=since_ts,
+            caller=caller,
+            caller_is_null=caller_is_null,
+            consumer_sha=consumer_sha,
+            provider=provider,
+            model_family=model_family,
+            project_id=project_id,
+            environment_id=environment_id,
+            until_ts=until_ts,
+        )
+        sql = (
+            "SELECT grouping(caller_k, provider_k, family_k, route_k,"
+            " served_k, status_k, day_k) AS gset,"
+            " caller_k, provider_k, family_k, route_k, served_k, status_k,"
+            " day_k," + _AGG_MEASURES + f" FROM ({_AGG_INNER}{where}) c"
+            " GROUP BY GROUPING SETS ((), (caller_k), (provider_k),"
+            " (family_k), (route_k), (served_k), (status_k), (day_k))"
+        )
         # grouping() bitmask -> which single-column set the row belongs to
         # (leftmost argument is the most significant bit; () = all bits set).
-        sets = {63: ("by_caller", 1), 95: ("by_provider", 2),
-                111: ("by_model_family", 3), 119: ("by_route", 4),
-                123: ("by_served_model", 5), 126: ("by_day", 7)}
+        sets = {
+            63: ("by_caller", 1),
+            95: ("by_provider", 2),
+            111: ("by_model_family", 3),
+            119: ("by_route", 4),
+            123: ("by_served_model", 5),
+            126: ("by_day", 7),
+        }
         out = _empty_usage_aggregate()
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             for row in conn.execute(sql, params):
                 gset = int(row[0])
                 counter = _agg_counter(row[8:])
-                if gset == 127:                      # () — overall totals
+                if gset == 127:  # () — overall totals
                     out["totals"] = counter
-                elif gset == 125:                    # (status_k) — counts only
+                elif gset == 125:  # (status_k) — counts only
                     out["by_status"][str(row[6])] = counter["requests"]
                 else:
                     bucket, idx = sets[gset]
@@ -2229,17 +2570,36 @@ def usage_aggregate(since_ts: "int | None" = None, caller: "str | None" = None,
         return _empty_usage_aggregate()
 
 
-def usage_totals(since_ts: "int | None" = None,
-                 caller: "str | None" = None, *, project_id=None, environment_id=None,
-                 until_ts: "int | None" = None, strict=False) -> dict[str, Any]:
+def usage_totals(
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    *,
+    project_id=None,
+    environment_id=None,
+    until_ts: "int | None" = None,
+    strict=False,
+) -> dict[str, Any]:
     """One-row window totals over `calls`, including cached tokens (which the
     dashboard aggregate doesn't sum) — the control-plane metering read.
     Fail-soft -> zeros (same keys)."""
-    zeros = {"requests": 0, "errors": 0, "tokens_in": 0, "tokens_out": 0,
-             "tokens_cached": 0, "tokens_total": 0, "cost_usd": 0.0, "priced": 0}
+    zeros = {
+        "requests": 0,
+        "errors": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "tokens_cached": 0,
+        "tokens_total": 0,
+        "cost_usd": 0.0,
+        "priced": 0,
+    }
     try:
-        where, params = _usage_where(since_ts=since_ts, caller=caller, project_id=project_id,
-                                     environment_id=environment_id, until_ts=until_ts)
+        where, params = _usage_where(
+            since_ts=since_ts,
+            caller=caller,
+            project_id=project_id,
+            environment_id=environment_id,
+            until_ts=until_ts,
+        )
         sql = (
             "SELECT count(*),"
             " count(*) FILTER (WHERE COALESCE(status,0) >= 400),"
@@ -2250,15 +2610,22 @@ def usage_totals(since_ts: "int | None" = None,
             " ELSE COALESCE(tokens_in,0)+COALESCE(tokens_out,0) END),0),"
             " round(COALESCE(sum(GREATEST(cost_usd,0)),0)::numeric,6)::float8,"
             " count(cost_usd)"
-            f" FROM calls{where}")
+            f" FROM calls{where}"
+        )
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             row = conn.execute(sql, params).fetchone()
         requests, errors, tin, tout, tcached, ttotal, cost, priced = row
-        return {"requests": int(requests), "errors": int(errors),
-                "tokens_in": int(tin), "tokens_out": int(tout),
-                "tokens_cached": int(tcached), "tokens_total": int(ttotal),
-                "cost_usd": float(cost), "priced": int(priced)}
+        return {
+            "requests": int(requests),
+            "errors": int(errors),
+            "tokens_in": int(tin),
+            "tokens_out": int(tout),
+            "tokens_cached": int(tcached),
+            "tokens_total": int(ttotal),
+            "cost_usd": float(cost),
+            "priced": int(priced),
+        }
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_totals failed: %s", exc)
         if strict:
@@ -2276,50 +2643,109 @@ _USAGE_GROUPS = {
     "day": "to_char(to_timestamp(ts) AT TIME ZONE 'UTC','YYYY-MM-DD')",
     "hour": "to_char(to_timestamp(ts) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:00:00\"Z\"')",
 }
-_TOKENS_TOTAL_SQL = ("CASE WHEN COALESCE(tokens_total,0) <> 0 THEN tokens_total"
-                     " ELSE COALESCE(tokens_in,0)+COALESCE(tokens_out,0) END")
+_TOKENS_TOTAL_SQL = (
+    "CASE WHEN COALESCE(tokens_total,0) <> 0 THEN tokens_total"
+    " ELSE COALESCE(tokens_in,0)+COALESCE(tokens_out,0) END"
+)
 
 
-def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | None" = None, *,
-                 until_ts: "int | None" = None, project_id=None, environment_id=None) -> list[dict[str, Any]]:
+def usage_groups(
+    group_by: str,
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    *,
+    until_ts: "int | None" = None,
+    project_id=None,
+    environment_id=None,
+) -> list[dict[str, Any]]:
     """Window usage per `group_by` (key|model|route|day|hour), ordered by key.
     The scope filter is part of the WHERE, so it applies before aggregation.
     Key groups include `last_call_ts`, the latest retained call in the window.
     Raises on a store error (metering reads must not answer a false zero)."""
     expr = _USAGE_GROUPS[group_by]
     last_call = "max(ts)" if group_by == "key" else "NULL"
-    where, params = _usage_where(since_ts=since_ts, caller=caller, project_id=project_id,
-                                 environment_id=environment_id, until_ts=until_ts)
-    sql = (f"SELECT {expr} AS k, count(*),"
-           " count(*) FILTER (WHERE COALESCE(status,0) >= 400),"
-           " COALESCE(sum(COALESCE(tokens_in,0)),0), COALESCE(sum(COALESCE(tokens_out,0)),0),"
-           f" COALESCE(sum(COALESCE(tokens_cached,0)),0), COALESCE(sum({_TOKENS_TOTAL_SQL}),0),"
-           " round(COALESCE(sum(GREATEST(cost_usd,0)),0)::numeric,6)::float8"
-           f", {last_call} FROM calls{where} GROUP BY 1 ORDER BY 1")
+    where, params = _usage_where(
+        since_ts=since_ts,
+        caller=caller,
+        project_id=project_id,
+        environment_id=environment_id,
+        until_ts=until_ts,
+    )
+    sql = (
+        f"SELECT {expr} AS k, count(*),"
+        " count(*) FILTER (WHERE COALESCE(status,0) >= 400),"
+        " COALESCE(sum(COALESCE(tokens_in,0)),0), COALESCE(sum(COALESCE(tokens_out,0)),0),"
+        f" COALESCE(sum(COALESCE(tokens_cached,0)),0), COALESCE(sum({_TOKENS_TOTAL_SQL}),0),"
+        " round(COALESCE(sum(GREATEST(cost_usd,0)),0)::numeric,6)::float8"
+        f", {last_call} FROM calls{where} GROUP BY 1 ORDER BY 1"
+    )
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
         rows = conn.execute(sql, params).fetchall()
-    return [{"key": k, "runs": int(n), "errors": int(e), "tokens_in": int(ti),
-             "tokens_out": int(to), "tokens_cached": int(tc), "tokens_total": int(tt),
-             "cost_usd": float(c), **({"last_call_ts": ts} if ts is not None else {})}
-            for k, n, e, ti, to, tc, tt, c, ts in rows]
+    return [
+        {
+            "key": k,
+            "runs": int(n),
+            "errors": int(e),
+            "tokens_in": int(ti),
+            "tokens_out": int(to),
+            "tokens_cached": int(tc),
+            "tokens_total": int(tt),
+            "cost_usd": float(c),
+            **({"last_call_ts": ts} if ts is not None else {}),
+        }
+        for k, n, e, ti, to, tc, tt, c, ts in rows
+    ]
 
 
-EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
-USAGE_COST_DETAIL_FIELDS = ("credential_origin", "decision_provider", "decision_cost_usd",
-                            "decision_cost_basis", "decision_credential_origin")
+EXACT_COST_FIELDS = (
+    "cost_usd_exact",
+    "winning_inference_cost_usd_exact",
+    "decision_cost_usd_exact",
+)
+USAGE_COST_DETAIL_FIELDS = (
+    "credential_origin",
+    "decision_provider",
+    "decision_cost_usd",
+    "decision_cost_basis",
+    "decision_credential_origin",
+)
 
 
-_EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "provider",
-                "status", "tokens_in", "tokens_out", "tokens_cached", "tokens_total",
-                "cost_usd", "cost_basis", "cost_source",
-                "winning_inference_cost_usd", "winning_inference_cost_basis",
-                "served_model_id", "latency_ms", *EXACT_COST_FIELDS)
+_EXPORT_COLS = (
+    "id",
+    "ts",
+    "key_sha256",
+    "subject",
+    "route",
+    "model_family",
+    "provider",
+    "status",
+    "tokens_in",
+    "tokens_out",
+    "tokens_cached",
+    "tokens_total",
+    "cost_usd",
+    "cost_basis",
+    "cost_source",
+    "winning_inference_cost_usd",
+    "winning_inference_cost_basis",
+    "served_model_id",
+    "latency_ms",
+    *EXACT_COST_FIELDS,
+)
 _EXPORT_ADMISSION_SQL = "admission_scope, admission_hold_usd::text, admission_charge_usd::text"
 
 
-def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_id=None,
-                 environment_id=None, now: "float | None" = None) -> dict[str, Any]:
+def usage_export(
+    caller: str,
+    after_id: int = 0,
+    limit: int = 1000,
+    *,
+    project_id=None,
+    environment_id=None,
+    now: "float | None" = None,
+) -> dict[str, Any]:
     """One page of raw ledger rows in id order, for reconciliation.
 
     Only rows inserted at least LEDGER_WATERMARK_LAG_S ago are returned: ids are
@@ -2330,37 +2756,54 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
     every call with ts < watermark_ts is in a page at or before next_after_id.
     Raises on a store error."""
     stamp = float(time.time() if now is None else now)
-    where, params = _usage_where(caller=caller, project_id=project_id,
-                                 environment_id=environment_id)
+    where, params = _usage_where(
+        caller=caller, project_id=project_id, environment_id=environment_id
+    )
     after_id, limit = max(0, int(after_id)), max(1, int(limit))
-    sql = ("SELECT id, ts, consumer_sha, routing_summary->>'subject',"
-           " COALESCE(NULLIF(routing_summary->>'route',''),requested_model),"
-           " model_family, provider_id, status, tokens_in, tokens_out, tokens_cached,"
-           f" {_TOKENS_TOTAL_SQL}, cost_usd, cost_basis, {_COST_SOURCE_SQL},"
-           " winning_inference_cost_usd, winning_inference_cost_basis,"
-           " served_model_id, latency_ms, cost_usd_exact::text,"
-           " winning_inference_cost_usd_exact::text, decision_cost_usd_exact::text,"
-           f" {_EXPORT_ADMISSION_SQL}, usage_cost_details FROM calls{where}"
-           " AND id > %s AND COALESCE(recorded_at,0) <= %s ORDER BY id LIMIT %s")
+    sql = (
+        "SELECT id, ts, consumer_sha, routing_summary->>'subject',"
+        " COALESCE(NULLIF(routing_summary->>'route',''),requested_model),"
+        " model_family, provider_id, status, tokens_in, tokens_out, tokens_cached,"
+        f" {_TOKENS_TOTAL_SQL}, cost_usd, cost_basis, {_COST_SOURCE_SQL},"
+        " winning_inference_cost_usd, winning_inference_cost_basis,"
+        " served_model_id, latency_ms, cost_usd_exact::text,"
+        " winning_inference_cost_usd_exact::text, decision_cost_usd_exact::text,"
+        f" {_EXPORT_ADMISSION_SQL}, usage_cost_details FROM calls{where}"
+        " AND id > %s AND COALESCE(recorded_at,0) <= %s ORDER BY id LIMIT %s"
+    )
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
         rows = conn.execute(sql, params + [after_id, stamp - _watermark_lag_s(), limit]).fetchall()
         next_after_id = int(rows[-1][0]) if rows else after_id
-        oldest = conn.execute(f"SELECT min(ts) FROM calls{where} AND id > %s",
-                              params + [next_after_id]).fetchone()[0]
+        oldest = conn.execute(
+            f"SELECT min(ts) FROM calls{where} AND id > %s", params + [next_after_id]
+        ).fetchone()[0]
     watermark = ledger_watermark(stamp)
     if oldest is not None:
         watermark = min(watermark, int(oldest))
-    return {"rows": [
-                {**dict(zip(_EXPORT_COLS, row)),
-                 **({"admission_scope": row[-4], "admission_hold_usd": row[-3],
-                     **({"admission_charge_usd": row[-2]} if row[-2] is not None else {})}
-                    if row[-4] is not None else {}),
-                 **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS},
-                 **({"settlement": row[-1]["settlement"]} if "settlement" in (row[-1] or {}) else {})}
-                for row in rows
-            ],
-            "next_after_id": next_after_id, "watermark_ts": watermark}
+    return {
+        "rows": [
+            {
+                **dict(zip(_EXPORT_COLS, row)),
+                **(
+                    {
+                        "admission_scope": row[-4],
+                        "admission_hold_usd": row[-3],
+                        **({"admission_charge_usd": row[-2]} if row[-2] is not None else {}),
+                    }
+                    if row[-4] is not None
+                    else {}
+                ),
+                **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS},
+                **(
+                    {"settlement": row[-1]["settlement"]} if "settlement" in (row[-1] or {}) else {}
+                ),
+            }
+            for row in rows
+        ],
+        "next_after_id": next_after_id,
+        "watermark_ts": watermark,
+    }
 
 
 # ---- tenant request allowances -------------------------------------------------
@@ -2377,12 +2820,18 @@ def reserve_request_allowance(tenant_id: int, allowance: object) -> tuple[str | 
     """Reserve a slot, or return no reservation and the period end if full."""
     if not isinstance(allowance, dict):
         raise InvalidRequestAllowance()
-    start, end, count = (allowance.get(key) for key in
-                         ("period_start", "period_end", "request_count"))
+    start, end, count = (
+        allowance.get(key) for key in ("period_start", "period_end", "request_count")
+    )
     now = int(time.time())
-    if (any(type(value) is not int or not 0 <= value < 2**63
-            for value in (tenant_id, start, end, count))
-            or tenant_id == 0 or not start <= now < end):
+    if (
+        any(
+            type(value) is not int or not 0 <= value < 2**63
+            for value in (tenant_id, start, end, count)
+        )
+        or tenant_id == 0
+        or not start <= now < end
+    ):
         raise InvalidRequestAllowance()
     if count == 0:
         return None, end
@@ -2391,54 +2840,73 @@ def reserve_request_allowance(tenant_id: int, allowance: object) -> tuple[str | 
         conn.execute("SET LOCAL statement_timeout = 2000")
         # Serialize expiry, admission and settlement by locking the period
         # first. Other tenants and periods use independent rows.
-        period = conn.execute("""
+        period = conn.execute(
+            """
             INSERT INTO request_allowance_periods (tenant_id, period_start, period_end)
             VALUES (%s, %s, %s)
             ON CONFLICT (tenant_id, period_start) DO UPDATE
                 SET period_end = EXCLUDED.period_end
                 WHERE request_allowance_periods.period_end = EXCLUDED.period_end
             RETURNING used
-        """, (tenant_id, start, end)).fetchone()
+        """,
+            (tenant_id, start, end),
+        ).fetchone()
         now = int(time.time())
         if period is None or now >= end:
             raise InvalidRequestAllowance()
-        expired = conn.execute("""
+        expired = conn.execute(
+            """
             DELETE FROM request_allowance_reservations
             WHERE tenant_id = %s AND period_start = %s AND expires_at <= %s
-        """, (tenant_id, start, now)).rowcount
+        """,
+            (tenant_id, start, now),
+        ).rowcount
         used = period[0] - expired
         reservation_id = uuid.uuid4().hex if used < count else None
         if expired or reservation_id is not None:
-            conn.execute("""
+            conn.execute(
+                """
                 UPDATE request_allowance_periods SET used = %s
                 WHERE tenant_id = %s AND period_start = %s
-            """, (used + int(reservation_id is not None), tenant_id, start))
+            """,
+                (used + int(reservation_id is not None), tenant_id, start),
+            )
         if reservation_id is not None:
-            conn.execute("""
+            conn.execute(
+                """
                 INSERT INTO request_allowance_reservations
                     (id, tenant_id, period_start, expires_at)
                 VALUES (%s, %s, %s, %s)
-            """, (reservation_id, tenant_id, start, now + _REQUEST_ALLOWANCE_RESERVATION_TTL_S))
+            """,
+                (reservation_id, tenant_id, start, now + _REQUEST_ALLOWANCE_RESERVATION_TTL_S),
+            )
     return reservation_id, end
 
 
 def _settle_request_allowance(reservation_id: str, success: bool) -> None:
     with _get_pool().connection(timeout=2.0) as conn:
         conn.execute("SET LOCAL statement_timeout = 2000")
-        period = conn.execute("""
+        period = conn.execute(
+            """
             SELECT p.tenant_id, p.period_start FROM request_allowance_periods p
             JOIN request_allowance_reservations r USING (tenant_id, period_start)
             WHERE r.id = %s FOR UPDATE OF p
-        """, (reservation_id,)).fetchone()
+        """,
+            (reservation_id,),
+        ).fetchone()
         if period is None:
             return
-        deleted = conn.execute("DELETE FROM request_allowance_reservations WHERE id = %s",
-                               (reservation_id,)).rowcount
+        deleted = conn.execute(
+            "DELETE FROM request_allowance_reservations WHERE id = %s", (reservation_id,)
+        ).rowcount
         if deleted and not success:
-            conn.execute("""
+            conn.execute(
+                """
                 UPDATE request_allowance_periods SET used = used - 1
                 WHERE tenant_id = %s AND period_start = %s
-            """, period)
+            """,
+                period,
+            )
 
 
 def settle_request_allowance_async(reservation_id: str, success: bool) -> None:
@@ -2461,22 +2929,45 @@ def _budget_cost(value: float | Decimal | None) -> Decimal | None:
     return cost.quantize(_BUDGET_UNIT, rounding=ROUND_CEILING)
 
 
-def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd: float,
-                           amount_usd: float, reservation_id: str, ttl_s: float = 900.0, *,
-                           now: float | None = None) -> tuple[bool, bool, float, float]:
+def reserve_subject_budget(
+    tenant_id: int,
+    subject: str,
+    period: str,
+    limit_usd: float,
+    amount_usd: float,
+    reservation_id: str,
+    ttl_s: float = 900.0,
+    *,
+    now: float | None = None,
+) -> tuple[bool, bool, float, float]:
     """Legacy single-subject admission. Returns allowed, store status, spent, reserved."""
     rejected, ok, spent, reserved, _ = _reserve_budgets(
-        tenant_id, [(subject, limit_usd, reservation_id)], period, amount_usd, ttl_s,
-        precharge=False, now=now)
+        tenant_id,
+        [(subject, limit_usd, reservation_id)],
+        period,
+        amount_usd,
+        ttl_s,
+        precharge=False,
+        now=now,
+    )
     return rejected is None and ok, ok, float(spent), float(reserved)
 
 
-def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_limit: Decimal | None,
-                          scope: str, scope_limit: Decimal | None, ceiling: Decimal,
-                          reservation_id: str, ttl_s: float, *,
-                          flat: bool = False, strict: bool = False,
-                          fallback: Decimal | None = None
-                          ) -> tuple[str | None, bool, Decimal, Decimal]:
+def reserve_scoped_budget(
+    tenant_id: int,
+    subject: str,
+    period: str | None,
+    key_limit: Decimal | None,
+    scope: str,
+    scope_limit: Decimal | None,
+    ceiling: Decimal,
+    reservation_id: str,
+    ttl_s: float,
+    *,
+    flat: bool = False,
+    strict: bool = False,
+    fallback: Decimal | None = None,
+) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge both limits, using PostgreSQL UTC time when period is omitted.
 
     With `flat`, `scope_limit` is ignored and the scope is bounded only by its
@@ -2498,8 +2989,16 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     if key_limit is not None:
         budgets.insert(0, (subject, key_limit, reservation_id))
     rejected, ok, spent, _, held = _reserve_budgets(
-        tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict,
-        fallback=fallback)
+        tenant_id,
+        budgets,
+        period,
+        ceiling,
+        ttl_s,
+        precharge=True,
+        flat=flat,
+        strict=strict,
+        fallback=fallback,
+    )
     return rejected, ok, spent, held
 
 
@@ -2508,13 +3007,20 @@ SHARED_ALLOWANCE_EXHAUSTED = "shared_allowance"
 
 def _lock_shared_budget(conn, tenant_id, subject):
     # A hash collision can only serialize unrelated scopes.
-    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 86))",
-                 (f"{tenant_id}:{subject}",))
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 86))", (f"{tenant_id}:{subject}",)
+    )
 
 
 _SHARED_BUDGET_FIELDS = (
-    "revision", "allowance_usd", "correction_usd", "precharged_usd",
-    "replaced_usd", "settled_usd", "committed_usd", "expires_at",
+    "revision",
+    "allowance_usd",
+    "correction_usd",
+    "precharged_usd",
+    "replaced_usd",
+    "settled_usd",
+    "committed_usd",
+    "expires_at",
 )
 _SHARED_COMMITTED = "precharged_usd - replaced_usd + settled_usd + correction_usd"
 _SHARED_BUDGET_SELECT = f"""
@@ -2535,24 +3041,40 @@ def shared_budget_account(tenant_id, scope, *, change=None):
             if revision == 0:
                 conn.execute(
                     "INSERT INTO shared_budget_accounts (tenant_id, subject)"
-                    " VALUES (%s,%s) ON CONFLICT DO NOTHING", key)
+                    " VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    key,
+                )
             updated = conn.execute(
                 "UPDATE shared_budget_accounts SET revision=revision+1,"
                 " allowance_usd=%s, correction_usd=%s, allowance_expires_at=%s"
                 " WHERE tenant_id=%s AND subject=%s AND revision=%s",
-                (allowance, correction, expires_at) + key + (revision,)).rowcount
+                (allowance, correction, expires_at) + key + (revision,),
+            ).rowcount
             if not updated:
                 return None
         row = conn.execute(_SHARED_BUDGET_SELECT, key).fetchone()
     if row is None:
         row = (0, None, Decimal(0), Decimal(0), Decimal(0), Decimal(0), Decimal(0), None)
-    return {field: format(value, "f") if isinstance(value, Decimal) else value
-            for field, value in zip(_SHARED_BUDGET_FIELDS, row)}
+    return {
+        field: format(value, "f") if isinstance(value, Decimal) else value
+        for field, value in zip(_SHARED_BUDGET_FIELDS, row)
+    }
 
 
 @_wide
-def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
-                     flat=False, strict=False, fallback=None):
+def _reserve_budgets(
+    tenant_id,
+    budgets,
+    period,
+    amount_usd,
+    ttl_s,
+    *,
+    precharge,
+    now=None,
+    flat=False,
+    strict=False,
+    fallback=None,
+):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2568,34 +3090,50 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     " allowance_expires_at IS NOT NULL"
                     " AND allowance_expires_at <= EXTRACT(EPOCH FROM statement_timestamp())"
                     " FROM shared_budget_accounts WHERE tenant_id=%s AND subject=%s",
-                    (amount, tenant_id, scope_subject)).fetchone()
+                    (amount, tenant_id, scope_subject),
+                ).fetchone()
                 over_limit = bool(account and account[2])
-                if (fallback is not None and over_limit and account[0]
-                        and account[1] + fallback <= account[0]):
+                if (
+                    fallback is not None
+                    and over_limit
+                    and account[0]
+                    and account[1] + fallback <= account[0]
+                ):
                     amount = fallback
                     over_limit = False
                 if flat:
                     # Fail closed until an allowance is set; zero refuses even when
                     # a negative correction makes committed spend negative.
-                    exhausted = (account is None or account[0] is None or account[0] <= 0
-                                 or account[0] <= account[1])
+                    exhausted = (
+                        account is None
+                        or account[0] is None
+                        or account[0] <= 0
+                        or account[0] <= account[1]
+                    )
                     if not exhausted:
                         amount = min(amount, account[0] - account[1])
                 elif strict:
                     # Fail closed: a missing row, a NULL allowance and an expired
                     # one are all refused. The clock is the database's, so no
                     # replica can keep admitting on a stale allowance.
-                    exhausted = (account is None or account[0] is None or bool(account[3])
-                                 or over_limit)
+                    exhausted = (
+                        account is None or account[0] is None or bool(account[3]) or over_limit
+                    )
                 else:
                     exhausted = over_limit
                 if exhausted:
-                    return (SHARED_ALLOWANCE_EXHAUSTED, True,
-                            account[1] if account else Decimal(0), Decimal(0), Decimal(0))
+                    return (
+                        SHARED_ALLOWANCE_EXHAUSTED,
+                        True,
+                        account[1] if account else Decimal(0),
+                        Decimal(0),
+                        Decimal(0),
+                    )
                 if period is None:
                     period, stamp = conn.execute(
                         "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM'),"
-                        " EXTRACT(EPOCH FROM statement_timestamp())::float8").fetchone()
+                        " EXTRACT(EPOCH FROM statement_timestamp())::float8"
+                    ).fetchone()
                 # The reservation lifetime is shorter than any UTC month.
                 if account is None or account[0] is None:
                     pending = conn.execute(
@@ -2603,7 +3141,8 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                         " WHERE tenant_id=%s AND subject=%s"
                         " AND period=to_char(to_date(%s,'YYYY-MM') - interval '1 month','YYYY-MM')"
                         " AND precharged AND expires_at > %s LIMIT 1",
-                        (tenant_id, scope_subject, period, stamp)).fetchone()
+                        (tenant_id, scope_subject, period, stamp),
+                    ).fetchone()
                     if pending:
                         return scope_subject, True, Decimal(0), Decimal(0), Decimal(0)
             # All callers lock the key/group before the shared scope.
@@ -2611,20 +3150,27 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 key = (tenant_id, subject, period)
                 conn.execute(
                     "INSERT INTO subject_budget_usage(tenant_id,subject,period,updated_at)"
-                    " VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING", key + (int(stamp),))
+                    " VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    key + (int(stamp),),
+                )
                 spent = conn.execute(
                     "SELECT spent_usd FROM subject_budget_usage"
-                    " WHERE tenant_id=%s AND subject=%s AND period=%s FOR UPDATE", key).fetchone()[0]
+                    " WHERE tenant_id=%s AND subject=%s AND period=%s FOR UPDATE",
+                    key,
+                ).fetchone()[0]
                 reserved = Decimal(0)
                 if not subject.startswith("s:"):
                     conn.execute(
                         "UPDATE subject_budget_reservations SET released=TRUE"
                         " WHERE tenant_id=%s AND subject=%s AND period=%s AND NOT released"
-                        " AND expires_at <= %s", key + (stamp,))
+                        " AND expires_at <= %s",
+                        key + (stamp,),
+                    )
                     reserved = conn.execute(
                         "SELECT COALESCE(sum(amount_usd),0) FROM subject_budget_reservations"
                         " WHERE tenant_id=%s AND subject=%s AND period=%s AND NOT released",
-                        key).fetchone()[0]
+                        key,
+                    ).fetchone()[0]
                 if limit is not None:
                     limit = Decimal(str(limit))
                     if fallback is not None and spent + reserved + amount > limit:
@@ -2638,19 +3184,24 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     "INSERT INTO shared_budget_accounts (tenant_id, subject, precharged_usd)"
                     " VALUES (%s,%s,%s) ON CONFLICT (tenant_id, subject) DO UPDATE"
                     " SET precharged_usd=shared_budget_accounts.precharged_usd+EXCLUDED.precharged_usd",
-                    (tenant_id, scope_subject, amount))
+                    (tenant_id, scope_subject, amount),
+                )
             for key, reservation_id, reserved in accepted:
                 tracked = precharge and key[1] == scope_subject
                 conn.execute(
                     "INSERT INTO subject_budget_reservations"
                     "(id,tenant_id,subject,period,amount_usd,expires_at,released,precharged,tracked_scope)"
                     " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (reservation_id,) + key + (amount, stamp + ttl_s, precharge, precharge, tracked))
+                    (reservation_id,)
+                    + key
+                    + (amount, stamp + ttl_s, precharge, precharge, tracked),
+                )
                 updated_reserved = reserved if precharge else reserved + amount
                 conn.execute(
                     "UPDATE subject_budget_usage SET reserved_usd=%s, updated_at=%s,"
                     " spent_usd=spent_usd+%s WHERE tenant_id=%s AND subject=%s AND period=%s",
-                    (updated_reserved, int(stamp), amount if precharge else 0) + key)
+                    (updated_reserved, int(stamp), amount if precharge else 0) + key,
+                )
         return None, True, spent, updated_reserved, amount
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store budget admission failed: %s", exc)
@@ -2658,7 +3209,9 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
 
 
 @_wide
-def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None) -> tuple[bool, bool]:
+def settle_subject_budget(
+    reservation_id: str, cost_usd: float | Decimal | None
+) -> tuple[bool, bool]:
     """Reconcile actual spend once, atomically across all reserved subjects.
 
     Unknown cost keeps the precharge on scoped calls. A failed settlement, or
@@ -2671,20 +3224,25 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None)
             conn.execute("SELECT set_config('statement_timeout', '2000', true)")
             rows = conn.execute(
                 "SELECT id,tenant_id,subject,period,tracked_scope FROM subject_budget_reservations"
-                " WHERE id IN (%s,%s) ORDER BY id COLLATE \"C\"",
-                (reservation_id, f"{reservation_id}:scope")).fetchall()
+                ' WHERE id IN (%s,%s) ORDER BY id COLLATE "C"',
+                (reservation_id, f"{reservation_id}:scope"),
+            ).fetchall()
             if not rows:
                 return False, True
             for _, tenant_id, subject, _, tracked in rows:
                 if tracked:
                     _lock_shared_budget(conn, tenant_id, subject)
             for _, tenant_id, subject, period, _ in rows:
-                conn.execute("SELECT 1 FROM subject_budget_usage WHERE tenant_id=%s AND subject=%s"
-                             " AND period=%s FOR UPDATE", (tenant_id, subject, period))
+                conn.execute(
+                    "SELECT 1 FROM subject_budget_usage WHERE tenant_id=%s AND subject=%s"
+                    " AND period=%s FOR UPDATE",
+                    (tenant_id, subject, period),
+                )
             settled = conn.execute(
                 "DELETE FROM subject_budget_reservations WHERE id IN (%s,%s)"
                 " RETURNING id,tenant_id,subject,period,amount_usd,precharged,tracked_scope",
-                (reservation_id, f"{reservation_id}:scope")).fetchall()
+                (reservation_id, f"{reservation_id}:scope"),
+            ).fetchall()
             for row_id, tenant_id, subject, period, amount, precharged, tracked in settled:
                 key = (tenant_id, subject, period)
                 delta = (cost - amount if cost is not None else 0) if precharged else (cost or 0)
@@ -2692,29 +3250,33 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None)
                     conn.execute(
                         "UPDATE shared_budget_accounts SET replaced_usd=replaced_usd+%s,"
                         " settled_usd=settled_usd+%s WHERE tenant_id=%s AND subject=%s",
-                        (amount, cost, tenant_id, subject))
+                        (amount, cost, tenant_id, subject),
+                    )
                 if precharged and delta > 0 and row_id.endswith(":scope"):
                     _log.warning("shared budget actual cost exceeded the published call ceiling")
                 if precharged:
                     conn.execute(
                         "UPDATE subject_budget_usage SET spent_usd=spent_usd+%s, updated_at=%s"
                         " WHERE tenant_id=%s AND subject=%s AND period=%s",
-                        (delta, int(time.time())) + key)
+                        (delta, int(time.time())) + key,
+                    )
                 else:
                     conn.execute(
                         "UPDATE subject_budget_usage SET spent_usd=spent_usd+%s,"
                         " reserved_usd=(SELECT COALESCE(sum(amount_usd),0) FROM subject_budget_reservations r"
                         "  WHERE r.tenant_id=%s AND r.subject=%s AND r.period=%s AND NOT r.released),"
                         " updated_at=%s WHERE tenant_id=%s AND subject=%s AND period=%s",
-                        (delta,) + key + (int(time.time()),) + key)
+                        (delta,) + key + (int(time.time()),) + key,
+                    )
         return bool(settled), True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store settle_subject_budget failed: %s", exc)
         return False, False
 
 
-def subject_budgets(tenant_id: int, period: str, subjects: list[str], *,
-                    now: "float | None" = None) -> list[dict[str, Any]]:
+def subject_budgets(
+    tenant_id: int, period: str, subjects: list[str], *, now: "float | None" = None
+) -> list[dict[str, Any]]:
     """Spent and live-reserved USD per requested subject for one tenant/period
     (zeros for a subject with no activity). Reserved excludes expired holders
     even before a sweep. Raises on a store error."""
@@ -2722,22 +3284,34 @@ def subject_budgets(tenant_id: int, period: str, subjects: list[str], *,
     subjects = list(dict.fromkeys(str(s) for s in subjects))
     with _get_pool().connection() as conn:
         _set_dashboard_statement_timeout(conn)
-        spent = dict(conn.execute(
-            "SELECT subject, spent_usd FROM subject_budget_usage"
-            " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)",
-            (int(tenant_id), str(period), subjects)).fetchall())
-        reserved = dict(conn.execute(
-            "SELECT subject, sum(amount_usd) FROM subject_budget_reservations"
-            " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)"
-            " AND NOT released AND expires_at > %s GROUP BY subject",
-            (int(tenant_id), str(period), subjects, stamp)).fetchall())
-    return [{"subject": s, "spent_usd": round(float(spent.get(s) or 0.0), 6),
-             "reserved_usd": round(float(reserved.get(s) or 0.0), 6)} for s in subjects]
+        spent = dict(
+            conn.execute(
+                "SELECT subject, spent_usd FROM subject_budget_usage"
+                " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)",
+                (int(tenant_id), str(period), subjects),
+            ).fetchall()
+        )
+        reserved = dict(
+            conn.execute(
+                "SELECT subject, sum(amount_usd) FROM subject_budget_reservations"
+                " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)"
+                " AND NOT released AND expires_at > %s GROUP BY subject",
+                (int(tenant_id), str(period), subjects, stamp),
+            ).fetchall()
+        )
+    return [
+        {
+            "subject": s,
+            "spent_usd": round(float(spent.get(s) or 0.0), 6),
+            "reserved_usd": round(float(reserved.get(s) or 0.0), 6),
+        }
+        for s in subjects
+    ]
 
 
-def policy_backtest_groups(since_ts: "int | None" = None,
-                           caller: "str | None" = None,
-                           limit: int = 50) -> dict[str, Any]:
+def policy_backtest_groups(
+    since_ts: "int | None" = None, caller: "str | None" = None, limit: int = 50
+) -> dict[str, Any]:
     """Top model-family groups for the Σ_pol backtester.
 
     The policy debugger's /x/rank surface ranks candidates by `model_family`.
@@ -2793,8 +3367,20 @@ def policy_backtest_groups(since_ts: "int | None" = None,
         requests_total = 0
         with _get_pool().connection() as conn:
             for row in conn.execute(sql, params + [limit]):
-                family, requests, tin, tout, cost, lat, gtotal, rtotal, \
-                    provider, prequests, pcost, plat = row
+                (
+                    family,
+                    requests,
+                    tin,
+                    tout,
+                    cost,
+                    lat,
+                    gtotal,
+                    rtotal,
+                    provider,
+                    prequests,
+                    pcost,
+                    plat,
+                ) = row
                 groups_total = int(gtotal or 0)
                 requests_total = int(rtotal or 0)
                 family = str(family)
@@ -2833,9 +3419,12 @@ def policy_backtest_groups(since_ts: "int | None" = None,
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store policy_backtest_groups failed: %s", exc)
         return {
-            "groups_total": 0, "groups_shown": 0,
-            "requests_total": 0, "requests_covered": 0,
-            "groups_truncated": 0, "requests_truncated": 0,
+            "groups_total": 0,
+            "groups_shown": 0,
+            "requests_total": 0,
+            "requests_covered": 0,
+            "groups_truncated": 0,
+            "requests_truncated": 0,
             "groups": [],
         }
 
@@ -2859,8 +3448,10 @@ def _rollup_scoped_usage(conn, start: int, end: int, now: int) -> None:
     end = min(end, now // 3600 * 3600)
     if end <= start:
         return
-    conn.execute("DELETE FROM scoped_usage_hours WHERE bucket_start >= %s AND bucket_start < %s",
-                 [start, end])
+    conn.execute(
+        "DELETE FROM scoped_usage_hours WHERE bucket_start >= %s AND bucket_start < %s",
+        [start, end],
+    )
     conn.execute(
         """
         INSERT INTO scoped_usage_hours
@@ -2878,21 +3469,27 @@ def _rollup_scoped_usage(conn, start: int, end: int, now: int) -> None:
           AND routing_summary->>'project_id' IS NOT NULL
           AND routing_summary->>'environment_id' IS NOT NULL
         GROUP BY 1,2,3,4,5,6
-        """, [start, end])
+        """,
+        [start, end],
+    )
     conn.execute(
         "INSERT INTO scoped_usage_coverage SELECT generate_series(%s::bigint, %s::bigint, 3600), %s"
         " ON CONFLICT(bucket_start) DO UPDATE SET updated_at=EXCLUDED.updated_at",
-        [start, end - 3600, now])
+        [start, end - 3600, now],
+    )
 
 
-def scoped_usage_report(caller: str, project_id: int, environment_id: int,
-                        since_ts: int, until_ts: int) -> dict[str, Any]:
+def scoped_usage_report(
+    caller: str, project_id: int, environment_id: int, since_ts: int, until_ts: int
+) -> dict[str, Any]:
     with _get_pool().connection() as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         _set_dashboard_statement_timeout(conn)
         covered, updated_at = conn.execute(
             "SELECT count(*), min(updated_at) FROM scoped_usage_coverage"
-            " WHERE bucket_start >= %s AND bucket_start < %s", [since_ts, until_ts]).fetchone()
+            " WHERE bucket_start >= %s AND bucket_start < %s",
+            [since_ts, until_ts],
+        ).fetchone()
         rows = conn.execute(
             """
             WITH grouped AS (
@@ -2912,8 +3509,17 @@ def scoped_usage_report(caller: str, project_id: int, environment_id: int,
                  ORDER BY label LIMIT %s)
             ) AS limited
             ORDER BY kind, label NULLS FIRST
-            """, [caller, str(project_id), str(environment_id), since_ts, until_ts,
-                  _SCOPED_USAGE_GROUP_LIMIT + 2, _SCOPED_USAGE_GROUP_LIMIT + 1]).fetchall()
+            """,
+            [
+                caller,
+                str(project_id),
+                str(environment_id),
+                since_ts,
+                until_ts,
+                _SCOPED_USAGE_GROUP_LIMIT + 2,
+                _SCOPED_USAGE_GROUP_LIMIT + 1,
+            ],
+        ).fetchall()
     totals = {"requests": 0, "errors": 0, "cost_usd": 0.0}
     providers, routes = [], []
     for kind, label, requests, errors, cost in rows:
@@ -2944,10 +3550,14 @@ def rollup_analytics(start_ts: int, end_ts: int) -> dict[str, Any]:
         raise ValueError("analytics rollup end must be after start")
     with _get_pool().connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", [_ANALYTICS_LOCK_KEY])
-        conn.execute("SELECT set_config('statement_timeout', %s, true)",
-                     [os.getenv("ANALYTICS_ROLLUP_TIMEOUT_MS", "120000")])
-        conn.execute("DELETE FROM analytics_hourly WHERE bucket_start >= %s AND bucket_start < %s",
-                     [start, end])
+        conn.execute(
+            "SELECT set_config('statement_timeout', %s, true)",
+            [os.getenv("ANALYTICS_ROLLUP_TIMEOUT_MS", "120000")],
+        )
+        conn.execute(
+            "DELETE FROM analytics_hourly WHERE bucket_start >= %s AND bucket_start < %s",
+            [start, end],
+        )
         cur = conn.execute(
             "INSERT INTO analytics_hourly("
             " bucket_start,caller,key_prefix,provider_id,model_family,requested_model,served_model_id,status,"
@@ -2968,7 +3578,8 @@ def rollup_analytics(start_ts: int, end_ts: int) -> dict[str, Any]:
             " COALESCE(sum(GREATEST(cost_usd,0)),0)::float8, count(cost_usd), max(ts)"
             " FROM calls WHERE ts >= %s AND ts < %s"
             " GROUP BY 1,2,3,4,5,6,7,8",
-            [start, end])
+            [start, end],
+        )
         rows = cur.rowcount
         now = int(time.time())
         _rollup_scoped_usage(conn, start, end, now)
@@ -2977,7 +3588,9 @@ def rollup_analytics(start_ts: int, end_ts: int) -> dict[str, Any]:
             " VALUES(%s,%s,%s,%s) ON CONFLICT(name) DO UPDATE SET"
             " covered_from=LEAST(analytics_rollup_state.covered_from,EXCLUDED.covered_from),"
             " covered_until=GREATEST(analytics_rollup_state.covered_until,EXCLUDED.covered_until),"
-            " updated_at=EXCLUDED.updated_at", [_ANALYTICS_STATE_NAME, start, end, now])
+            " updated_at=EXCLUDED.updated_at",
+            [_ANALYTICS_STATE_NAME, start, end, now],
+        )
     return {"start": start, "end": end, "rows": int(rows or 0), "updated_at": now}
 
 
@@ -2986,25 +3599,34 @@ def analytics_rollup_state() -> dict[str, Any]:
         with _get_pool().connection() as conn:
             row = conn.execute(
                 "SELECT covered_from,covered_until,updated_at FROM analytics_rollup_state"
-                " WHERE name=%s", [_ANALYTICS_STATE_NAME]).fetchone()
-        return {"covered_from": row[0], "covered_until": row[1],
-                "updated_at": row[2]} if row else {}
+                " WHERE name=%s",
+                [_ANALYTICS_STATE_NAME],
+            ).fetchone()
+        return (
+            {"covered_from": row[0], "covered_until": row[1], "updated_at": row[2]} if row else {}
+        )
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store analytics_rollup_state failed: %s", exc)
         return {}
 
 
-def analytics_aggregate(since_ts: int, caller: str | None = None,
-                        provider: str | None = None,
-                        model_family: str | None = None,
-                        consumer_sha: str | None = None) -> tuple[dict[str, Any], dict[str, Any], bool]:
+def analytics_aggregate(
+    since_ts: int,
+    caller: str | None = None,
+    provider: str | None = None,
+    model_family: str | None = None,
+    consumer_sha: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """Dashboard-shaped counters from hourly rollups, never from raw calls."""
     out = _empty_usage_aggregate()
     try:
         clauses = ["bucket_start >= %s"]
         params: list[Any] = [(int(since_ts) // 3600) * 3600]
-        for column, value in (("caller", caller), ("provider_id", provider),
-                              ("model_family", model_family)):
+        for column, value in (
+            ("caller", caller),
+            ("provider_id", provider),
+            ("model_family", model_family),
+        ):
             if value:
                 clauses.append(f"{column} = %s")
                 params.append(value)
@@ -3012,37 +3634,66 @@ def analytics_aggregate(since_ts: int, caller: str | None = None,
             clauses.append("key_prefix = %s")
             params.append(str(consumer_sha)[:12])
         where = " WHERE " + " AND ".join(clauses)
-        measures = (" COALESCE(sum(requests),0), COALESCE(sum(errors),0),"
-                    " COALESCE(sum(tokens_in),0), COALESCE(sum(tokens_out),0),"
-                    " COALESCE(sum(tokens_total),0), COALESCE(sum(tokens_cached),0),"
-                    " round(COALESCE(sum(cost_usd),0)::numeric,6)::float8,"
-                    " COALESCE(sum(priced),0), max(last_seen)")
+        measures = (
+            " COALESCE(sum(requests),0), COALESCE(sum(errors),0),"
+            " COALESCE(sum(tokens_in),0), COALESCE(sum(tokens_out),0),"
+            " COALESCE(sum(tokens_total),0), COALESCE(sum(tokens_cached),0),"
+            " round(COALESCE(sum(cost_usd),0)::numeric,6)::float8,"
+            " COALESCE(sum(priced),0), max(last_seen)"
+        )
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
-            total = conn.execute("SELECT" + measures + " FROM analytics_hourly" + where,
-                                 params).fetchone()
+            total = conn.execute(
+                "SELECT" + measures + " FROM analytics_hourly" + where, params
+            ).fetchone()
             out["totals"] = _agg_counter(total)
-            for bucket, column in (("by_caller", "caller"), ("by_provider", "provider_id"),
-                                   ("by_model_family", "model_family"),
-                                   ("by_route", "requested_model"),
-                                   ("by_served_model", "served_model_id")):
-                for row in conn.execute("SELECT " + column + "," + measures +
-                                        " FROM analytics_hourly" + where + " GROUP BY " + column,
-                                        params):
+            for bucket, column in (
+                ("by_caller", "caller"),
+                ("by_provider", "provider_id"),
+                ("by_model_family", "model_family"),
+                ("by_route", "requested_model"),
+                ("by_served_model", "served_model_id"),
+            ):
+                for row in conn.execute(
+                    "SELECT "
+                    + column
+                    + ","
+                    + measures
+                    + " FROM analytics_hourly"
+                    + where
+                    + " GROUP BY "
+                    + column,
+                    params,
+                ):
                     out[bucket][str(row[0])] = _agg_counter(row[1:])
             for status, count in conn.execute(
-                    "SELECT status,sum(requests) FROM analytics_hourly" + where +
-                    " GROUP BY status", params):
+                "SELECT status,sum(requests) FROM analytics_hourly" + where + " GROUP BY status",
+                params,
+            ):
                 out["by_status"][str(status)] = int(count)
             for day, *counter in conn.execute(
-                    "SELECT to_char(to_timestamp(bucket_start) AT TIME ZONE 'UTC','YYYY-MM-DD')," +
-                    measures + " FROM analytics_hourly" + where + " GROUP BY 1", params):
+                "SELECT to_char(to_timestamp(bucket_start) AT TIME ZONE 'UTC','YYYY-MM-DD'),"
+                + measures
+                + " FROM analytics_hourly"
+                + where
+                + " GROUP BY 1",
+                params,
+            ):
                 out["by_day"][str(day)] = _agg_counter(tuple(counter))
             state_row = conn.execute(
                 "SELECT covered_from,covered_until,updated_at FROM analytics_rollup_state"
-                " WHERE name=%s", [_ANALYTICS_STATE_NAME]).fetchone()
-        state = {"covered_from": state_row[0], "covered_until": state_row[1],
-                 "updated_at": state_row[2]} if state_row else {}
+                " WHERE name=%s",
+                [_ANALYTICS_STATE_NAME],
+            ).fetchone()
+        state = (
+            {
+                "covered_from": state_row[0],
+                "covered_until": state_row[1],
+                "updated_at": state_row[2],
+            }
+            if state_row
+            else {}
+        )
         return out, state, True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store analytics_aggregate failed: %s", exc)
@@ -3055,8 +3706,8 @@ def consumer_spend_usd(caller: str) -> tuple[float, bool]:
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             row = conn.execute(
-                "SELECT spent_usd FROM consumer_budget_usage WHERE consumer = %s",
-                [caller]).fetchone()
+                "SELECT spent_usd FROM consumer_budget_usage WHERE consumer = %s", [caller]
+            ).fetchone()
             return round(float(row[0] if row else 0.0), 6), True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store consumer_spend_usd failed: %s", exc)
@@ -3069,8 +3720,7 @@ def usage_count(since_ts: "int | None" = None) -> int:
         where, params = _usage_where(since_ts=since_ts)
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
-            return int(conn.execute(
-                f"SELECT count(*) FROM calls{where}", params).fetchone()[0])
+            return int(conn.execute(f"SELECT count(*) FROM calls{where}", params).fetchone()[0])
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_count failed: %s", exc)
         return 0
@@ -3088,27 +3738,39 @@ def usage_provider_stats(since_ts: "int | None" = None) -> dict[str, dict[str, A
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             cur = conn.execute(
-                "SELECT provider_k," + _AGG_MEASURES +
-                f" FROM ({_AGG_INNER}{where}) c GROUP BY provider_k", params)
+                "SELECT provider_k,"
+                + _AGG_MEASURES
+                + f" FROM ({_AGG_INNER}{where}) c GROUP BY provider_k",
+                params,
+            )
             for row in cur.fetchall():
                 out[str(row[0])] = _agg_counter(row[1:])
             cur = conn.execute(
                 "SELECT DISTINCT ON (provider_k) provider_k, ts, status,"
                 " requested_model, model_family"
                 f" FROM ({_AGG_INNER}{where}) c"
-                " ORDER BY provider_k, ts DESC, id DESC", params)
+                " ORDER BY provider_k, ts DESC, id DESC",
+                params,
+            )
             for provider_k, ts, status, route, family in cur.fetchall():
                 item = out.setdefault(str(provider_k), _agg_counter((0,) * 8 + (None,)))
-                item.update({"last_ts": ts, "last_status": status,
-                             "last_route": route, "last_model_family": family})
+                item.update(
+                    {
+                        "last_ts": ts,
+                        "last_status": status,
+                        "last_route": route,
+                        "last_model_family": family,
+                    }
+                )
         return out
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_provider_stats failed: %s", exc)
         return {}
 
 
-def usage_connections(since_ts: "int | None" = None,
-                      caller: "str | None" = None) -> list[dict[str, Any]]:
+def usage_connections(
+    since_ts: "int | None" = None, caller: "str | None" = None
+) -> list[dict[str, Any]]:
     """Per (caller, key prefix) usage rollup in the window (the Connections
     panel): requests/errors/first_seen/last_seen plus the latest event's
     status/route/provider. Fail-soft -> []."""
@@ -3122,31 +3784,38 @@ def usage_connections(since_ts: "int | None" = None,
                 " count(*) FILTER (WHERE COALESCE(status,0) >= 400),"
                 " min(ts), max(ts)"
                 f" FROM ({_AGG_INNER}{where}) c GROUP BY caller_k, prefix_k",
-                params)
+                params,
+            )
             for caller_k, prefix_k, requests, errors, first_seen, last_seen in cur.fetchall():
                 grouped[(str(caller_k), str(prefix_k))] = {
-                    "caller": str(caller_k), "prefix": str(prefix_k),
-                    "requests": int(requests), "errors": int(errors),
-                    "first_seen": int(first_seen), "last_seen": int(last_seen),
-                    "last_status": None, "last_route": None, "last_provider": None}
+                    "caller": str(caller_k),
+                    "prefix": str(prefix_k),
+                    "requests": int(requests),
+                    "errors": int(errors),
+                    "first_seen": int(first_seen),
+                    "last_seen": int(last_seen),
+                    "last_status": None,
+                    "last_route": None,
+                    "last_provider": None,
+                }
             cur = conn.execute(
                 "SELECT DISTINCT ON (caller_k, prefix_k) caller_k, prefix_k,"
                 " status, requested_model, provider_id"
                 f" FROM ({_AGG_INNER}{where}) c"
-                " ORDER BY caller_k, prefix_k, ts DESC, id DESC", params)
+                " ORDER BY caller_k, prefix_k, ts DESC, id DESC",
+                params,
+            )
             for caller_k, prefix_k, status, route, prov in cur.fetchall():
                 item = grouped.get((str(caller_k), str(prefix_k)))
                 if item is not None:
-                    item.update({"last_status": status, "last_route": route,
-                                 "last_provider": prov})
+                    item.update({"last_status": status, "last_route": route, "last_provider": prov})
         return list(grouped.values())
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_connections failed: %s", exc)
         return []
 
 
-def usage_event_ids_present(ids: list[str],
-                            since_ts: "int | None" = None) -> "set[str]":
+def usage_event_ids_present(ids: list[str], since_ts: "int | None" = None) -> "set[str]":
     """Which of these usage_event_ids have already landed in `calls` — lets the
     dashboard fold in ONLY the not-yet-persisted runtime events instead of
     deduping the whole window in Python. `since_ts` (the oldest candidate's ts)
@@ -3159,16 +3828,18 @@ def usage_event_ids_present(ids: list[str],
         where, params = _usage_where(since_ts=since_ts)
         with _get_pool().connection() as conn:
             cur = conn.execute(
-                f"SELECT usage_event_id FROM calls{where}"
-                " AND usage_event_id = ANY(%s)", params + [list(ids)])
+                f"SELECT usage_event_id FROM calls{where} AND usage_event_id = ANY(%s)",
+                params + [list(ids)],
+            )
             return {str(r[0]) for r in cur.fetchall()}
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store usage_event_ids_present failed: %s", exc)
         return set()
 
 
-def backfill_call_costs(prices: "dict[tuple[str, str], dict[str, float]]",
-                        batch_size: int = 1000) -> int:
+def backfill_call_costs(
+    prices: "dict[tuple[str, str], dict[str, float]]", batch_size: int = 1000
+) -> int:
     """One-time (idempotent) cost stamping: price every `calls` row with
     cost_usd IS NULL from the list-price table, exactly as the read-time
     fallback (auth_proxy._cost_for_event) did on every dashboard load — after
@@ -3187,7 +3858,9 @@ def backfill_call_costs(prices: "dict[tuple[str, str], dict[str, float]]",
                     " FROM calls WHERE cost_usd IS NULL AND id > %s"
                     " AND NOT (COALESCE(routing_summary, '{}'::jsonb) ? 'automatic')"
                     " AND cost_basis IS DISTINCT FROM 'unknown_total'"
-                    " ORDER BY id LIMIT %s", (last_id, int(batch_size))).fetchall()
+                    " ORDER BY id LIMIT %s",
+                    (last_id, int(batch_size)),
+                ).fetchall()
                 if not rows:
                     return stamped
                 updates = []
@@ -3195,14 +3868,19 @@ def backfill_call_costs(prices: "dict[tuple[str, str], dict[str, float]]",
                     price = prices.get((str(fam or ""), str(prov or "")))
                     if not price:
                         continue
-                    cost = round((int(tin or 0) / 1_000_000.0) * price["input"]
-                                 + (int(tout or 0) / 1_000_000.0) * price["output"], 6)
+                    cost = round(
+                        (int(tin or 0) / 1_000_000.0) * price["input"]
+                        + (int(tout or 0) / 1_000_000.0) * price["output"],
+                        6,
+                    )
                     updates.append((max(0.0, cost), id_))
                 if updates:
                     conn.cursor().executemany(
                         "UPDATE calls SET cost_usd = %s,"
                         " cost_basis = COALESCE(cost_basis, 'computed')"
-                        " WHERE id = %s AND cost_usd IS NULL", updates)
+                        " WHERE id = %s AND cost_usd IS NULL",
+                        updates,
+                    )
                 stamped += len(updates)
                 last_id = rows[-1][0]
     except Exception as exc:  # noqa: BLE001 — telemetry backfill must never break startup
@@ -3214,8 +3892,10 @@ def insert_login(row: dict[str, Any]) -> None:
     """Append one dashboard login audit record. Fail-soft (audit, never blocks)."""
     try:
         with _get_pool().connection() as conn:
-            conn.execute("INSERT INTO login_history (ts, record) VALUES (%s,%s)",
-                         (int(row.get("ts") or time.time()), json.dumps(row)))
+            conn.execute(
+                "INSERT INTO login_history (ts, record) VALUES (%s,%s)",
+                (int(row.get("ts") or time.time()), json.dumps(row)),
+            )
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store insert_login failed: %s", exc)
 
@@ -3225,8 +3905,8 @@ def recent_logins(limit: int = 100) -> list[dict[str, Any]]:
     try:
         with _get_pool().connection() as conn:
             cur = conn.execute(
-                "SELECT record FROM login_history ORDER BY ts DESC, id DESC LIMIT %s",
-                (int(limit),))
+                "SELECT record FROM login_history ORDER BY ts DESC, id DESC LIMIT %s", (int(limit),)
+            )
             out = []
             for (rec,) in cur.fetchall():
                 try:
@@ -3243,10 +3923,20 @@ def recent_logins(limit: int = 100) -> list[dict[str, Any]]:
 
 # Columns surfaced to the reader, in the row shape sources/antseed expects. The
 # window/housekeeping columns (observed_at/first_seen/fetched_at) stay internal.
-_PEER_OFFER_FIELDS = ("peer_id", "service", "price_in", "price_out",
-                      "price_cached_in", "max_concurrency", "reputation",
-                      "last_seen", "last_reached_at", "protocols", "seller_stake_ants",
-                      "seller_stake_observed_at")
+_PEER_OFFER_FIELDS = (
+    "peer_id",
+    "service",
+    "price_in",
+    "price_out",
+    "price_cached_in",
+    "max_concurrency",
+    "reputation",
+    "last_seen",
+    "last_reached_at",
+    "protocols",
+    "seller_stake_ants",
+    "seller_stake_observed_at",
+)
 
 
 def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
@@ -3258,8 +3948,7 @@ def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
         cutoff = int(time.time() * 1000) - max(0, window_ms)
         cols = ", ".join(_PEER_OFFER_FIELDS)
         with _get_pool().connection() as conn:
-            cur = conn.execute(
-                f"SELECT {cols} FROM peer_offers WHERE observed_at >= %s", (cutoff,))
+            cur = conn.execute(f"SELECT {cols} FROM peer_offers WHERE observed_at >= %s", (cutoff,))
             return [dict(zip(_PEER_OFFER_FIELDS, r)) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001 — market read is best-effort
         _log.warning("host_store peer_offers failed: %s", exc)
@@ -3275,9 +3964,15 @@ def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
 # drained escrow is exactly the state where a stale row reads "funded" and every
 # gate fails OPEN together. Consumers bound the age themselves (the keeper fails
 # closed on it; see sources/antseed.STALE_AFTER_S for the shared bound).
-_BUYER_STATUS_FIELDS = ("pid", "pinned_peer_id", "deposits_available",
-                        "deposits_reserved", "wallet_address", "connection_state",
-                        "fetched_at")
+_BUYER_STATUS_FIELDS = (
+    "pid",
+    "pinned_peer_id",
+    "deposits_available",
+    "deposits_reserved",
+    "wallet_address",
+    "connection_state",
+    "fetched_at",
+)
 
 
 def buyer_status(pid: str) -> "dict[str, Any] | None":
@@ -3291,8 +3986,7 @@ def buyer_status(pid: str) -> "dict[str, Any] | None":
     try:
         cols = ", ".join(_BUYER_STATUS_FIELDS)
         with _get_pool().connection() as conn:
-            cur = conn.execute(
-                f"SELECT {cols} FROM buyer_status WHERE pid = %s", (pid,))
+            cur = conn.execute(f"SELECT {cols} FROM buyer_status WHERE pid = %s", (pid,))
             row = cur.fetchone()
             return dict(zip(_BUYER_STATUS_FIELDS, row)) if row else None
     except Exception as exc:  # noqa: BLE001 — status read is best-effort
@@ -3329,16 +4023,34 @@ WALLET_OP_TERMINAL_OUTCOMES = ("effective", "ineffective", "ok", "failed", "unkn
 # (unmeasurable), which is why they are counted separately by the keeper.
 WALLET_OP_ERROR_OUTCOMES = ("failed", "unknown")
 
-_WALLET_OP_FIELDS = ("id", "ts", "pid", "op", "amount_usdc", "reason",
-                     "pre_available", "post_available", "pre_reserved",
-                     "post_reserved", "outcome", "detail", "updated_at",
-                     "amount_micro_usdc", "pre_available_micro_usdc", "pre_reserved_micro_usdc")
+_WALLET_OP_FIELDS = (
+    "id",
+    "ts",
+    "pid",
+    "op",
+    "amount_usdc",
+    "reason",
+    "pre_available",
+    "post_available",
+    "pre_reserved",
+    "post_reserved",
+    "outcome",
+    "detail",
+    "updated_at",
+    "amount_micro_usdc",
+    "pre_available_micro_usdc",
+    "pre_reserved_micro_usdc",
+)
 
 
-def wallet_op_begin(pid: str, op: str, amount_usdc: "Decimal | None" = None,
-                    reason: "str | None" = None,
-                    pre_available: "float | None" = None,
-                    pre_reserved: "float | None" = None) -> "int | None":
+def wallet_op_begin(
+    pid: str,
+    op: str,
+    amount_usdc: "Decimal | None" = None,
+    reason: "str | None" = None,
+    pre_available: "float | None" = None,
+    pre_reserved: "float | None" = None,
+) -> "int | None":
     """Record the INTENT to run a wallet op and return its row id. Call this
     BEFORE firing the transaction. Returns None when the row could NOT be
     persisted — the caller must then abort: an unlogged on-chain spend is worse
@@ -3355,23 +4067,34 @@ def wallet_op_begin(pid: str, op: str, amount_usdc: "Decimal | None" = None,
                 " pre_available, pre_reserved, outcome, updated_at,"
                 " amount_micro_usdc, pre_available_micro_usdc, pre_reserved_micro_usdc)"
                 " VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s,%s) RETURNING id",
-                (now, pid, op,
-                 float(amount_usdc) if amount_usdc is not None else None,
-                 reason,
-                 float(pre_available) if pre_available is not None else None,
-                 float(pre_reserved) if pre_reserved is not None else None,
-                 now, *(micro_usdc(v) if v is not None else None
-                        for v in (amount_usdc, pre_available, pre_reserved)))).fetchone()
+                (
+                    now,
+                    pid,
+                    op,
+                    float(amount_usdc) if amount_usdc is not None else None,
+                    reason,
+                    float(pre_available) if pre_available is not None else None,
+                    float(pre_reserved) if pre_reserved is not None else None,
+                    now,
+                    *(
+                        micro_usdc(v) if v is not None else None
+                        for v in (amount_usdc, pre_available, pre_reserved)
+                    ),
+                ),
+            ).fetchone()
             return int(row[0]) if row else None
     except Exception as exc:  # noqa: BLE001 — surfaced to the caller as "do not fire"
         _log.warning("host_store wallet_op_begin failed: %s", exc)
         return None
 
 
-def wallet_op_finish(op_id: int, outcome: str,
-                     post_available: "float | None" = None,
-                     detail: "str | None" = None,
-                     post_reserved: "float | None" = None) -> bool:
+def wallet_op_finish(
+    op_id: int,
+    outcome: str,
+    post_available: "float | None" = None,
+    detail: "str | None" = None,
+    post_reserved: "float | None" = None,
+) -> bool:
     """Close out an intent row with its observed outcome. False on a persistence
     failure so the caller can log it; the row then stays `pending` and startup
     reconciliation treats it conservatively (as spent)."""
@@ -3380,11 +4103,15 @@ def wallet_op_finish(op_id: int, outcome: str,
             conn.execute(
                 "UPDATE wallet_ops SET outcome=%s, post_available=%s,"
                 " post_reserved=%s, detail=%s, updated_at=%s WHERE id=%s",
-                (outcome,
-                 float(post_available) if post_available is not None else None,
-                 float(post_reserved) if post_reserved is not None else None,
-                 str(detail)[:2000] if detail is not None else None,
-                 int(time.time()), int(op_id)))
+                (
+                    outcome,
+                    float(post_available) if post_available is not None else None,
+                    float(post_reserved) if post_reserved is not None else None,
+                    str(detail)[:2000] if detail is not None else None,
+                    int(time.time()),
+                    int(op_id),
+                ),
+            )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_op_finish failed: %s", exc)
@@ -3399,12 +4126,13 @@ def wallet_ops_recent(pid: "str | None" = None, limit: int = 50) -> list[dict[st
             if pid is None:
                 cur = conn.execute(
                     f"SELECT {cols} FROM wallet_ops ORDER BY id DESC LIMIT %s",
-                    (max(1, min(int(limit), 1000)),))
+                    (max(1, min(int(limit), 1000)),),
+                )
             else:
                 cur = conn.execute(
-                    f"SELECT {cols} FROM wallet_ops WHERE pid=%s"
-                    " ORDER BY id DESC LIMIT %s",
-                    (pid, max(1, min(int(limit), 1000))))
+                    f"SELECT {cols} FROM wallet_ops WHERE pid=%s ORDER BY id DESC LIMIT %s",
+                    (pid, max(1, min(int(limit), 1000))),
+                )
             return [dict(zip(_WALLET_OP_FIELDS, r)) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_ops_recent failed: %s", exc)
@@ -3417,8 +4145,7 @@ def wallet_ops_open(pid: str, op: "str | None" = None) -> list[dict[str, Any]]:
     Fail-soft -> []."""
     try:
         cols = ", ".join(_WALLET_OP_FIELDS)
-        sql = (f"SELECT {cols} FROM wallet_ops WHERE pid=%s"
-               " AND outcome IN ('pending','fired')")
+        sql = f"SELECT {cols} FROM wallet_ops WHERE pid=%s AND outcome IN ('pending','fired')"
         params: list[Any] = [pid]
         if op is not None:
             sql += " AND op=%s"
@@ -3447,14 +4174,23 @@ def wallet_op_spend_since(pid: str, op: str, since_ts: int) -> dict[str, Any]:
                 " round(amount_usdc::numeric * 1000000))),0), max(ts), count(*)"
                 " FROM wallet_ops WHERE pid=%s AND op=%s AND ts >= %s"
                 f" AND outcome IN ({placeholders})",
-                (pid, op, int(since_ts), *WALLET_OP_SPENT_OUTCOMES)).fetchone()
-        return {"spent_micro_usdc": int(row[0]), "spent_usdc": usdc(int(row[0])),
-                "last_ts": int(row[1]) if row[1] is not None else None,
-                "count": int(row[2] or 0)}
+                (pid, op, int(since_ts), *WALLET_OP_SPENT_OUTCOMES),
+            ).fetchone()
+        return {
+            "spent_micro_usdc": int(row[0]),
+            "spent_usdc": usdc(int(row[0])),
+            "last_ts": int(row[1]) if row[1] is not None else None,
+            "count": int(row[2] or 0),
+        }
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_op_spend_since failed: %s", exc)
-        return {"spent_micro_usdc": None, "spent_usdc": Decimal("Infinity"), "last_ts": now, "count": -1,
-                "unreadable": True}
+        return {
+            "spent_micro_usdc": None,
+            "spent_usdc": Decimal("Infinity"),
+            "last_ts": now,
+            "count": -1,
+            "unreadable": True,
+        }
 
 
 def wallet_ops_settled(pid: str, op: str, limit: int = 2) -> list[dict[str, Any]]:
@@ -3467,7 +4203,8 @@ def wallet_ops_settled(pid: str, op: str, limit: int = 2) -> list[dict[str, Any]
             cur = conn.execute(
                 f"SELECT {cols} FROM wallet_ops WHERE pid=%s AND op=%s"
                 f" AND outcome IN ({placeholders}) ORDER BY id DESC LIMIT %s",
-                (pid, op, *WALLET_OP_SETTLED_OUTCOMES, max(1, min(int(limit), 100))))
+                (pid, op, *WALLET_OP_SETTLED_OUTCOMES, max(1, min(int(limit), 100))),
+            )
             return [dict(zip(_WALLET_OP_FIELDS, r)) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_ops_settled failed: %s", exc)
@@ -3491,8 +4228,8 @@ def wallet_ops_terminal(pid: str, op: str, limit: int = 5) -> list[dict[str, Any
             cur = conn.execute(
                 f"SELECT {cols} FROM wallet_ops WHERE pid=%s AND op=%s"
                 f" AND outcome IN ({placeholders}) ORDER BY id DESC LIMIT %s",
-                (pid, op, *WALLET_OP_TERMINAL_OUTCOMES,
-                 max(1, min(int(limit), 100))))
+                (pid, op, *WALLET_OP_TERMINAL_OUTCOMES, max(1, min(int(limit), 100))),
+            )
             return [dict(zip(_WALLET_OP_FIELDS, r)) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_ops_terminal failed: %s", exc)
@@ -3516,7 +4253,9 @@ def wallet_ops_last_ts(pid: str, ops: "tuple[str, ...]") -> "int | None":
         with _get_pool().connection() as conn:
             row = conn.execute(
                 f"SELECT max(ts) FROM wallet_ops WHERE pid=%s AND op IN ({placeholders})"
-                " AND outcome <> 'halted'", (pid, *ops)).fetchone()
+                " AND outcome <> 'halted'",
+                (pid, *ops),
+            ).fetchone()
         return int(row[0]) if row and row[0] is not None else None
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_ops_last_ts failed: %s", exc)
@@ -3540,13 +4279,12 @@ def wallet_halt(pid: str, kind: str, reason: str) -> bool:
                 " SELECT %s,%s,%s,%s,'halted',%s WHERE NOT EXISTS ("
                 "  SELECT 1 FROM wallet_ops WHERE pid=%s AND op=%s"
                 "  AND outcome='halted')",
-                (now, pid, f"halt:{kind}", str(reason)[:2000], now,
-                 pid, f"halt:{kind}"))
+                (now, pid, f"halt:{kind}", str(reason)[:2000], now, pid, f"halt:{kind}"),
+            )
         return True
     except Exception as exc:  # noqa: BLE001 — the caller must not claim a halt it
         # could not write; an unpersisted halt evaporates on the next restart.
-        _log.error("host_store wallet_halt FAILED to persist for %s/%s: %s",
-                   pid, kind, exc)
+        _log.error("host_store wallet_halt FAILED to persist for %s/%s: %s", pid, kind, exc)
         return False
 
 
@@ -3556,8 +4294,9 @@ def wallet_halted(pid: str, kind: str) -> bool:
     try:
         with _get_pool().connection() as conn:
             row = conn.execute(
-                "SELECT 1 FROM wallet_ops WHERE pid=%s AND op=%s"
-                " AND outcome='halted' LIMIT 1", (pid, f"halt:{kind}")).fetchone()
+                "SELECT 1 FROM wallet_ops WHERE pid=%s AND op=%s AND outcome='halted' LIMIT 1",
+                (pid, f"halt:{kind}"),
+            ).fetchone()
         return row is not None
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_halted failed (treating as halted): %s", exc)
@@ -3569,8 +4308,10 @@ def wallet_clear_halt(pid: str, kind: str) -> bool:
     keeper — a breaker that re-arms itself is not a breaker."""
     try:
         with _get_pool().connection() as conn:
-            conn.execute("DELETE FROM wallet_ops WHERE pid=%s AND op=%s"
-                         " AND outcome='halted'", (pid, f"halt:{kind}"))
+            conn.execute(
+                "DELETE FROM wallet_ops WHERE pid=%s AND op=%s AND outcome='halted'",
+                (pid, f"halt:{kind}"),
+            )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store wallet_clear_halt failed: %s", exc)
@@ -3579,8 +4320,7 @@ def wallet_clear_halt(pid: str, kind: str) -> bool:
 
 # ---- provider_prices (direct-provider list prices; written by sources/official_pricing) ----
 
-_PROVIDER_PRICE_FIELDS = ("provider_id", "model_family", "price_in",
-                         "price_out", "price_cached_in")
+_PROVIDER_PRICE_FIELDS = ("provider_id", "model_family", "price_in", "price_out", "price_cached_in")
 
 
 def get_provider_prices(provider_id: "str | None" = None) -> list[dict[str, Any]]:
@@ -3594,8 +4334,8 @@ def get_provider_prices(provider_id: "str | None" = None) -> list[dict[str, Any]
                 cur = conn.execute(f"SELECT {cols} FROM provider_prices")
             else:
                 cur = conn.execute(
-                    f"SELECT {cols} FROM provider_prices WHERE provider_id = %s",
-                    (provider_id,))
+                    f"SELECT {cols} FROM provider_prices WHERE provider_id = %s", (provider_id,)
+                )
             return [dict(zip(_PROVIDER_PRICE_FIELDS, r)) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001 — price read is best-effort
         _log.warning("host_store get_provider_prices failed: %s", exc)
@@ -3608,9 +4348,17 @@ def set_provider_prices(rows: list[dict[str, Any]]) -> bool:
     Returns False on a persistence failure so the source can log it."""
     try:
         now = int(time.time())
-        values = [(r["provider_id"], r["model_family"], r.get("price_in"),
-                   r.get("price_out"), r.get("price_cached_in"), now)
-                  for r in (rows or [])]
+        values = [
+            (
+                r["provider_id"],
+                r["model_family"],
+                r.get("price_in"),
+                r.get("price_out"),
+                r.get("price_cached_in"),
+                now,
+            )
+            for r in (rows or [])
+        ]
         if not values:
             return True
         with _get_pool().connection() as conn:
@@ -3620,7 +4368,9 @@ def set_provider_prices(rows: list[dict[str, Any]]) -> bool:
                 " ON CONFLICT (provider_id, model_family) DO UPDATE SET"
                 " price_in=EXCLUDED.price_in, price_out=EXCLUDED.price_out,"
                 " price_cached_in=EXCLUDED.price_cached_in,"
-                " updated_at=EXCLUDED.updated_at", values)
+                " updated_at=EXCLUDED.updated_at",
+                values,
+            )
         return True
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store set_provider_prices failed: %s", exc)
@@ -3651,20 +4401,26 @@ def truncate_all_for_tests() -> None:
     _route_outcome_q.join()
     _provider_outcome_q.join()
     with _get_pool().connection() as conn:
-        conn.execute("TRUNCATE calls, ingress_refusals, route_outcome_hours, settings_overrides, provider_overlays,"
-                     " provider_facts, provider_funding, provider_relays,"
-                     " consumer_keys, consumer_key_digests, consumer_rate_buckets, connection_check_limits,"
-                     " provider_daily_spend,"
-                     " peer_concurrency_leases,"
-                     " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, route_observations,"
-                     " login_history, provider_prices, wallet_ops,"
-                     " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
-                     " request_allowance_periods, request_allowance_reservations")
+        conn.execute(
+            "TRUNCATE calls, ingress_refusals, route_outcome_hours, settings_overrides, provider_overlays,"
+            " provider_facts, provider_funding, provider_relays,"
+            " consumer_keys, consumer_key_digests, consumer_rate_buckets, connection_check_limits,"
+            " provider_daily_spend,"
+            " peer_concurrency_leases,"
+            " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
+            " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, route_observations,"
+            " login_history, provider_prices, wallet_ops,"
+            " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
+            " request_allowance_periods, request_allowance_reservations"
+        )
 
 
-def key_usage_rows(consumer_sha: str, since_ts: "int | None" = None,
-                   caller: "str | None" = None, limit: int = 20_000) -> list[dict[str, Any]]:
+def key_usage_rows(
+    consumer_sha: str,
+    since_ts: "int | None" = None,
+    caller: "str | None" = None,
+    limit: int = 20_000,
+) -> list[dict[str, Any]]:
     """One key's usage rows for the consumer-facing /v1/usage: filtered by
     consumer_sha IN SQL (idx_calls_consumer), newest `limit` in the window, under
     the dashboard statement timeout — never the caller's whole 30-day history
@@ -3674,8 +4430,9 @@ def key_usage_rows(consumer_sha: str, since_ts: "int | None" = None,
         with _get_pool().connection() as conn:
             _set_dashboard_statement_timeout(conn)
             cur = conn.execute(
-                f"SELECT {_USAGE_SELECT} FROM calls{where}"
-                " ORDER BY ts DESC, id ASC LIMIT %s", params + [max(1, int(limit))])
+                f"SELECT {_USAGE_SELECT} FROM calls{where} ORDER BY ts DESC, id ASC LIMIT %s",
+                params + [max(1, int(limit))],
+            )
             return [_map_usage_row(r) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         _log.warning("host_store key_usage_rows failed: %s", exc)

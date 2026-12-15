@@ -3,6 +3,7 @@ Codex observability: the dashboard's codex panel surfaces request/error counts
 (ingress stats) + live quota and scarcity-price state (router /x/runtime), so
 the codex provider shows what the others' rows show.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -29,9 +30,16 @@ def test_codex_activity_assembles_counts_and_quota(monkeypatch):
         c["tokens_total"] = 1234
 
     async def fake_rt():
-        return {"balances": {"openai": {"kind": "quota_window", "value": 0.4,
-                "detail": {"recent_429_count": 3, "events": 12}}},
-                "ema_metrics": {"openai|gpt-5.5": {"price_in": 2.5}}}
+        return {
+            "balances": {
+                "openai": {
+                    "kind": "quota_window",
+                    "value": 0.4,
+                    "detail": {"recent_429_count": 3, "events": 12},
+                }
+            },
+            "ema_metrics": {"openai|gpt-5.5": {"price_in": 2.5}},
+        }
 
     monkeypatch.setattr(auth_proxy, "_fetch_router_runtime", fake_rt)
     monkeypatch.setattr(auth_proxy, "_codex_provider_id", lambda: "openai")
@@ -40,7 +48,7 @@ def test_codex_activity_assembles_counts_and_quota(monkeypatch):
     assert a["provider"] == "openai"
     assert a["requests"] == 10 and a["errors"] == 2
     assert a["error_rate"] == 0.2 and a["tokens_total"] == 1234
-    assert a["used_percent"] == 40.0          # 0.4 fraction → percent
+    assert a["used_percent"] == 40.0  # 0.4 fraction → percent
     assert a["recent_429"] == 3 and a["events"] == 12
     assert a["scarcity_price_in"] == 2.5
     auth_proxy._reset_stats_for_tests()

@@ -1,4 +1,5 @@
 """Cross-replica admission and per-pod overload behavior."""
+
 from __future__ import annotations
 
 import asyncio
@@ -35,24 +36,41 @@ def test_background_ledger_preserves_cost_provenance(host_store_clean, monkeypat
     ]
     now = int(time.time())
     for offset, (cost, basis, provider, _) in enumerate(rows):
-        store.insert_call_async({"caller": "cost-test", "ts": now + offset,
-                                 "cost_usd": cost, "cost_basis": basis, "provider": provider})
-    store.insert_call_async({"caller": "cost-test", "ts": now + len(rows),
-                             "cost_basis": "unknown_total", "provider": "codex",
-                             "winning_inference_cost_usd": 0.0,
-                             "winning_inference_cost_basis": "subscription",
-                             "usage_cost_details": {"credential_origin": "managed",
-                                                    "decision_provider": "openrouter",
-                                                    "decision_cost_usd": 0.0,
-                                                    "decision_cost_basis": "reported",
-                                                    "decision_credential_origin": "tenant"}})
+        store.insert_call_async(
+            {
+                "caller": "cost-test",
+                "ts": now + offset,
+                "cost_usd": cost,
+                "cost_basis": basis,
+                "provider": provider,
+            }
+        )
+    store.insert_call_async(
+        {
+            "caller": "cost-test",
+            "ts": now + len(rows),
+            "cost_basis": "unknown_total",
+            "provider": "codex",
+            "winning_inference_cost_usd": 0.0,
+            "winning_inference_cost_basis": "subscription",
+            "usage_cost_details": {
+                "credential_origin": "managed",
+                "decision_provider": "openrouter",
+                "decision_cost_usd": 0.0,
+                "decision_cost_basis": "reported",
+                "decision_credential_origin": "tenant",
+            },
+        }
+    )
     store._write_q.join()
     usage = store.usage_rows(caller="cost-test")
     assert [(row["cost_usd"], row["cost_source"]) for row in usage] == [
-        (cost, source) for cost, _, _, source in rows] + [(None, "none")]
+        (cost, source) for cost, _, _, source in rows
+    ] + [(None, "none")]
     exported = store.usage_export("cost-test", now=now + 3600)["rows"]
     assert [(row["cost_usd"], row["cost_basis"], row["cost_source"]) for row in exported] == [
-        (cost, basis, source) for cost, basis, _, source in rows] + [(None, "unknown_total", "none")]
+        (cost, basis, source) for cost, basis, _, source in rows
+    ] + [(None, "unknown_total", "none")]
     assert exported[-1]["winning_inference_cost_usd"] == 0.0
     assert exported[-1]["winning_inference_cost_basis"] == "subscription"
     assert exported[-1]["credential_origin"] == "managed"
@@ -65,15 +83,24 @@ def test_background_ledger_preserves_cost_provenance(host_store_clean, monkeypat
 def test_background_ledger_exports_served_model_and_latency(host_store_clean, monkeypatch):
     store = host_store_clean
     monkeypatch.setattr(store, "_SYNC_WRITES", False)
-    store.insert_call_async({"caller": "metadata-test", "requested_model": "route:default",
-                             "served_model_id": "provider/model-v2", "latency_ms": 0.0})
-    store.insert_call_async({"caller": "metadata-test", "requested_model": "route:default",
-                             "status": 500})
+    store.insert_call_async(
+        {
+            "caller": "metadata-test",
+            "requested_model": "route:default",
+            "served_model_id": "provider/model-v2",
+            "latency_ms": 0.0,
+        }
+    )
+    store.insert_call_async(
+        {"caller": "metadata-test", "requested_model": "route:default", "status": 500}
+    )
     store._write_q.join()
 
     rows = store.usage_export("metadata-test", now=time.time() + 3600)["rows"]
     assert [(row["served_model_id"], row["latency_ms"]) for row in rows] == [
-        ("provider/model-v2", 0.0), (None, None)]
+        ("provider/model-v2", 0.0),
+        (None, None),
+    ]
 
 
 def test_background_ledger_preserves_applied_rates(host_store_clean, monkeypatch):
@@ -101,8 +128,7 @@ def test_usage_key_groups_respect_retention_before_pruning(host_store_clean, mon
 
     monkeypatch.setattr(store, "_RETENTION_DAYS", 1)
     groups = store.usage_groups("key", caller="retention")
-    assert [(group["key"], group["last_call_ts"]) for group in groups] == [
-        (retained_key, now - 60)]
+    assert [(group["key"], group["last_call_ts"]) for group in groups] == [(retained_key, now - 60)]
 
 
 def test_dashboard_issued_digest_resolves_without_local_key(host_store_clean):
@@ -114,9 +140,14 @@ def test_dashboard_issued_digest_resolves_without_local_key(host_store_clean):
         auth_proxy.CALLER_KEYS.clear()
         auth_proxy.CALLER_KEY_HASHES.clear()
         assert host_store.set_consumer_keys(
-            {"shared": {"status": "active", "keys": [{
-                "sha256_prefix": digest[:12], "status": "active"}]}},
-            key_digests={digest: "shared"})
+            {
+                "shared": {
+                    "status": "active",
+                    "keys": [{"sha256_prefix": digest[:12], "status": "active"}],
+                }
+            },
+            key_digests={digest: "shared"},
+        )
 
         decision = auth_proxy._caller_auth(token)
         assert decision["ok"] is True
@@ -164,11 +195,14 @@ async def test_capacity_queue_is_bounded_and_releases(monkeypatch):
     assert auth_proxy._pending_requests == 0
 
 
-@pytest.mark.parametrize("method,path", [
-    ("GET", "/v1/usage"),
-    ("GET", "/v1/session/example"),
-    ("POST", "/v1/chat/completions"),
-])
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/v1/usage"),
+        ("GET", "/v1/session/example"),
+        ("POST", "/v1/chat/completions"),
+    ],
+)
 @pytest.mark.parametrize("with_guidance", [False, True])
 def test_caller_rate_limit_reuses_resolved_metadata(monkeypatch, method, path, with_guidance):
     resolver = auth_proxy.control_plane_client
@@ -179,13 +213,23 @@ def test_caller_rate_limit_reuses_resolved_metadata(monkeypatch, method, path, w
     monkeypatch.setattr(auth_proxy, "CALLER_KEY_HASHES", {})
     monkeypatch.setattr(auth_proxy, "_client", object())
     monkeypatch.setattr(auth_proxy, "_record_reject", lambda **kwargs: None)
-    payload = {"active": True, "consumer": "limited", "tenant_id": 7,
-               "rate_per_min": 60, "burst": 10}
-    expected = {"message": "caller rate limit exceeded", "type": "rate_limit_error",
-                "code": "caller_rate_limit"}
+    payload = {
+        "active": True,
+        "consumer": "limited",
+        "tenant_id": 7,
+        "rate_per_min": 60,
+        "burst": 10,
+    }
+    expected = {
+        "message": "caller rate limit exceeded",
+        "type": "rate_limit_error",
+        "code": "caller_rate_limit",
+    }
     if with_guidance:
-        payload.update(rate_limit_guidance="Reduce request frequency.",
-                       rate_limit_help_url="https://example.com/limits")
+        payload.update(
+            rate_limit_guidance="Reduce request frequency.",
+            rate_limit_help_url="https://example.com/limits",
+        )
         expected.update(guidance="Reduce request frequency.", help_url="https://example.com/limits")
 
     lookups = []
@@ -206,7 +250,8 @@ def test_caller_rate_limit_reuses_resolved_metadata(monkeypatch, method, path, w
     monkeypatch.setattr(host_store, "consume_rate_token", consume)
     body = {"json": {"model": "route:production"}} if method == "POST" else {}
     response = TestClient(auth_proxy.app).request(
-        method, path, headers={"Authorization": "Bearer limited"}, **body)
+        method, path, headers={"Authorization": "Bearer limited"}, **body
+    )
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "2"
@@ -215,13 +260,18 @@ def test_caller_rate_limit_reuses_resolved_metadata(monkeypatch, method, path, w
 
 
 def test_proxy_sheds_excess_load_with_retry_after(monkeypatch):
-    monkeypatch.setattr(auth_proxy, "_caller_auth", lambda _token: {
-        "ok": True, "caller": "load", "digest": "a" * 64,
-        "meta": {"status": "active"}})
     monkeypatch.setattr(
-        auth_proxy, "_route_allowed", lambda _caller, _route, _meta=None: True)
-    monkeypatch.setattr(
-        auth_proxy, "_rate_ok", lambda _caller, _meta=None: (True, True, 0.0))
+        auth_proxy,
+        "_caller_auth",
+        lambda _token: {
+            "ok": True,
+            "caller": "load",
+            "digest": "a" * 64,
+            "meta": {"status": "active"},
+        },
+    )
+    monkeypatch.setattr(auth_proxy, "_route_allowed", lambda _caller, _route, _meta=None: True)
+    monkeypatch.setattr(auth_proxy, "_rate_ok", lambda _caller, _meta=None: (True, True, 0.0))
     monkeypatch.setattr(auth_proxy, "_client", object())
     monkeypatch.setattr(auth_proxy, "MAX_PENDING_REQUESTS", 0)
     monkeypatch.setattr(auth_proxy, "CAPACITY_QUEUE_TIMEOUT_S", 2.0)
@@ -232,7 +282,8 @@ def test_proxy_sheds_excess_load_with_retry_after(monkeypatch):
     response = TestClient(auth_proxy.app).post(
         "/v1/chat/completions",
         headers={"Authorization": "Bearer load"},
-        json={"model": "profile:default", "messages": []})
+        json={"model": "profile:default", "messages": []},
+    )
     assert response.status_code == 503
     assert response.headers["retry-after"] == "2"
     assert response.json()["error"]["code"] == "router_overloaded"
@@ -255,7 +306,6 @@ def test_prometheus_surface_has_autoscaling_and_availability_metrics(monkeypatch
     assert 'llm_router_requests_total{status="200"}' in response.text
     assert 'llm_router_rejections_total{reason="router_overloaded"}' in response.text
     assert 'llm_router_store_errors_total{kind="rate_limit"}' in response.text
-
 
 
 def test_fact_policy_adds_no_database_queries(host_store_clean, monkeypatch):
@@ -357,7 +407,9 @@ def tenant_allowance_route(host_store_clean, monkeypatch):
         if "/routes/" in url:
             import httpx
 
-            return httpx.Response(200, request=response.request, json={**response.json(), **metadata})
+            return httpx.Response(
+                200, request=response.request, json={**response.json(), **metadata}
+            )
         return response
 
     monkeypatch.setattr(cp, "get", get_with_allowance)
@@ -374,6 +426,7 @@ def test_failed_upstream_releases_tenant_slot(tenant_allowance_route, failure, m
     if failure == "http":
         monkeypatch.setattr(_FakeUpstreamResp, "status_code", 502)
     else:
+
         async def stream(_self):
             if failure == "chat_stream":
                 yield b'data: {"error":{"message":"failed"}}\n\n'
@@ -396,7 +449,8 @@ def test_failed_upstream_releases_tenant_slot(tenant_allowance_route, failure, m
 
 @pytest.mark.parametrize("subject", [None, "k:42"])
 def test_exhausted_tenant_allowance_is_reported_in_refusal_feed(
-        tenant_allowance_route, subject, monkeypatch):
+    tenant_allowance_route, subject, monkeypatch
+):
     from test_auth_proxy_control_plane import _post_chat, _upstream
 
     if subject is not None:
@@ -416,17 +470,20 @@ def test_exhausted_tenant_allowance_is_reported_in_refusal_feed(
     headers = {"x-internal-secret": "local-test"}
     response = reader.get("/internal/usage/refusals", params=params, headers=headers)
     assert response.status_code == 200
-    assert [(group["subject"], group["reason"], group["count"])
-            for group in response.json()["groups"]] == [(subject, "request_allowance_exhausted", 1)]
-    other_tenant = reader.get("/internal/usage/refusals", params={**params, "tenant_id": 8},
-                              headers=headers)
+    assert [
+        (group["subject"], group["reason"], group["count"]) for group in response.json()["groups"]
+    ] == [(subject, "request_allowance_exhausted", 1)]
+    other_tenant = reader.get(
+        "/internal/usage/refusals", params={**params, "tenant_id": 8}, headers=headers
+    )
     assert other_tenant.status_code == 200
     assert other_tenant.json()["groups"] == []
 
 
 @pytest.mark.parametrize("enabled,include_allowance", [(False, True), (True, False), (True, True)])
 def test_tenant_allowance_only_checks_store_when_configured(
-        tenant_allowance_route, enabled, include_allowance, monkeypatch):
+    tenant_allowance_route, enabled, include_allowance, monkeypatch
+):
     from test_auth_proxy_control_plane import _post_chat, _upstream
 
     upstream = _upstream(monkeypatch)
@@ -481,13 +538,33 @@ def test_scoped_usage_report_against_one_million_calls(host_store_clean):
                         THEN '{"project_id":"1","environment_id":"2","route":"route:default","no_candidates":true}'::jsonb
                         ELSE '{"project_id":"1","environment_id":"2"}'::jsonb END
             FROM generate_series(1, 1000000) AS rows(i)
-            """, [start])
-    store.insert_call({"ts": start, "caller": "report", "cost_usd": 12,
-                       "decision_trace": {"project_id": 9, "environment_id": 2}})
-    store.insert_call({"ts": start, "caller": "report", "cost_usd": 12,
-                       "decision_trace": {"project_id": 1, "environment_id": 9}})
-    store.insert_call({"ts": end, "caller": "report", "cost_usd": 12,
-                       "decision_trace": {"project_id": 1, "environment_id": 2}})
+            """,
+            [start],
+        )
+    store.insert_call(
+        {
+            "ts": start,
+            "caller": "report",
+            "cost_usd": 12,
+            "decision_trace": {"project_id": 9, "environment_id": 2},
+        }
+    )
+    store.insert_call(
+        {
+            "ts": start,
+            "caller": "report",
+            "cost_usd": 12,
+            "decision_trace": {"project_id": 1, "environment_id": 9},
+        }
+    )
+    store.insert_call(
+        {
+            "ts": end,
+            "caller": "report",
+            "cost_usd": 12,
+            "decision_trace": {"project_id": 1, "environment_id": 2},
+        }
+    )
     store.rollup_analytics(start, end)
 
     with store._get_pool().connection() as conn:
@@ -496,7 +573,8 @@ def test_scoped_usage_report_against_one_million_calls(host_store_clean):
             "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM scoped_usage_hours"
             " WHERE caller = %s AND project_id = %s AND environment_id = %s"
             " AND bucket_start >= %s AND bucket_start < %s",
-            ["report", "1", "2", start, end]).fetchone()[0][0]["Plan"]
+            ["report", "1", "2", start, end],
+        ).fetchone()[0][0]["Plan"]
     assert "scoped_usage_hours_pkey" in str(plan)
     assert plan["Actual Rows"] == 3
 
@@ -557,19 +635,25 @@ def spend_host(monkeypatch):
     from llm_router_host import LLMRouterHost
 
     monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "bedrock")
-    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/managed.lua", env={
-        "CUSTOM_CLOUD_SECRET": "fixture",
-        "ROUTER_PROVIDER_DAILY_SPEND": (
-            '{"bedrock":{"daily_usd":"0.10","max_attempt_usd":"0.10",'
-            '"provider_ids":["bedrock","custom_cloud"]}}'),
-    })
+    host = LLMRouterHost(
+        ROOT / "core/router.lua",
+        ROOT / "tests/fixtures/managed.lua",
+        env={
+            "CUSTOM_CLOUD_SECRET": "fixture",
+            "ROUTER_PROVIDER_DAILY_SPEND": (
+                '{"bedrock":{"daily_usd":"0.10","max_attempt_usd":"0.10",'
+                '"provider_ids":["bedrock","custom_cloud"]}}'
+            ),
+        },
+    )
     host.init()
     return host
 
 
 @pytest.mark.asyncio
 async def test_provider_daily_spend_covers_concurrent_streams_and_tenant_calls(
-        host_store_clean, spend_host, monkeypatch):
+    host_store_clean, spend_host, monkeypatch
+):
     from decimal import Decimal
     from saas_routes import compile_intent
 
@@ -589,11 +673,16 @@ async def test_provider_daily_spend_covers_concurrent_streams_and_tenant_calls(
         return {"ok": True, "response": {"text": "fallback"}}
 
     spend_host.set_async_call_hook(buffered)
-    tenants = [spend_host.for_tenant(tenant_id, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["bedrock"])
-               for tenant_id in (1, 2)]
-    contract = {"policy_ir": compile_intent({
-        "targets": ["bedrock|shared-model", "custom_cloud|shared-model"]}),
-        "messages": [{"role": "user", "content": "test"}]}
+    tenants = [
+        spend_host.for_tenant(tenant_id, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["bedrock"])
+        for tenant_id in (1, 2)
+    ]
+    contract = {
+        "policy_ir": compile_intent(
+            {"targets": ["bedrock|shared-model", "custom_cloud|shared-model"]}
+        ),
+        "messages": [{"role": "user", "content": "test"}],
+    }
     first = asyncio.create_task(tenants[0].execute_async(contract, call_override=stream))
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -604,14 +693,18 @@ async def test_provider_daily_spend_covers_concurrent_streams_and_tenant_calls(
         # The second tenant's own credential can still serve the fallback.
         second = await tenants[1].execute_async(contract)
         assert second["chosen"]["provider_id"] == "custom_cloud"
-        assert any(event.get("reason") == "provider_spend_denied"
-                   for event in second["trace"]["decision_path"])
+        assert any(
+            event.get("reason") == "provider_spend_denied"
+            for event in second["trace"]["decision_path"]
+        )
         assert dispatches == ["bedrock", "custom_cloud"]
     finally:
         finish.set()
         result = await first
     assert result["ok"]
-    state = host_store_clean.provider_spend_state("bedrock", *spend_host.provider_spend_limit("bedrock"))
+    state = host_store_clean.provider_spend_state(
+        "bedrock", *spend_host.provider_spend_limit("bedrock")
+    )
     assert Decimal(state["committed_usd"]) == Decimal("0.025")
 
 
@@ -651,8 +744,13 @@ async def test_provider_daily_spend_falls_back_when_store_is_unavailable(spend_h
     monkeypatch.setattr(host_store, "reserve_provider_spend", unavailable)
     spend_host.set_async_call_hook(buffered)
     tenant = spend_host.for_tenant(1, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["bedrock"])
-    result = await tenant.execute_async({"policy_ir": compile_intent({
-        "targets": ["bedrock|shared-model", "custom_cloud|shared-model"]})})
+    result = await tenant.execute_async(
+        {
+            "policy_ir": compile_intent(
+                {"targets": ["bedrock|shared-model", "custom_cloud|shared-model"]}
+            )
+        }
+    )
     assert result["chosen"]["provider_id"] == "custom_cloud"
 
 
@@ -681,8 +779,16 @@ def _run_budget_replica(tenant, replica, barrier, results):
     def call(index):
         reservation = f"{replica}-{index}"
         rejected, ok, _, _ = host_store.reserve_scoped_budget(
-            tenant, f"k:{replica + 1}", "2030-01", Decimal("20"),
-            "common", Decimal("1.00"), Decimal("0.05"), reservation, 900)
+            tenant,
+            f"k:{replica + 1}",
+            "2030-01",
+            Decimal("20"),
+            "common",
+            Decimal("1.00"),
+            Decimal("0.05"),
+            reservation,
+            900,
+        )
         if not ok or rejected:
             return ok, rejected, False
         return ok, rejected, host_store.settle_subject_budget(reservation, 0.04) == (True, True)
@@ -700,8 +806,10 @@ def test_shared_budget_actual_spend_under_parallel_replicas(host_store_clean):
     ctx = get_context("spawn")
     results = ctx.Queue()
     barrier = ctx.Barrier(2)
-    replicas = [ctx.Process(target=_run_budget_replica, args=(81, replica, barrier, results))
-                for replica in range(2)]
+    replicas = [
+        ctx.Process(target=_run_budget_replica, args=(81, replica, barrier, results))
+        for replica in range(2)
+    ]
     for replica in replicas:
         replica.start()
     try:
@@ -719,7 +827,9 @@ def test_shared_budget_actual_spend_under_parallel_replicas(host_store_clean):
     by_replica = host_store_clean.subject_budgets(81, "2030-01", keys)
     assert 20 <= count <= 24
     assert by_replica[2]["spent_usd"] == pytest.approx(count * 0.04)
-    assert by_replica[2]["spent_usd"] == pytest.approx(sum(row["spent_usd"] for row in by_replica[:2]))
+    assert by_replica[2]["spent_usd"] == pytest.approx(
+        sum(row["spent_usd"] for row in by_replica[:2])
+    )
     assert all(row["reserved_usd"] == 0 for row in by_replica)
 
 
@@ -751,8 +861,8 @@ def test_shared_allowance_reconciles_across_months(host_store_clean, monkeypatch
 
     def reserve(period, reservation):
         return store.reserve_scoped_budget(
-            81, "k:1", period, ceiling * 2, "common", Decimal("1"),
-            ceiling, reservation, 900)[:2]
+            81, "k:1", period, ceiling * 2, "common", Decimal("1"), ceiling, reservation, 900
+        )[:2]
 
     assert reserve("2030-12", "known") == (None, True)
     assert reserve("2030-12", "unknown") == (None, True)
@@ -773,7 +883,10 @@ def test_shared_allowance_reconciles_across_months(host_store_clean, monkeypatch
     assert Decimal(state["settled_usd"]) == Decimal("0.000000000001")
     assert Decimal(state["committed_usd"]) == Decimal("0.080000000003")
     change = (state["revision"], ceiling * 3, Decimal("-0.000000000001"), None)
-    assert Decimal(store.shared_budget_account(81, "common", change=change)["committed_usd"]) == ceiling * 2
+    assert (
+        Decimal(store.shared_budget_account(81, "common", change=change)["committed_usd"])
+        == ceiling * 2
+    )
     assert store.shared_budget_account(81, "common", change=change) is None
     assert reserve("2031-01", "after-correction") == (None, True)
     assert Decimal(store.shared_budget_account(82, "common")["committed_usd"]) == 0
@@ -790,14 +903,13 @@ def test_shared_allowance_changes_and_admission_serialize(host_store_clean):
 
     def pause(correction):
         ready.wait(timeout=5)
-        return store.shared_budget_account(81, "common",
-                                           change=(1, Decimal("0"), correction, None))
+        return store.shared_budget_account(81, "common", change=(1, Decimal("0"), correction, None))
 
     def reserve():
         ready.wait(timeout=5)
         return store.reserve_scoped_budget(
-            81, "k:1", "2031-01", None, "common", Decimal("1"),
-            Decimal("0.10"), "racing", 900)
+            81, "k:1", "2031-01", None, "common", Decimal("1"), Decimal("0.10"), "racing", 900
+        )
 
     with ThreadPoolExecutor(3) as replicas:
         first = replicas.submit(pause, Decimal("0.01"))
@@ -820,28 +932,45 @@ def test_shared_budget_records_full_cost_if_published_ceiling_is_low(host_store_
     store = host_store_clean
     period = "2030-01"
     assert store.reserve_scoped_budget(
-        81, "k:1", period, Decimal("1"), "common", Decimal("0.10"),
-        Decimal("0.05"), "cost-overrun", 900)[:2] == (None, True)
+        81,
+        "k:1",
+        period,
+        Decimal("1"),
+        "common",
+        Decimal("0.10"),
+        Decimal("0.05"),
+        "cost-overrun",
+        900,
+    )[:2] == (None, True)
     assert store.settle_subject_budget("cost-overrun", 0.07) == (True, True)
     assert store.settle_subject_budget("cost-overrun", 0.07) == (False, True)
     assert store.reserve_scoped_budget(
-        81, "k:2", period, Decimal("1"), "common", Decimal("0.10"),
-        Decimal("0.05"), "after-overrun", 900)[:2] == ("s:common", True)
+        81,
+        "k:2",
+        period,
+        Decimal("1"),
+        "common",
+        Decimal("0.10"),
+        Decimal("0.05"),
+        "after-overrun",
+        900,
+    )[:2] == ("s:common", True)
     budgets = store.subject_budgets(81, period, ["k:1", "k:2", "s:common"])
     assert [row["spent_usd"] for row in budgets] == [0.07, 0.0, 0.07]
 
 
 @pytest.mark.parametrize("settled", [True, False])
 def test_shared_budget_handoff_blocks_until_previous_commitment_is_retired(
-        host_store_clean, monkeypatch, settled):
+    host_store_clean, monkeypatch, settled
+):
     from decimal import Decimal
 
     store = host_store_clean
 
     def reserve(period, reservation):
         return store.reserve_scoped_budget(
-            86, "k:1", period, None, "common", Decimal("0.10"),
-            Decimal("0.05"), reservation, 900)[:2]
+            86, "k:1", period, None, "common", Decimal("0.10"), Decimal("0.05"), reservation, 900
+        )[:2]
 
     assert reserve("2030-12", "old") == (None, True)
     assert reserve("2031-01", "new") == ("s:common", True)
@@ -863,14 +992,20 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     args = (81, "k:1", "2030-01", None, "common", None, flat)
     # Unset or zero allowance refuses every call.
     assert store.reserve_scoped_budget(*args, "unset", 900, flat=True)[:2] == (
-        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+        store.SHARED_ALLOWANCE_EXHAUSTED,
+        True,
+    )
     store.shared_budget_account(81, "common", change=(0, Decimal("0"), Decimal("0"), None))
     assert store.reserve_scoped_budget(*args, "zero", 900, flat=True)[:2] == (
-        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+        store.SHARED_ALLOWANCE_EXHAUSTED,
+        True,
+    )
     # A negative correction cannot make a zero allowance admit.
     store.shared_budget_account(81, "common", change=(1, Decimal("0"), Decimal("-1"), None))
     assert store.reserve_scoped_budget(*args, "negative", 900, flat=True)[:2] == (
-        store.SHARED_ALLOWANCE_EXHAUSTED, True)
+        store.SHARED_ALLOWANCE_EXHAUSTED,
+        True,
+    )
     store.shared_budget_account(81, "common", change=(2, Decimal("0.12"), Decimal("0"), None))
     outcomes = [store.reserve_scoped_budget(*args, f"r{i}", 900, flat=True)[0] for i in range(4)]
     assert outcomes == [None, None, None, store.SHARED_ALLOWANCE_EXHAUSTED]
@@ -880,7 +1015,10 @@ def test_flat_allowance_reservation_never_passes_the_allowance(host_store_clean)
     assert store.settle_subject_budget("r2", Decimal("0")) == (True, True)
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.10")
     store.shared_budget_account(81, "common", change=(3, Decimal("0.10"), Decimal("0"), None))
-    assert store.reserve_scoped_budget(*args, "full", 900, flat=True)[0] == store.SHARED_ALLOWANCE_EXHAUSTED
+    assert (
+        store.reserve_scoped_budget(*args, "full", 900, flat=True)[0]
+        == store.SHARED_ALLOWANCE_EXHAUSTED
+    )
     store.shared_budget_account(81, "common", change=(4, Decimal("0.13"), Decimal("0"), None))
     assert store.reserve_scoped_budget(*args, "last", 900, flat=True)[0] is None
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.13")
@@ -898,7 +1036,17 @@ def test_flat_allowance_admission_is_atomic_across_replicas(host_store_clean):
     def reserve(i):
         ready.wait(timeout=5)
         return store.reserve_scoped_budget(
-            81, f"k:{i}", None, Decimal("1"), "common", None, Decimal("0.05"), f"c{i}", 900, flat=True)[0]
+            81,
+            f"k:{i}",
+            None,
+            Decimal("1"),
+            "common",
+            None,
+            Decimal("0.05"),
+            f"c{i}",
+            900,
+            flat=True,
+        )[0]
 
     with ThreadPoolExecutor(12) as replicas:
         outcomes = list(replicas.map(reserve, range(12)))
@@ -908,7 +1056,9 @@ def test_flat_allowance_admission_is_atomic_across_replicas(host_store_clean):
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == Decimal("0.52")
 
 
-def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(host_store_clean, monkeypatch):
+def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(
+    host_store_clean, monkeypatch
+):
     from decimal import Decimal
 
     store = host_store_clean
@@ -916,7 +1066,8 @@ def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(host_sto
 
     def reserve(name, strict=True):
         return store.reserve_scoped_budget(
-            82, "k:1", None, None, "common", Decimal("10"), ceiling, name, 900, strict=strict)
+            82, "k:1", None, None, "common", Decimal("10"), ceiling, name, 900, strict=strict
+        )
 
     # No account row: strict refuses, the default keeps admitting (unchanged).
     assert reserve("missing")[:2] == (store.SHARED_ALLOWANCE_EXHAUSTED, True)
@@ -934,7 +1085,9 @@ def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(host_sto
     assert (rejected, ok, held) == (None, True, ceiling)
     # The deadline is read from PostgreSQL: a replica whose clock is far in the
     # past still refuses once the allowance has expired.
-    store.shared_budget_account(82, "common", change=(2, Decimal("1"), Decimal("0"), int(time.time()) - 1))
+    store.shared_budget_account(
+        82, "common", change=(2, Decimal("1"), Decimal("0"), int(time.time()) - 1)
+    )
     monkeypatch.setattr(store.time, "time", lambda: 0.0)
     assert reserve("expired")[:2] == (store.SHARED_ALLOWANCE_EXHAUSTED, True)
     monkeypatch.undo()
@@ -943,7 +1096,10 @@ def test_strict_shared_scope_refuses_missing_null_and_expired_allowance(host_sto
     store.shared_budget_account(82, "common", change=(3, Decimal("1"), Decimal("0"), soon))
     assert reserve("renewed")[0] is None
     # A stale revision changes neither the allowance nor the expiry.
-    assert store.shared_budget_account(82, "common", change=(2, Decimal("5"), Decimal("0"), None)) is None
+    assert (
+        store.shared_budget_account(82, "common", change=(2, Decimal("5"), Decimal("0"), None))
+        is None
+    )
     state = store.shared_budget_account(82, "common")
     assert (state["allowance_usd"], state["expires_at"]) == ("1.000000000000", soon)
     # Clearing the expiry is atomic with the allowance.
@@ -959,14 +1115,24 @@ def test_strict_shared_scope_admission_is_atomic_across_replicas_and_expiry(host
 
     store = host_store_clean
     store.shared_budget_account(
-        83, "common", change=(0, Decimal("0.52"), Decimal("0"), int(time.time()) + 3600))
+        83, "common", change=(0, Decimal("0.52"), Decimal("0"), int(time.time()) + 3600)
+    )
     ready = Barrier(12)
 
     def reserve(i):
         ready.wait(timeout=5)
         return store.reserve_scoped_budget(
-            83, f"k:{i}", None, None, "common", Decimal("10"), Decimal("0.05"), f"s{i}", 900,
-            strict=True)[0]
+            83,
+            f"k:{i}",
+            None,
+            None,
+            "common",
+            Decimal("10"),
+            Decimal("0.05"),
+            f"s{i}",
+            900,
+            strict=True,
+        )[0]
 
     with ThreadPoolExecutor(12) as replicas:
         outcomes = list(replicas.map(reserve, range(12)))
@@ -975,7 +1141,9 @@ def test_strict_shared_scope_admission_is_atomic_across_replicas_and_expiry(host
     assert outcomes.count(store.SHARED_ALLOWANCE_EXHAUSTED) == 2
     assert Decimal(store.shared_budget_account(83, "common")["committed_usd"]) == Decimal("0.50")
     # Once the allowance expires every replica refuses at the same instant.
-    store.shared_budget_account(83, "common", change=(1, Decimal("5"), Decimal("0"), int(time.time()) - 1))
+    store.shared_budget_account(
+        83, "common", change=(1, Decimal("5"), Decimal("0"), int(time.time()) - 1)
+    )
     ready = Barrier(8)
     with ThreadPoolExecutor(8) as replicas:
         later = list(replicas.map(reserve, range(20, 28)))
@@ -987,30 +1155,44 @@ def test_admission_provenance_is_bounded_and_migrates_to_null(host_store_clean):
 
     store = host_store_clean
     with store._get_pool().connection() as conn:
-        columns = dict(conn.execute(
-            "SELECT column_name, character_maximum_length FROM information_schema.columns"
-            " WHERE table_name='calls' AND column_name IN ('admission_scope','admission_hold_usd')"
-        ).fetchall())
+        columns = dict(
+            conn.execute(
+                "SELECT column_name, character_maximum_length FROM information_schema.columns"
+                " WHERE table_name='calls' AND column_name IN ('admission_scope','admission_hold_usd')"
+            ).fetchall()
+        )
         assert columns["admission_scope"] == 128 and "admission_hold_usd" in columns
         conn.execute("INSERT INTO calls (ts, caller) VALUES (1, 'legacy')")
-        assert conn.execute("SELECT admission_scope, admission_hold_usd FROM calls"
-                            " WHERE caller='legacy'").fetchone() == (None, None)
+        assert conn.execute(
+            "SELECT admission_scope, admission_hold_usd FROM calls WHERE caller='legacy'"
+        ).fetchone() == (None, None)
     now = int(time.time())
-    store.insert_call({"caller": "p", "ts": now, "admission_scope": "team",
-                       "admission_hold_usd": Decimal("0.05"),
-                       "admission_charge_usd": "0.050000000001"})
+    store.insert_call(
+        {
+            "caller": "p",
+            "ts": now,
+            "admission_scope": "team",
+            "admission_hold_usd": Decimal("0.05"),
+            "admission_charge_usd": "0.050000000001",
+        }
+    )
     # An oversize scope or an invalid hold is dropped, never written half-way.
-    store.insert_call({"caller": "p", "ts": now, "admission_scope": "x" * 129,
-                       "admission_hold_usd": "0.05"})
-    store.insert_call({"caller": "p", "ts": now, "admission_scope": "team",
-                       "admission_hold_usd": "-1"})
+    store.insert_call(
+        {"caller": "p", "ts": now, "admission_scope": "x" * 129, "admission_hold_usd": "0.05"}
+    )
+    store.insert_call(
+        {"caller": "p", "ts": now, "admission_scope": "team", "admission_hold_usd": "-1"}
+    )
     with store._get_pool().connection() as conn:
-        rows = conn.execute("SELECT admission_scope, admission_hold_usd::text FROM calls"
-                            " WHERE caller='p' ORDER BY id").fetchall()
+        rows = conn.execute(
+            "SELECT admission_scope, admission_hold_usd::text FROM calls"
+            " WHERE caller='p' ORDER BY id"
+        ).fetchall()
     assert rows == [("team", "0.050000000000"), (None, None), (None, None)]
     with store._get_pool().connection() as conn:
-        assert conn.execute("SELECT admission_charge_usd::text FROM calls WHERE caller='p'"
-                            " ORDER BY id").fetchall() == [("0.050000000001",), (None,), (None,)]
+        assert conn.execute(
+            "SELECT admission_charge_usd::text FROM calls WHERE caller='p' ORDER BY id"
+        ).fetchall() == [("0.050000000001",), (None,), (None,)]
 
 
 def test_ledger_row_survives_unusable_charge_metadata_and_keeps_wide_values(host_store_clean):
@@ -1020,23 +1202,41 @@ def test_ledger_row_survives_unusable_charge_metadata_and_keeps_wide_values(host
     now = int(time.time())
     base = {"ts": now, "admission_scope": "team", "admission_hold_usd": "0.05"}
     wide = "10000000000000000.000000000001"
-    for name, charge in [("wide", wide), ("junk", "not-a-number"), ("nan", "NaN"),
-                         ("negative", "-1"), ("huge", "1" + "0" * 40), ("column", "1" + "0" * 18),
-                         ("max", "999999999999999999.999999999999")]:
+    for name, charge in [
+        ("wide", wide),
+        ("junk", "not-a-number"),
+        ("nan", "NaN"),
+        ("negative", "-1"),
+        ("huge", "1" + "0" * 40),
+        ("column", "1" + "0" * 18),
+        ("max", "999999999999999999.999999999999"),
+    ]:
         store.insert_call({**base, "caller": name, "admission_charge_usd": charge})
     with store._get_pool().connection() as conn:
-        rows = dict(conn.execute(
-            "SELECT caller, admission_charge_usd::text FROM calls ORDER BY id").fetchall())
+        rows = dict(
+            conn.execute(
+                "SELECT caller, admission_charge_usd::text FROM calls ORDER BY id"
+            ).fetchall()
+        )
     # No row is dropped; only a charge the column cannot hold is left out.
     assert set(rows) == {"wide", "junk", "nan", "negative", "huge", "column", "max"}
     assert rows["wide"] == wide + "" and rows["max"] == "999999999999999999.999999999999"
     assert [rows[k] for k in ("junk", "nan", "negative", "huge", "column")] == [None] * 5
     # An unusable hold drops the provenance but keeps the row.
-    store.insert_call({"caller": "badhold", "ts": now, "admission_scope": "team",
-                       "admission_hold_usd": "1" + "0" * 40, "admission_charge_usd": "1"})
+    store.insert_call(
+        {
+            "caller": "badhold",
+            "ts": now,
+            "admission_scope": "team",
+            "admission_hold_usd": "1" + "0" * 40,
+            "admission_charge_usd": "1",
+        }
+    )
     with store._get_pool().connection() as conn:
-        assert conn.execute("SELECT admission_scope, admission_hold_usd, admission_charge_usd"
-                            " FROM calls WHERE caller='badhold'").fetchone() == (None, None, None)
+        assert conn.execute(
+            "SELECT admission_scope, admission_hold_usd, admission_charge_usd"
+            " FROM calls WHERE caller='badhold'"
+        ).fetchone() == (None, None, None)
 
 
 def test_settlement_arithmetic_covers_the_full_column_range(host_store_clean):
@@ -1044,11 +1244,24 @@ def test_settlement_arithmetic_covers_the_full_column_range(host_store_clean):
 
     store = host_store_clean
     wide = Decimal("10000000000000000.000000000001")
-    store.shared_budget_account(84, "common", change=(0, Decimal("99999999999999999.999999999999"),
-                                                      Decimal("0"), None))
-    assert store.reserve_scoped_budget(
-        84, "k:1", None, None, "common", Decimal("10"), Decimal("0.05"), "wide", 900,
-        strict=True)[0] is None
+    store.shared_budget_account(
+        84, "common", change=(0, Decimal("99999999999999999.999999999999"), Decimal("0"), None)
+    )
+    assert (
+        store.reserve_scoped_budget(
+            84,
+            "k:1",
+            None,
+            None,
+            "common",
+            Decimal("10"),
+            Decimal("0.05"),
+            "wide",
+            900,
+            strict=True,
+        )[0]
+        is None
+    )
     assert store.settle_subject_budget("wide", wide) == (True, True)
     state = store.shared_budget_account(84, "common")
     assert Decimal(state["settled_usd"]) == Decimal(state["committed_usd"]) == wide
@@ -1073,7 +1286,9 @@ def test_exact_costs_survive_background_export_in_any_order(host_store_clean, mo
 
 
 @pytest.mark.asyncio
-async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, spend_host, monkeypatch):
+async def test_provider_funding_is_shared_and_origin_scoped(
+    host_store_clean, spend_host, monkeypatch
+):
     from shim import create_app
 
     store = host_store_clean
@@ -1084,6 +1299,7 @@ async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, sp
     async def outcome(pid, kind=None):
         async def call(request):
             return {"ok": not kind, "error_kind": kind}
+
         await tenant._resolve_call_async({"provider_id": pid}, call)
 
     await outcome("bedrock", "payment_required")
@@ -1097,28 +1313,42 @@ async def test_provider_funding_is_shared_and_origin_scoped(host_store_clean, sp
     metrics = TestClient(auth_proxy.app)
     text = metrics.get("/metrics").text
     gauge = 'llm_router_provider_payment_required_timestamp_seconds{provider="bedrock"}'
-    assert f'{gauge} {signals["bedrock"]["managed"]}' in text
+    assert f"{gauge} {signals['bedrock']['managed']}" in text
     assert "custom_cloud" not in text
 
     await outcome("bedrock")
     store._provider_outcome_q.join()
     assert f"{gauge} 0" in metrics.get("/metrics").text
     assert runtime.get("/x/runtime").json()["payment_required_at"] == {
-        "custom_cloud": signals["custom_cloud"]}
+        "custom_cloud": signals["custom_cloud"]
+    }
 
 
 @pytest.mark.asyncio
-async def test_balance_metrics_reject_stale_replica_and_synthetic_readings(host_store_clean, monkeypatch):
+async def test_balance_metrics_reject_stale_replica_and_synthetic_readings(
+    host_store_clean, monkeypatch
+):
     from decimal import Decimal
     import sources
     from sources.codex import CodexSource
     from test_sources import FakeHost, FakeSource, CATALOG
 
     monkeypatch.setattr(sources, "SOURCE_STATE", {})
-    for value, stamp, detail in [(Decimal("2.5000000000000001"), 200, {}),
-                                 (Decimal(5), 100, {}), (Decimal(0), 300, {"unproven": True})]:
-        source = FakeSource(balances={"openrouter": {
-            "kind": "credits_usd", "value": value, "fetched_at": stamp, "detail": detail}})
+    for value, stamp, detail in [
+        (Decimal("2.5000000000000001"), 200, {}),
+        (Decimal(5), 100, {}),
+        (Decimal(0), 300, {"unproven": True}),
+    ]:
+        source = FakeSource(
+            balances={
+                "openrouter": {
+                    "kind": "credits_usd",
+                    "value": value,
+                    "fetched_at": stamp,
+                    "detail": detail,
+                }
+            }
+        )
         await sources.refresh_once(FakeHost(), CATALOG, source)
     codex = CodexSource("openai_codex")
     codex.ingest("openai_codex", {"ts": 123, "headers": {"used-percent": "50"}})
@@ -1129,7 +1359,9 @@ async def test_balance_metrics_reject_stale_replica_and_synthetic_readings(host_
     labels = '{provider="openrouter",kind="credits_usd"}'
     assert f"llm_router_provider_balance{labels} 2.5000000000000001" in text
     assert f"llm_router_provider_balance_fetched_timestamp_seconds{labels} 200" in text
-    assert 'balance_fetched_timestamp_seconds{provider="openai_codex",kind="quota_window"} 123' in text
+    assert (
+        'balance_fetched_timestamp_seconds{provider="openai_codex",kind="quota_window"} 123' in text
+    )
 
 
 def test_delayed_outcome_cannot_restore_exhaustion(host_store_clean, monkeypatch):
@@ -1192,28 +1424,66 @@ def test_funding_runtime_groups_exact_managed_legs(host_store_clean, spend_host)
     store = host_store_clean
     now = int(time.time())
     managed = {"credential_origin": "managed"}
-    for pid, origin, offset in [("bedrock", "managed", 0), ("custom_cloud", "managed", 0),
-                                ("bedrock", "tenant", 0), ("bedrock", "managed", -86400)]:
-        store.insert_call({"ts": now + offset, "provider": pid, "cost_usd_exact": "0.000000000001",
-                           "usage_cost_details": {"credential_origin": origin}})
-    store.insert_call({"ts": now, "provider": "bedrock", "cost_usd_exact": "10",
-                       "winning_inference_cost_usd_exact": "9", "decision_cost_usd_exact": "1",
-                       "usage_cost_details": {**managed, "decision_provider": "custom_cloud",
-                                              "decision_credential_origin": "tenant"}})
-    store.insert_call({"ts": now, "provider": "bedrock", "cost_usd_exact": "10",
-                       "winning_inference_cost_usd_exact": "9", "decision_cost_usd_exact": "1",
-                       "usage_cost_details": {"credential_origin": "tenant", "decision_provider": "bedrock",
-                                              "decision_credential_origin": "managed"}})
+    for pid, origin, offset in [
+        ("bedrock", "managed", 0),
+        ("custom_cloud", "managed", 0),
+        ("bedrock", "tenant", 0),
+        ("bedrock", "managed", -86400),
+    ]:
+        store.insert_call(
+            {
+                "ts": now + offset,
+                "provider": pid,
+                "cost_usd_exact": "0.000000000001",
+                "usage_cost_details": {"credential_origin": origin},
+            }
+        )
+    store.insert_call(
+        {
+            "ts": now,
+            "provider": "bedrock",
+            "cost_usd_exact": "10",
+            "winning_inference_cost_usd_exact": "9",
+            "decision_cost_usd_exact": "1",
+            "usage_cost_details": {
+                **managed,
+                "decision_provider": "custom_cloud",
+                "decision_credential_origin": "tenant",
+            },
+        }
+    )
+    store.insert_call(
+        {
+            "ts": now,
+            "provider": "bedrock",
+            "cost_usd_exact": "10",
+            "winning_inference_cost_usd_exact": "9",
+            "decision_cost_usd_exact": "1",
+            "usage_cost_details": {
+                "credential_origin": "tenant",
+                "decision_provider": "bedrock",
+                "decision_credential_origin": "managed",
+            },
+        }
+    )
     store.observe_provider_outcome_async("custom_cloud", "tenant", True)
     client = TestClient(create_app(spend_host))
     rows = client.get("/x/runtime").json()["funding_accounts"]
     assert [r["account"] for r in rows] == ["antseed", "bedrock"]
     assert rows[0]["alert_state"] == "stale"
     assert rows[1] == {
-        "account": "bedrock", "providers": ["bedrock", "bedrock_market", "custom_cloud"],
-        "unit": "usd", "remaining": None, "spent_today_usd": "10.000000000002",
-        "exhausted_since": None, "basis": "ledger", "fetched_at": None,
-        "burn_per_day": None, "days_left": None, "alert_state": "ok"}
+        "account": "bedrock",
+        "providers": ["bedrock", "bedrock_market", "custom_cloud"],
+        "unit": "usd",
+        "remaining": None,
+        "spent_today_usd": "10.000000000002",
+        "exhausted_since": None,
+        "basis": "ledger",
+        "fetched_at": None,
+        "burn_per_day": None,
+        "days_left": None,
+        "alert_state": "ok",
+    }
     store.observe_provider_outcome_async("custom_cloud", "managed", True)
     row = client.get("/x/runtime").json()["funding_accounts"][0]
     assert row["account"] == "bedrock" and row["alert_state"] == "exhausted"
@@ -1225,13 +1495,19 @@ def test_funding_config_and_metrics_share_exact_thresholds(host_store_clean, mon
 
     store = host_store_clean
     monkeypatch.setattr(settings, "_overrides", {})
-    monkeypatch.setattr(auth_proxy, "_require_admin_dashboard_caller", lambda request: ("admin", None))
+    monkeypatch.setattr(
+        auth_proxy, "_require_admin_dashboard_caller", lambda request: ("admin", None)
+    )
     monkeypatch.setattr(auth_proxy, "_client", None)
-    monkeypatch.setenv("ROUTER_PROVIDER_DAILY_SPEND",
-                       '{"gateway":{"daily_usd":"1","max_attempt_usd":"1",'
-                       '"provider_ids":["openrouter","openrouter_market"]}}')
-    store.observe_balance_async("openrouter", {"kind": "credits_usd", "value": "2.0000000000000001",
-                                               "fetched_at": int(time.time())})
+    monkeypatch.setenv(
+        "ROUTER_PROVIDER_DAILY_SPEND",
+        '{"gateway":{"daily_usd":"1","max_attempt_usd":"1",'
+        '"provider_ids":["openrouter","openrouter_market"]}}',
+    )
+    store.observe_balance_async(
+        "openrouter",
+        {"kind": "credits_usd", "value": "2.0000000000000001", "fetched_at": int(time.time())},
+    )
     store.set_overrides({"openrouter.runway_credits_low_usd": 2.0})
     client = TestClient(auth_proxy.app)
     url = "/dashboard/api/config"
@@ -1281,11 +1557,24 @@ def test_fixed_fallback_holds_serialize_across_replicas(host_store_clean):
     def reserve(i):
         ready.wait(timeout=5)
         return store.reserve_scoped_budget(
-            7, f"k:{i+1}", None, None, "team", Decimal("1"), Decimal("0.05"),
-            f"call-{i}", 900, strict=True, fallback=fixed)
+            7,
+            f"k:{i + 1}",
+            None,
+            None,
+            "team",
+            Decimal("1"),
+            Decimal("0.05"),
+            f"call-{i}",
+            900,
+            strict=True,
+            fallback=fixed,
+        )
 
     with ThreadPoolExecutor(8) as replicas:
         results = list(replicas.map(reserve, range(8)))
     assert all(ok for _, ok, _, _ in results)
-    assert sorted(held for rejected, _, _, held in results if not rejected) == [fixed, Decimal("0.05")]
+    assert sorted(held for rejected, _, _, held in results if not rejected) == [
+        fixed,
+        Decimal("0.05"),
+    ]
     assert Decimal(store.shared_budget_account(7, "team")["committed_usd"]) == Decimal("0.07")
