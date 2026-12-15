@@ -254,3 +254,17 @@ all routes, or deploy the router. The Codex endpoint still has its existing
 parameter restrictions. The host application remains responsible for private
 trace persistence and spend controls. No provider credentials are included in
 these returned artifacts.
+
+## Formatting and linting
+
+Run these commands from the repository root in a Python virtual environment.
+
+```sh
+pip install pre-commit==4.7.0
+pre-commit install
+pre-commit run --all-files
+```
+
+The first run installs the pinned tools. On commit they check staged files.
+Review and stage any fixes, then retry the commit. CI runs the same hooks on
+all tracked files except the policy submodule and generated outputs.

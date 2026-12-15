@@ -1,0 +1,86 @@
+exclude: ^(core(?:/|$)|model_meta\.lua$|docs/qualification/.*\.json$)
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--enforce-all]
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        types_or: [python, pyi]
+        args: [--fix]
+      - id: ruff-format
+        types_or: [python, pyi]
+
+  - repo: https://github.com/genlayerlabs/github-actions
+    rev: 5a7504488371bd022f8b0a383deb7f044157e39b
+    hooks:
+      - id: markdown-local-links
+
+  - repo: local
+    hooks:
+      - id: biome
+        name: Biome
+        language: node
+        additional_dependencies: ['@biomejs/biome@2.6.11']
+        entry: biome check --write
+        files: \.(m?js|cjs|tsx?|jsx|css|json)$
+      - id: stylua
+        name: StyLua
+        language: node
+        additional_dependencies: ['@johnnymorganz/stylua-bin@2.7.0']
+        entry: stylua --verify
+        types: [lua]
+      - id: luacheck
+        name: Luacheck
+        language: node
+        additional_dependencies: [luacheck-browserify@1.3.0, wasmoon@1.16.0]
+        entry: node scripts/lint-lua.js
+        types: [lua]
+      - id: shfmt
+        name: shfmt
+        language: python
+        additional_dependencies: [shfmt-py==4.3.0]
+        entry: shfmt -i 2 -w
+        types: [shell]
+      - id: shellcheck
+        name: ShellCheck
+        language: python
+        additional_dependencies: [shellcheck-py==0.11.0.1]
+        entry: shellcheck
+        types: [shell]
+      - id: hadolint
+        name: Hadolint
+        language: python
+        additional_dependencies: [hadolint-bin==2.15.1]
+        entry: hadolint
+        files: (^|/)Dockerfile(\..*)?$
+      - id: actionlint
+        name: actionlint
+        language: python
+        additional_dependencies: [actionlint-py==1.7.12.25]
+        entry: actionlint
+        files: ^\.github/workflows/.*\.ya?ml$
+      - id: taplo-format
+        name: Taplo format
+        language: python
+        additional_dependencies: [taplo==0.9.3]
+        entry: taplo format
+        types: [toml]
+      - id: taplo-lint
+        name: Taplo lint
+        language: python
+        additional_dependencies: [taplo==0.9.3]
+        entry: taplo lint
+        types: [toml]

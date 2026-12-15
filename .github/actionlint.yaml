@@ -1,0 +1,6 @@
+paths:
+  .github/workflows/notify-ci.yml:
+    # v3 accepts client-id and deprecates app-id. actionlint's metadata predates this.
+    ignore:
+      - 'missing input "app-id" which is required by action "actions/create-github-app-token@v3"'
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
