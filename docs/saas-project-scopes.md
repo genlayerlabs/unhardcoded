@@ -42,10 +42,15 @@ The bounded routing summary records project/environment IDs, not secrets.
 
 The version 2 credential response may include a `managed_providers` array of
 up to 128 distinct, exact provider IDs. Each ID must exist in the router catalog
-and be configured in `SAAS_SHARED_PROVIDERS`. A nonempty array requires an empty
-`env` object and empty or omitted `connections`. Invalid grants reject the entire
+and be configured in `SAAS_SHARED_PROVIDERS`. Malformed grants reject the entire
 scoped request with 503. Missing or empty grants preserve tenant credential
-routing. Legacy tenant-wide responses cannot grant operator access. The router
+routing. Legacy tenant-wide responses cannot grant operator access.
+
+Grants can accompany tenant credentials in `env` and `connections`. Tenant
+credentials take precedence: a provider that has them never uses the operator's.
+`credential_origin` in the usage export tells which ones served a call. When the
+router does not share a granted provider, it ignores that grant if the scope has
+tenant credentials, and rejects the request with 503 if it has none. The router
 checks grants on each credential lookup, so removal applies to the next request.
 
 ## Rollout boundary
