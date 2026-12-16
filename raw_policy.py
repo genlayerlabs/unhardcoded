@@ -14,6 +14,7 @@ _MAX_BYTES = 64 * 1024
 _MAX_NUMBER = 2 ** 63  # PostgreSQL returns larger floats as integers that Lua cannot hold.
 _FIELDS = {"kind", "policy_ir", "timeout_seconds", "first_token_timeout_seconds"}
 _TIMEOUTS = ("timeout_ms", "first_token_timeout_ms")
+_DATA = {"filter_text", "filter_image", "chain"}  # Their arguments are not operations.
 _INTEGERS = {"max_tokens": 1, "top_k": 0, "seed": None}
 _LUA_PREFIX = re.compile(r"^.*?\.lua:\d+: (ir: )?")
 _LUA_ADDRESS = re.compile(r"\b(table|function|userdata|thread): 0x[0-9a-f]+")
@@ -53,6 +54,8 @@ def _check_fields(term):
     op, args = term[0], term[1:]
     if op in ("is", "cmp", "field") and (args[0] == "credits" or args[0].startswith("fact:")):
         raise PolicyError(f"A route cannot use the field '{args[0]}'.")
+    if op in _DATA:
+        return
     for arg in args:
         if isinstance(arg, list):
             _check_fields(arg)
@@ -70,8 +73,8 @@ def _check_parameter(name, value):
         if type(value) is not int or minimum is not None and value < minimum:
             raise PolicyError(f"{name} must be a whole number{'' if minimum is None else f' of at least {minimum}'}.")
     elif name == "reasoning_effort":
-        if not isinstance(value, str):
-            raise PolicyError(f"{name} must be a string.")
+        if not isinstance(value, str) or value == "from_ctx":  # The engine reads "from_ctx" as the seed.
+            raise PolicyError(f"{name} must be an effort level.")
     elif type(value) not in (int, float):
         raise PolicyError(f"{name} must be a number.")
 
@@ -89,6 +92,13 @@ def _check_xform(xform):
             raise PolicyError(f"A policy can only set {args[0]} with set_param, from 1 to {maximum}.")
     elif op == "set_param":
         _check_parameter(*args)
+    elif op == "clamp_param":
+        for bound in args[1:]:
+            _check_parameter(args[0], bound)
+    elif op == "inject_seed" and args[0] != "seed":
+        raise PolicyError("inject_seed can only set seed.")
+    elif op == "jitter" and (args[0] in _INTEGERS or args[0] == "reasoning_effort"):
+        raise PolicyError(f"A policy cannot use jitter with {args[0]}.")
 
 
 def _reason(exc):
