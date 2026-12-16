@@ -1565,7 +1565,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 yield _rapi.responses_created_event(obj)
                 for ev in _rapi.responses_sse_events(obj):
                     yield ev
-            return StreamingResponse(gen_ready(), media_type="text/event-stream")
+            return StreamingResponse(gen_ready(), media_type="text/event-stream",
+                                     headers=_attempt_headers(result.get("chosen")))
 
         async def gen_running():
             rid = _rapi._new_id("resp")
@@ -1666,6 +1667,21 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             return _openai_error_from_router(result)
         return await _handle_stream(contract, req)
 
+    def _attempt_headers(attempt: dict | None) -> dict[str, str]:
+        """What the tenant ingress, which drops these headers, needs to settle a
+        stream that ends without its final chunk."""
+        from control_plane_client import CREDENTIAL_ORIGIN_HEADER, STREAM_PRICE_HEADER
+        if not attempt or getattr(host, "_tenant_id", None) is None:
+            return {}
+        headers = {}
+        provider = attempt.get("provider_id")
+        if origin := host.credential_origin(provider):
+            headers[CREDENTIAL_ORIGIN_HEADER] = origin
+        rates = (0, 0) if provider in subscription_providers else _computed_token_rates(attempt)
+        if None not in rates:
+            headers[STREAM_PRICE_HEADER] = ",".join(format(rate, "f") for rate in rates)
+        return headers
+
     async def _handle_stream(contract: dict, req: ChatRequest):
         """True streaming with fallback before the commit point (the first
         content delta). Pre-commit exhaustion returns the normal JSON error;
@@ -1675,17 +1691,25 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         commit: asyncio.Future = asyncio.get_running_loop().create_future()
 
         started = time.perf_counter()
+        attempt = streaming = None
         override = None
         if streaming_call is not None:
             async def override(request):
                 async def emit(delta: str) -> None:
+                    nonlocal streaming
                     if not commit.done():
                         commit.set_result((time.perf_counter() - started) * 1000)
+                        streaming = attempt
                     await queue.put(delta)
                 return await streaming_call(request, emit)
 
+        def on_attempt(candidate: dict) -> None:
+            nonlocal attempt
+            attempt = candidate
+        reported = {"on_attempt": on_attempt} if getattr(host, "_tenant_id", None) is not None else {}
+
         task = asyncio.create_task(_execute_with_deadline(
-            host.execute_async(contract, call_override=override)))
+            host.execute_async(contract, call_override=override, **reported)))
 
         # A single-model policy is fast: keep the exact prior behavior — wait for
         # the commit point or completion; a pre-delta failure is a clean JSON
@@ -1702,7 +1726,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         # synchronously (JSON error, or pseudo-stream of a finished body).
         if commit.done() or task not in done:
             return _ActiveStreamResponse(_sse_gen(queue, task, req, commit), task,
-                                         media_type="text/event-stream")
+                                         media_type="text/event-stream", headers=_attempt_headers(streaming))
         try:
             result = task.result()
         except Exception as exc:
@@ -1713,7 +1737,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if not result.get("ok"):
             return _openai_error_from_router(result)
         return StreamingResponse(_pseudo_stream(result, req),
-                                 media_type="text/event-stream")
+                                 media_type="text/event-stream", headers=_attempt_headers(result.get("chosen")))
 
     def _final_chunk_parts(result: dict, session: str | None = None,
                            owner: str | None = None):

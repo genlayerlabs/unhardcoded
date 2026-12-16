@@ -50,6 +50,16 @@ class ScopedHost:
     def __getattr__(self, name):
         return getattr(_active.get() or self.base, name)
 
+    def credential_origin(self, provider):
+        host = _active.get() or self.base
+        if not provider:
+            return None
+        if host._tenant_id is None:
+            return "managed"
+        if provider not in host._tenant_allowed:
+            return None
+        return "managed" if provider in host._tenant_managed else "tenant"
+
     async def execute_async(self, contract, *, shared_allowance=None, **kwargs):
         host = _active.get() or self.base
         if host._tenant_id is not None and contract.get("session"):
@@ -68,11 +78,8 @@ class ScopedHost:
             except (ValueError, DecisionError):
                 return {"ok": False, "error": "no_candidates", "trace": automatic_trace()}
         result = await host.execute_async(contract, **kwargs)
-        provider = (result.get("chosen") or {}).get("provider_id")
-        if provider and host._tenant_id is None:
-            result["credential_origin"] = "managed"
-        elif host._tenant_id is not None and provider in host._tenant_allowed:
-            result["credential_origin"] = "managed" if provider in host._tenant_managed else "tenant"
+        if origin := self.credential_origin((result.get("chosen") or {}).get("provider_id")):
+            result["credential_origin"] = origin
         if revision := _revision.get():
             result.setdefault("trace", {}).update(revision)
         if _automatic.get():

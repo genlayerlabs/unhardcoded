@@ -744,7 +744,7 @@ end
             self._sync_provider_auth_state()
         return _to_py(self.router.execute(_to_lua(self.lua, contract)))
 
-    async def execute_async(self, contract: dict, call_override=None, *, prepare_call=None) -> dict:
+    async def execute_async(self, contract: dict, call_override=None, *, prepare_call=None, on_attempt=None) -> dict:
         """Drive router.execute_step cooperatively, awaiting provider HTTP off
         the Lua lock so one LuaRuntime can overlap many in-flight requests.
 
@@ -758,6 +758,7 @@ end
         mock responses still take precedence per (provider, family) pair.
         A prepare_call hook can supply an override for a pinned attempt or deny
         the candidate before provider spend admission.
+        on_attempt receives the provider and prices of each attempt before its call.
         """
         if self._should_enforce_provider_auth():
             self._sync_provider_auth_state()
@@ -826,6 +827,10 @@ end
                         self._skip_candidate(handle, req, "provider_spend_denied")
                         step = self.router.execute_step(handle, None, None)
                         continue
+                if on_attempt is not None:
+                    candidate = handle["pending_cand"]
+                    on_attempt({key: candidate[key] for key in ("provider_id", "price_in", "price_out", "raw_price_in",
+                                                                "raw_price_out", "price_multiplier")})
                 resp = await self._resolve_call_async(req, attempt_call, session=session)
                 if day is not None:
                     actual = provider_spend.actual_cost(resp)

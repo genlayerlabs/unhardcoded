@@ -18,7 +18,7 @@ import provider_spend
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, RLock
 from typing import Any, Dict
@@ -994,17 +994,18 @@ def _budget_levels(auth: dict, key_identity: dict | None, limits: dict) -> list[
 
 def _submit_settle(call_id: str, cost: Decimal | float | None, caller: str,
                    levels: tuple[int, str, list[str]] | None = None, *, reserved: bool = True,
-                   **scope_cost: Decimal | float) -> None:
+                   scope_cost: Decimal | float | None = None) -> None:
     """Book the call's cost against its reservation, if any, and the `levels`
     it spends from (see host_store.settle_subject_budget)."""
     pool, slots = (_SETTLE_POOL, _settle_slots) if reserved else (_UNRESERVED_POOL, _unreserved_slots)
+    split = {} if scope_cost is None else {"scope_cost_usd": scope_cost}
 
     def settle() -> None:
         # Retried so a brief store outage does not lose the call's cost; a
         # reservation swept after its TTL still books its cost once.
         book = host_store.settle_subject_budget if reserved else host_store.book_unreserved_spend
         for delay in SETTLE_RETRY_DELAYS_S:
-            _settled, store_ok = book(call_id, cost, levels, **scope_cost)
+            _settled, store_ok = book(call_id, cost, levels, **split)
             if store_ok:
                 return
             _metric_store_error("key_budget")
@@ -4473,6 +4474,7 @@ async def proxy(path: str, request: Request) -> Response:
             "message": "Request allowance is unavailable", "type": "server_error",
             "code": "request_allowance_unavailable"}})
     shared_allowance = key_limits.get("shared_allowance")
+    ledger_settled = (shared_allowance or {}).get("settle_ledger_cost", False)
     if budget_limits or shared_budget is not None or shared_allowance is not None:
         flat_hold = (shared_allowance or {}).get("hold_usd", CLOUD_BUDGET_RESERVATION_USD)
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
@@ -4555,14 +4557,14 @@ async def proxy(path: str, request: Request) -> Response:
                            tenant_id=tenant_id, subject=subject, refusal_code=code)
             return JSONResponse(status_code=402, content={"error": error})
 
-    def _settle_reservation(cost: Decimal | float | None, **scope_cost: Decimal | float) -> None:
+    def _settle_reservation(cost: Decimal | float | None, scope_cost: Decimal | float | None = None) -> None:
         if reservation is None:
             if spend_levels and cost:
                 _submit_settle(secrets.token_hex(16), cost, caller, spend_levels, reserved=False)
             return
         if not reservation["done"]:
             reservation["done"] = True
-            _submit_settle(reservation["id"], cost, caller, spend_levels, **scope_cost)
+            _submit_settle(reservation["id"], cost, caller, spend_levels, scope_cost=scope_cost)
 
     try:
         acquired = await _capacity_acquire()
@@ -4682,7 +4684,7 @@ async def proxy(path: str, request: Request) -> Response:
                     else:
                         outcome = "unmeasured"
                 usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
-            if (shared_allowance or {}).get("settle_ledger_cost"):
+            if ledger_settled:
                 usage_cost_details = {**(usage_cost_details or {}), "ledger_settled": True}
             if published_route:
                 decision_trace = {**(decision_trace or {}), 'route': requested_route,
@@ -4733,14 +4735,14 @@ async def proxy(path: str, request: Request) -> Response:
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
-                elif shared_allowance and shared_allowance.get("settle_ledger_cost"):
+                elif ledger_settled:
                     debit, spent = _ledger_costs(
                         settled_cost, cost_usd, cost_basis, winning_inference_cost_usd,
                         winning_inference_cost_basis, exact_costs, usage_cost_details or {})
-                    failed = (status >= 400 or compact_failed or error_type or error_code
+                    failed = (status >= 400 or error_type or error_code or incomplete_stream
                               or (responses_stream_outcome or (None,))[0])
                     _settle_reservation(0.0 if spent is None and failed else spent,
-                                        scope_cost_usd=debit)
+                                        scope_cost=debit)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
@@ -4835,6 +4837,7 @@ async def proxy(path: str, request: Request) -> Response:
             queue: asyncio.Queue = asyncio.Queue(maxsize=64)
             client_gone_at: float | None = None
             drain_complete = pump_finished = False
+            delivered = _DeliveredText() if ledger_settled else None
 
             def _account(tail: bytes) -> None:
                 nonlocal provider, model_family, served_model_id, served_by, \
@@ -4883,16 +4886,31 @@ async def proxy(path: str, request: Request) -> Response:
                         error_message = err.get("message")
                 except Exception:
                     pass
-                if (client_gone_at is not None and not drain_complete and cost_usd is None
-                        and cost_basis != "unknown_total" and status < 400 and not shared_budget
-                        and (not shared_allowance or shared_allowance.get("settle_ledger_cost"))):
+                cut = client_gone_at is not None and not drain_complete
+                if cost_usd is not None or status >= 400 or shared_budget:
+                    return
+                if ledger_settled:
+                    if winning_inference_cost_usd is not None or not (
+                            delivered.size or cut and cost_basis != "unknown_total"):
+                        return
+                    estimate = _stream_estimate(payload, delivered.size,
+                                                r.headers.get(control_plane_client.STREAM_PRICE_HEADER))
+                elif cut and cost_basis != "unknown_total" and not shared_allowance:
                     # Cut off before the usage event: never book a served call
-                    # as free. Same floor Cloud key budgets reserve per call; an
-                    # allowance scope that does not settle at the ledger cost
-                    # keeps its actual (possibly clamped) precharge.
-                    cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
-                    if r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER) == "tenant":
-                        usage_cost_details = {**(usage_cost_details or {}), "credential_origin": "tenant"}
+                    # as free. An allowance scope keeps its actual (possibly
+                    # clamped) precharge instead.
+                    estimate = CLOUD_BUDGET_RESERVATION_USD
+                else:
+                    return
+                cost_basis = "estimated_disconnect" if cut else "estimated_stream"
+                usage_cost_details = dict(usage_cost_details or {})
+                origin = r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER)
+                if origin in ("managed", "tenant"):
+                    usage_cost_details.setdefault("credential_origin", origin)
+                if ledger_settled:
+                    winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), cost_basis
+                    estimate += decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0
+                cost_usd = float(estimate)
 
             def _client_left() -> None:
                 nonlocal client_gone_at
@@ -4913,6 +4931,8 @@ async def proxy(path: str, request: Request) -> Response:
                     async for chunk in r.aiter_raw():
                         tail.extend(chunk)
                         _trim_sse_tail(tail)
+                        if delivered is not None:
+                            delivered.feed(chunk)
                         if client_gone_at is None:
                             try:
                                 # A reader that stalls this long is treated as gone.
@@ -5062,6 +5082,58 @@ STREAM_DRAIN_MAX_BYTES = max(1, int(os.getenv("STREAM_DRAIN_MAX_BYTES", str(32 *
 _stream_pumps: set[asyncio.Task] = set()   # strong refs: a drain outlives its request
 
 
+class _DeliveredText:
+    """Counts the UTF-8 bytes of output text in a relayed chat or Responses stream."""
+
+    def __init__(self) -> None:
+        self.size = 0
+        self._line = bytearray()
+
+    def feed(self, chunk: bytes) -> None:
+        self._line.extend(chunk)
+        *lines, self._line = self._line.split(b"\n")
+        for line in lines:
+            if line.startswith(b"data:") and b'"delta"' in line:
+                with contextlib.suppress(ValueError, TypeError, AttributeError, RecursionError):
+                    self.size += sum(len(text.encode("utf-8", "replace"))
+                                     for text in self._texts(json.loads(line[5:])) if isinstance(text, str))
+        if len(self._line) > _SSE_TAIL_HARD_CAP:
+            self._line.clear()
+
+    @staticmethod
+    def _texts(event: Any):
+        if not isinstance(event, dict):
+            return
+        yield event.get("delta")
+        for choice in event.get("choices") or ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict):
+                yield delta.get("content")
+                for call in delta.get("tool_calls") or ():
+                    yield ((call.get("function") or {}) if isinstance(call, dict) else {}).get("arguments")
+
+
+def _stream_estimate(payload: dict, output_bytes: int, price: str | None) -> Decimal:
+    """Cost of a stream that ended without one, rounded up to a millionth of a dollar:
+    its text at 4 bytes per token and the list price, or the flat estimate without a price."""
+    if not price:
+        return Decimal(str(CLOUD_BUDGET_RESERVATION_USD))
+    input_bytes = 0
+    pending = [payload.get(key) for key in ("messages", "input", "instructions", "tools")]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            # Encoded media is not priced by its length.
+            input_bytes += 0 if item.startswith("data:") else len(item.encode("utf-8", "replace"))
+        elif isinstance(item, dict):
+            pending.extend(value for key, value in item.items() if key not in ("role", "type", "data"))
+        elif isinstance(item, list):
+            pending.extend(item)
+    price_in, price_out = map(Decimal, price.split(","))
+    cost = (math.ceil(input_bytes / 4) * price_in + math.ceil(output_bytes / 4) * price_out) / 1_000_000
+    return max(Decimal(0), cost).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+
+
 def _trim_sse_tail(tail: bytearray) -> None:
     """Bound the streamed-response tail buffer WITHOUT splitting an SSE event.
 
@@ -5149,16 +5221,14 @@ def _exact_costs(metadata):
 
 def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact, details):
     """What the control plane debits for the exported row, and the call's spend (None if unknown)."""
-    if winning_basis not in ("reported", "computed", "subscription"):
-        winning_usd = None
+    known = winning_usd if winning_basis in ("reported", "computed", "subscription") else None
     if details.get("credential_origin") == "tenant":
         debit = None  # the tenant's own provider bills it
     elif details.get("decision_credential_origin") == "tenant":
-        debit = (exact.get("winning_inference_cost_usd_exact", winning_usd)
-                 if winning_usd is not None else None)
+        debit = exact.get("winning_inference_cost_usd_exact", winning_usd)
     else:
-        debit = winning_usd if cost_basis == "unknown_total" else cost_usd
-    return debit or 0.0, total if total is not None else winning_usd
+        debit = known if cost_basis == "unknown_total" else cost_usd
+    return debit or 0.0, total if total is not None else known
 
 
 def _usage_cost_details(metadata):

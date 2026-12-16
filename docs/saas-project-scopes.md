@@ -351,13 +351,21 @@ must refuse a lookup without it, for example with 409:
 * `require_allowance`: `true` also refuses once the allowance's `expires_at` has
   passed. Without it the expiry is ignored.
 * `settle_ledger_cost`: `true` settles the allowance at what the control plane
-  debits for the exported ledger row, so the two totals stay in step:
+  debits for the exported ledger row, so the two totals normally stay in step:
   * zero if `credential_origin` is `tenant`
   * the winning inference cost if only `decision_credential_origin` is `tenant`
   * otherwise `cost_usd`, or `winning_inference_cost_usd` when the total is
     unknown but that cost has a basis, or zero
 
-  A disconnect without usage is recorded at `CLOUD_BUDGET_RESERVATION_USD`.
+  A stream that ends without a cost after it delivered output is estimated, and
+  so is one that the client left before its cost was known. The ledger row carries
+  the estimate in `cost_usd` and `winning_inference_cost_usd`, with the basis
+  `estimated_stream`, or `estimated_disconnect` if the client left. It prices the
+  request text and the delivered text at 4 bytes per token and the list price of
+  the attempt that started the output. Media, hidden reasoning and earlier failed
+  attempts are not priced. Without a list price it is
+  `CLOUD_BUDGET_RESERVATION_USD`. A failure before any output costs nothing.
+
   Monthly limits and caps book the whole cost, whichever credentials served the
   call. If it is unknown, they book the winning inference cost, zero for a
   failed call, or else the reservation.

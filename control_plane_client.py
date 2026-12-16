@@ -69,6 +69,8 @@ MAX_OUTPUT_RE = re.compile(r"[1-9][0-9]{0,18}")
 # Router -> ingress: "tenant" when the scope has no managed provider, so a call
 # without final metadata is still known to have used tenant credentials.
 CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
+# Router -> ingress: "in,out" USD per Mtok of the attempt that started streaming.
+STREAM_PRICE_HEADER = "x-unhardcoded-stream-price"
 
 _RESOLVE_CACHE_MAX = 4096
 _TIMEOUT = httpx.Timeout(3.0, connect=1.5)

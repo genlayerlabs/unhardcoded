@@ -292,7 +292,7 @@ def assert_settled(client, capped, scope):
     (lambda: _Events({"usage": {}, "x_router": OWN_KEY}), "0.04", "0"),
     (lambda: _Events({"error": {"type": "router_error", "code": "exhausted"}}), "0", "0"),
     (lambda: _Events({"type": "response.failed", "response": {"error": {"code": "exhausted"}}}), "0", "0"),
-    (lambda: _Events({"choices": []}, then=httpx.ReadError("reset")), "0.25", "0")])
+    (lambda: _Events({"choices": []}, then=httpx.ReadError("reset")), "0", "0")])
 def test_credits_and_monthly_caps_settle_together(monkeypatch, client, caps, key_cap, make, capped, scope):
     _nested(monkeypatch, caps, monthly_budget_usd=key_cap and Decimal(key_cap), shared_allowance=CREDIT,
             upstream=_Upstream(make))
