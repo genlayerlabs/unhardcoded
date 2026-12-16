@@ -180,6 +180,7 @@ class LLMRouterHost:
         self._tenant_id = None
         self._tenant_allowed = None
         self._tenant_managed = None
+        self.max_output_tokens: int | None = None  # cap for every provider call
         self.lua = LuaRuntime(unpack_returned_tuples=True)
 
         self._custom_call_hook = call_provider is not None
@@ -743,7 +744,7 @@ end
             self._sync_provider_auth_state()
         return _to_py(self.router.execute(_to_lua(self.lua, contract)))
 
-    async def execute_async(self, contract: dict, call_override=None, *, prepare_call=None) -> dict:
+    async def execute_async(self, contract: dict, call_override=None, *, prepare_call=None, on_attempt=None) -> dict:
         """Drive router.execute_step cooperatively, awaiting provider HTTP off
         the Lua lock so one LuaRuntime can overlap many in-flight requests.
 
@@ -757,6 +758,8 @@ end
         mock responses still take precedence per (provider, family) pair.
         A prepare_call hook can supply an override for a pinned attempt or deny
         the candidate before provider spend admission.
+        on_attempt receives the provider and prices of each attempt before its call.
+        A failed response marked `output_sent` ends the run, whatever the policy plans.
         """
         if self._should_enforce_provider_auth():
             self._sync_provider_auth_state()
@@ -798,6 +801,11 @@ end
                 if (contract.get("first_token_timeout_ms") is not None
                         and req.get("first_token_timeout_ms") is None):
                     req["first_token_timeout_ms"] = contract["first_token_timeout_ms"]
+                if self.max_output_tokens is not None and req.get("protocol") != "decisions":
+                    # After the policy, whose transforms can set max_tokens too.
+                    asked = req.get("max_tokens")
+                    req["max_tokens"] = (min(asked, self.max_output_tokens) if asked and asked > 0
+                                         else self.max_output_tokens)
                 attempt_call = call_override
                 if prepare_call is not None:
                     attempt_call = prepare_call(req)
@@ -820,6 +828,10 @@ end
                         self._skip_candidate(handle, req, "provider_spend_denied")
                         step = self.router.execute_step(handle, None, None)
                         continue
+                if on_attempt is not None:
+                    candidate = handle["pending_cand"]
+                    on_attempt({key: candidate[key] for key in ("provider_id", "price_in", "price_out", "raw_price_in",
+                                                                "raw_price_out", "price_multiplier")})
                 resp = await self._resolve_call_async(req, attempt_call, session=session)
                 if day is not None:
                     actual = provider_spend.actual_cost(resp)
@@ -837,6 +849,13 @@ end
                     }))
                     provider_diagnostics.append(diagnostic)
                 step = self.router.execute_step(handle, None, _to_lua(self.lua, resp))
+                if resp.get("output_sent") and not resp.get("ok") and step["status"] != "done":
+                    # The caller already has text that another attempt would repeat.
+                    trace = _to_py(handle["trace"])
+                    trace["total_latency_ms"] = self._now_ms() - trace["started_at_ms"]
+                    if provider_diagnostics:
+                        trace["provider_diagnostics"] = provider_diagnostics
+                    return {"ok": False, "error": resp.get("error_kind") or "unknown", "trace": trace}
             elif status == "wait":
                 until_ms = step["until_ms"] or 0
                 delay_s = max(0.0, (until_ms - self._now_ms()) / 1000.0)

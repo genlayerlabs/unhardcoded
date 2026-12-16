@@ -50,6 +50,16 @@ class ScopedHost:
     def __getattr__(self, name):
         return getattr(_active.get() or self.base, name)
 
+    def credential_origin(self, provider):
+        host = _active.get() or self.base
+        if not provider:
+            return None
+        if host._tenant_id is None:
+            return "managed"
+        if provider not in host._tenant_allowed:
+            return None
+        return "managed" if provider in host._tenant_managed else "tenant"
+
     async def execute_async(self, contract, *, shared_allowance=None, **kwargs):
         host = _active.get() or self.base
         if host._tenant_id is not None and contract.get("session"):
@@ -68,11 +78,8 @@ class ScopedHost:
             except (ValueError, DecisionError):
                 return {"ok": False, "error": "no_candidates", "trace": automatic_trace()}
         result = await host.execute_async(contract, **kwargs)
-        provider = (result.get("chosen") or {}).get("provider_id")
-        if provider and host._tenant_id is None:
-            result["credential_origin"] = "managed"
-        elif host._tenant_id is not None and provider in host._tenant_allowed:
-            result["credential_origin"] = "managed" if provider in host._tenant_managed else "tenant"
+        if origin := self.credential_origin((result.get("chosen") or {}).get("provider_id")):
+            result["credential_origin"] = origin
         if revision := _revision.get():
             result.setdefault("trace", {}).update(revision)
         if _automatic.get():
@@ -333,6 +340,9 @@ def install(app, scoped, handle_chat, chat_request):
                     raise ValueError()
             except (ValueError, TypeError):
                 return JSONResponse({"error": {"message": "Invalid project/environment scope"}}, status_code=400)
+        output_cap = request.headers.get(cp.MAX_OUTPUT_HEADER)
+        if output_cap is not None and not cp.MAX_OUTPUT_RE.fullmatch(output_cap):
+            return JSONResponse({"error": {"message": "Invalid output token cap"}}, status_code=400)
         # Schema depends only on router configuration. Keep the trusted tenant
         # gate without fetching credentials or building a tenant VM.
         if request.url.path == "/x/saas/policy-schema":
@@ -351,6 +361,7 @@ def install(app, scoped, handle_chat, chat_request):
                 tenant_id, credential_names(scoped.base.catalog()), **scope)
             child = await asyncio.to_thread(
                 scoped.base.for_tenant, tenant_id, env, managed, connections_config, **scope)
+            child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
         if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:

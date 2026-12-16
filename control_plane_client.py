@@ -63,9 +63,14 @@ ENV_ALLOWLIST = {
 }
 
 CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# Set only by the ingress, from the published limits.
+MAX_OUTPUT_HEADER = "x-unhardcoded-max-output-tokens"
+MAX_OUTPUT_RE = re.compile(r"[1-9][0-9]{0,18}")
 # Router -> ingress: "tenant" when the scope has no managed provider, so a call
 # without final metadata is still known to have used tenant credentials.
 CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
+# Router -> ingress: "in,out" USD per Mtok of the attempt that started streaming.
+STREAM_PRICE_HEADER = "x-unhardcoded-stream-price"
 
 _RESOLVE_CACHE_MAX = 4096
 _TIMEOUT = httpx.Timeout(3.0, connect=1.5)
@@ -420,6 +425,8 @@ def _validate_scope(data, tenant_id, project_id, environment_id):
 _SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
 SCOPE_LEVELS = ("organization", "project", "environment")   # widest first
 _BUDGET_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,12})?")
+_SHARED_ALLOWANCE_KEYS = {"scope", "guidance", "help_url", "hold_usd", "require_allowance", "settle_ledger_cost",
+                          "max_output_tokens"}
 _LABELS_MAX, _LABEL_KEY_MAX, _LABEL_VALUE_MAX = 32, 64, 256
 
 
@@ -470,16 +477,31 @@ def _parse_shared_allowance(value: Any) -> dict | None:
     monthly limit, only the allowance set through the internal budgets API."""
     if value is None:
         return None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not value.keys() <= _SHARED_ALLOWANCE_KEYS:
         raise ValueError("invalid shared allowance")
     scope = value.get("scope")
     if not isinstance(scope, str) or not CONNECTION_REF_RE.fullmatch(scope):
         raise ValueError("invalid allowance scope")
-    return {
+    parsed = {
         "scope": scope,
         "guidance": _optional_public_text(value.get("guidance"), 512),
         "help_url": _rate_limit_help_url(value.get("help_url")),
     }
+    if "hold_usd" in value:
+        parsed["hold_usd"] = _budget_amount(value["hold_usd"])
+        if not parsed["hold_usd"]:
+            raise ValueError("invalid allowance hold")
+    for flag in ("require_allowance", "settle_ledger_cost"):
+        if flag in value:
+            if type(value[flag]) is not bool:
+                raise ValueError(f"invalid {flag}")
+            parsed[flag] = value[flag]
+    if "max_output_tokens" in value:
+        cap = value["max_output_tokens"]
+        if type(cap) is not int or not MAX_OUTPUT_RE.fullmatch(str(cap)):
+            raise ValueError("invalid output token cap")
+        parsed["max_output_tokens"] = cap
+    return parsed
 
 
 def _positive_int_or_none(value: Any) -> int | None:
@@ -553,9 +575,10 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
     The response may carry the calling key's identity and limits (`key`:
     {id, subject, labels}; `limits`: {monthly_budget_usd, rate_per_min, burst,
     scope_budgets}); they are returned normalized (budget as Decimal, absent ->
-    None) and enforced by the ingress. `scope_budgets=1` tells the control plane
-    that this router enforces them. Because this lookup is uncached and keyed by
-    the digest, a revoked scoped key is refused on its very next request."""
+    None) and enforced by the ingress. `scope_budgets=1` and
+    `shared_allowance_settings=1` tell the control plane that this router enforces
+    them. Because this lookup is uncached and keyed by the digest, a revoked
+    scoped key is refused on its very next request."""
     try:
         scoped = project_id is not None or environment_id is not None
         if scoped:
@@ -567,7 +590,8 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
             path = f"/internal/tenants/{tenant_id}/routes/{name}"
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
-            params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1"} if scoped else None,
+            params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1",
+                    "shared_allowance_settings": "1"} if scoped else None,
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
         response.raise_for_status()

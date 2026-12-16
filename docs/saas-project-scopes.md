@@ -332,19 +332,69 @@ Responses, any path the route serves). It cannot be combined with
 There is no monthly limit and no per-call ceiling. The ingress reserves the
 same flat amount as the key-only path, `min(CLOUD_BUDGET_RESERVATION_USD,
 allowance - committed_usd)`, read under the scope lock in the transaction that
-reserves any key or group limit. It refuses with `402 shared_allowance_exhausted`
+reserves every limit and cap. It refuses with `402 shared_allowance_exhausted`
 when nothing remains, including a zero allowance and a scope whose allowance
 has not been set yet (the scope fails closed; a null allowance set by `PUT`
 does the same). Raising or lowering the allowance applies to the next
-admission and keeps the totals exact. The request is forwarded unchanged to the
-requested path.
+admission and keeps the totals exact. The request body is forwarded unchanged to
+the requested path.
+
+Optional settings, each absent by default. An invalid value or an unknown field
+makes the route unavailable. The scoped route lookup sends
+`shared_allowance_settings=1`, which tells the control plane that this router
+enforces them. Older routers ignore them, so a control plane that needs them
+must refuse a lookup without it, for example with 409:
+
+* `hold_usd`: a positive amount reserved instead of
+  `CLOUD_BUDGET_RESERVATION_USD`. A lower limit or cap on the key,
+  group, environment, project or organization still lowers it.
+* `require_allowance`: `true` also refuses once the allowance's `expires_at` has
+  passed. Without it the expiry is ignored.
+* `settle_ledger_cost`: `true` settles the allowance at what the control plane
+  debits for the exported ledger row, so the two totals normally stay in step:
+  * zero if `credential_origin` is `tenant`
+  * the winning inference cost if only `decision_credential_origin` is `tenant`
+  * otherwise `cost_usd`, or `winning_inference_cost_usd` when the total is
+    unknown but that cost has a basis, or zero
+
+  A call whose settlement is lost, for example because the process died, keeps its
+  hold for 15 minutes. That is longer than the default request deadline, stream
+  drain and settlement retries together. The next retention sweep, or the next
+  refusal in the same allowance, then gives the hold back to the allowance and the
+  caps. A settlement that arrives up to a day later still books its real cost.
+  If the settlement stays lost but the ledger row was written, the control plane
+  debits a cost that the allowance does not include. The control plane has to
+  correct that difference with `correction_usd`.
+
+  The cost is estimated in three cases. The ledger row carries the estimate in
+  `cost_usd` and `winning_inference_cost_usd`, with the basis:
+  * `estimated_stream`: a stream failed after it delivered output
+  * `estimated_disconnect`: the client left before the cost was known
+  * `estimated_usage`: an answer arrived from a priced model, but the provider
+    reported neither a cost nor token counts
+
+  The estimate prices the request text and the delivered text at 4 bytes per
+  token. It uses the list price of the attempt that started the output, or
+  `CLOUD_BUDGET_RESERVATION_USD` without one. Cached input is priced in full, so
+  a call with a mostly cached prompt can be overcharged. Media, hidden reasoning
+  and earlier failed attempts are not priced. A failure before any output costs
+  nothing.
+
+  Monthly limits and caps book the whole cost, whichever credentials served the
+  call. If it is unknown, they book the winning inference cost, zero for a
+  failed call, or else the reservation.
+* `max_output_tokens`: the highest `max_tokens` any provider call of the request
+  may carry. The router applies it after the policy, to every attempt, so
+  neither the caller nor the policy can raise it. A lower value is kept.
+  Providers that do not accept `max_tokens` (Codex) are not capped. A request
+  can make several provider calls, each with its own cap.
 
 Settlement replaces the reservation with the known cost on the bounded
 background queue. Once a call has been dispatched, an unknown total keeps the
-exact reservation, including after an HTTP error or upstream timeout, and a
-client disconnect during a stream with missing usage keeps it too (it is never
-raised to the flat amount). A call that was never dispatched releases its
-reservation at zero.
+exact reservation (unless `settle_ledger_cost` is set), including after an HTTP
+error or upstream timeout, and a client disconnect during a stream with missing
+usage keeps it too (it is never raised to the flat amount). A call that was
+never dispatched releases its reservation at zero.
 
 Because the reservation is flat, a call can cost more than it reserved.
 Overshoot already recorded by a settlement is part of `committed_usd` and
