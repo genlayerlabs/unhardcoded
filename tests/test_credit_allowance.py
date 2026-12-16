@@ -19,6 +19,7 @@ from shim import create_app
 from tests.test_key_subject_limits import (  # noqa: F401
     _ALLOWANCE_URL, _SHAPES, _allowance_state, _clean, _JsonResp, _post, _put_shared, _request, _resolve_with, _saas,
     _shape_post, _StreamResp, _Upstream, ALLOWANCE, KEY)
+from tests.test_nested_budgets import LEVELS, SUBJECTS, _everywhere, _nested, _spent
 from tests.test_saas_routes import ROOT
 
 CREDIT = {**ALLOWANCE, "hold_usd": Decimal("0.25"), "require_allowance": True, "settle_ledger_cost": True,
@@ -33,7 +34,8 @@ def client(monkeypatch):
     require_host_store()
     monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     monkeypatch.setattr(auth_proxy, "CLOUD_BUDGET_RESERVATION_USD", 0.05)
-    return TestClient(auth_proxy.app)
+    yield TestClient(auth_proxy.app)
+    auth_proxy.drain_settles()
 
 
 def committed(client):
@@ -50,10 +52,22 @@ def test_settings_are_parsed(monkeypatch):
 @pytest.mark.parametrize("bad", [
     {"hold_usd": "0"}, {"hold_usd": "-1"}, {"hold_usd": None}, {"hold_usd": True},
     {"require_allowance": "yes"}, {"require_allowance": None}, {"settle_ledger_cost": 1},
-    {"max_output_tokens": 0}, {"max_output_tokens": "1000"}, {"max_output_tokens": True}, {"max_output_tokens": None}])
+    {"max_output_tokens": 0}, {"max_output_tokens": "1000"}, {"max_output_tokens": True}, {"max_output_tokens": None},
+    {"max_output_tokens": 10**19}])
 def test_invalid_settings_make_the_route_unavailable(monkeypatch, bad):
     with pytest.raises(cpc.RouteUnavailable):
         _resolve_with(monkeypatch, {"key": KEY, "limits": {"shared_allowance": {"scope": "team", **bad}}})
+
+
+@pytest.mark.parametrize("hold", ["8192.000000000001", "9000"])
+@pytest.mark.parametrize("level", ["key", "project"])
+def test_a_hold_lowered_to_a_limit_fits_it(monkeypatch, client, level, hold):
+    exact = Decimal("8192.000000000001")  # str(float(exact)) ends in 2
+    _nested(monkeypatch, {"project": exact} if level == "project" else None,
+            monthly_budget_usd=exact if level == "key" else None,
+            shared_allowance={**CREDIT, "hold_usd": Decimal(hold)})
+    _put_shared(client, 0, "10000", int(time.time()) + 60)
+    assert _post(client).status_code == 200
 
 
 @pytest.mark.parametrize("allowance,budget,held", [
@@ -228,6 +242,12 @@ WIRE = {"scope": "team", "hold_usd": "0.25", "require_allowance": True, "max_out
 def test_every_provider_call_respects_the_output_cap(monkeypatch, client, path, body, xform, expected):
     _put_shared(client, 0, "1", int(time.time()) + 60)
     assert run_engine(monkeypatch, path, body, limits={"shared_allowance": WIRE}, xform=xform) == [expected]
+
+
+def test_the_highest_accepted_cap_serves(monkeypatch, client):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    limits = {"shared_allowance": {**WIRE, "max_output_tokens": 10**19 - 1}}
+    assert run_engine(monkeypatch, *_SHAPES["chat"], limits=limits) == [4096]  # the default without a cap
 
 
 def test_without_a_cap_the_callers_value_is_kept(monkeypatch, client):

@@ -65,6 +65,7 @@ ENV_ALLOWLIST = {
 CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # Set only by the ingress, from the published limits.
 MAX_OUTPUT_HEADER = "x-unhardcoded-max-output-tokens"
+MAX_OUTPUT_RE = re.compile(r"[1-9][0-9]{0,18}")
 # Router -> ingress: "tenant" when the scope has no managed provider, so a call
 # without final metadata is still known to have used tenant credentials.
 CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
@@ -493,7 +494,7 @@ def _parse_shared_allowance(value: Any) -> dict | None:
             parsed[flag] = value[flag]
     if "max_output_tokens" in value:
         cap = value["max_output_tokens"]
-        if type(cap) is not int or cap <= 0:
+        if type(cap) is not int or not MAX_OUTPUT_RE.fullmatch(str(cap)):
             raise ValueError("invalid output token cap")
         parsed["max_output_tokens"] = cap
     return parsed

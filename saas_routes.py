@@ -334,7 +334,7 @@ def install(app, scoped, handle_chat, chat_request):
             except (ValueError, TypeError):
                 return JSONResponse({"error": {"message": "Invalid project/environment scope"}}, status_code=400)
         output_cap = request.headers.get(cp.MAX_OUTPUT_HEADER)
-        if output_cap is not None and not re.fullmatch(r"[1-9][0-9]{0,18}", output_cap):
+        if output_cap is not None and not cp.MAX_OUTPUT_RE.fullmatch(output_cap):
             return JSONResponse({"error": {"message": "Invalid output token cap"}}, status_code=400)
         # Schema depends only on router configuration. Keep the trusted tenant
         # gate without fetching credentials or building a tenant VM.
