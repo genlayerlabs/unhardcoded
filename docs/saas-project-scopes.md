@@ -124,6 +124,39 @@ reservation. A failed call with unknown cost books zero. A lost reservation
 releases after 15 minutes and reported actual cost can exceed the estimate.
 The recorded `routing_summary` includes `key_id` and `subject`.
 
+### Environment, project and organization caps
+
+`limits.scope_budgets` caps the monthly spend of all scoped keys below a level.
+Unscoped keys count toward the organization's spend but are not refused by its cap:
+
+```json
+"scope_budgets": {"environment": "10.00", "project": null, "organization": "100.00"}
+```
+
+A missing or `null` level has no cap; zero refuses every call. An unknown level,
+an invalid amount, or caps on an unscoped key make the route unavailable. The
+scoped route lookup sends `scope_budgets=1`, which tells the control plane that
+this router enforces caps. The router derives the budget subjects from the
+scope it authenticated: `e:<environment id>`, `p:<project id>` and
+`o:<tenant id>`.
+
+One transaction checks the organization, project, environment, key or group, and
+shared scope, and reserves the same amount on each limited one. A refusal names
+the widest exhausted level with `402 organization_budget_exhausted`,
+`project_budget_exhausted` or `environment_budget_exhausted`, in the shape of
+`key_budget_exhausted`, and reserves nothing. The flat reservation is capped at
+the smallest limit. A `shared_budget` call reserves its full
+`max_call_cost_usd`, so every cap must have room for it. An exhausted cap also
+refuses calls that `tenant_fallback_usd` would otherwise serve with tenant
+credentials.
+
+Settlement books the cost on every level, limited or not, so a cap set during a
+month counts what that month already spent. It does not count calls settled by a
+router without this feature. Calls without a key identity are not booked. If a
+call has no reservation at all, unknown cost books nothing. If a settlement is
+lost, levels without a reservation miss that call. Calls of one organization
+take turns on its usage row while they reserve and settle.
+
 A published route can also include `limits.shared_budget`:
 
 ```json
@@ -353,7 +386,8 @@ and `last_ts`. The timestamps in a group are the first and last refusal
 times in epoch seconds.
 
 For authenticated SaaS tenants, the reason is the response error code
-(`key_budget_exhausted`, `key_rate_limit`, `consumer_budget_exhausted`,
+(for example `key_budget_exhausted`, `organization_budget_exhausted`,
+`key_rate_limit`, `shared_budget_exhausted`, `consumer_budget_exhausted`,
 or `caller_rate_limit`). A tenant-level limit without a resolved key
 subject appears with `subject: null`. Unauthorized requests lack a
 verified tenant and appear only in the existing reason-level
