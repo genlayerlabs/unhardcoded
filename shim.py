@@ -1684,7 +1684,8 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     async def _handle_stream(contract: dict, req: ChatRequest):
         """True streaming with fallback before the commit point (the first
-        content delta). Pre-commit exhaustion returns the normal JSON error;
+        content delta). A failure after it ends the stream with the error.
+        Pre-commit exhaustion returns the normal JSON error;
         a complete-but-uncommitted success (mocked backends, api_kinds
         without stream variants) is pseudo-streamed as SSE."""
         queue: asyncio.Queue = asyncio.Queue()
@@ -1701,7 +1702,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                         commit.set_result((time.perf_counter() - started) * 1000)
                         streaming = attempt
                     await queue.put(delta)
-                return await streaming_call(request, emit)
+                return {**await streaming_call(request, emit), "output_sent": commit.done()}
 
         def on_attempt(candidate: dict) -> None:
             nonlocal attempt

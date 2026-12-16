@@ -357,3 +357,34 @@ def test_other_routes_keep_a_computed_zero_without_usage(monkeypatch, client):
     assert _post(client).status_code == 200
     assert _spent() == _everywhere(0)
     assert exported(client, monkeypatch)["cost_basis"] == "computed"
+
+
+@pytest.mark.parametrize("plan", [{"action": "next_candidate"}, {"action": "retry_same", "attempts": 1, "backoff_ms": 1}])
+@pytest.mark.parametrize("delivered", [False, True])
+def test_a_failure_after_output_ends_the_stream(plan, delivered):
+    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/saas.lua",
+                         env={"OPENAI_API_KEY": "operator", "ANTHROPIC_API_KEY": "operator"})
+    host.init()
+    calls = []
+
+    async def provider(request, emit):
+        calls.append(request["provider_id"])
+        if len(calls) > 1:
+            await emit("second")
+            return {"ok": True, "latency_ms": 5, "response": {"text": "second"}}
+        if delivered:
+            await emit("first")
+        return {"ok": False, "error_kind": "stream_interrupted", "latency_ms": 5, "error_message": "reset"}
+    response = TestClient(shim.create_app(host, streaming_call=provider)).post("/v1/chat/completions", json={
+        "stream": True, "messages": [{"role": "user", "content": "Hi"}],
+        "policy_ir": ["policy", ["meets_req"], *TERM[2:5], ["always", plan]]})
+    if delivered:
+        assert len(calls) == 1
+        assert '"first"' in response.text and "second" not in response.text
+        assert '"stream_interrupted"' in response.text and response.text.endswith("data: [DONE]\n\n")
+        assert '"attempted"' in response.text
+        breakers = host.dump_state()["circuit_breakers"]
+        assert list(breakers) == calls
+    else:
+        assert len(calls) == 2
+        assert '"second"' in response.text and '"error"' not in response.text

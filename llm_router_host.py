@@ -759,6 +759,7 @@ end
         A prepare_call hook can supply an override for a pinned attempt or deny
         the candidate before provider spend admission.
         on_attempt receives the provider and prices of each attempt before its call.
+        A failed response marked `output_sent` ends the run, whatever the policy plans.
         """
         if self._should_enforce_provider_auth():
             self._sync_provider_auth_state()
@@ -848,6 +849,13 @@ end
                     }))
                     provider_diagnostics.append(diagnostic)
                 step = self.router.execute_step(handle, None, _to_lua(self.lua, resp))
+                if resp.get("output_sent") and not resp.get("ok") and step["status"] != "done":
+                    # The caller already has text that another attempt would repeat.
+                    trace = _to_py(handle["trace"])
+                    trace["total_latency_ms"] = self._now_ms() - trace["started_at_ms"]
+                    if provider_diagnostics:
+                        trace["provider_diagnostics"] = provider_diagnostics
+                    return {"ok": False, "error": resp.get("error_kind") or "unknown", "trace": trace}
             elif status == "wait":
                 until_ms = step["until_ms"] or 0
                 delay_s = max(0.0, (until_ms - self._now_ms()) / 1000.0)
