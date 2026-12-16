@@ -384,7 +384,7 @@ def test_budget_store_unavailable_is_503(monkeypatch):
     require_host_store()
     up = _Upstream()
     _saas(monkeypatch, limits={"monthly_budget_usd": "1", "rate_per_min": None, "burst": None}, upstream=up)
-    monkeypatch.setattr(host_store, "reserve_subject_budget", lambda *a, **k: (False, False, 0.0, 0.0))
+    monkeypatch.setattr(host_store, "reserve_subject_budget", lambda *a, **k: (None, False, 0.0, 0.0))
     r = _post(TestClient(auth_proxy.app))
     assert r.status_code == 503 and r.json()["error"]["code"] == "key_budget_unavailable"
     assert up.requests == []
@@ -534,10 +534,10 @@ def test_revoked_scoped_key_rejected_on_next_request_despite_cached_resolve(monk
 
 def test_reservation_admission_and_settle_idempotent(host_store_clean):
     hs = host_store_clean
-    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r1") == (True, True, 0.0, 0.05)
-    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r2")[:2] == (True, True)
-    allowed, ok, spent, reserved = hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r3")
-    assert (allowed, ok, spent, reserved) == (False, True, 0.0, pytest.approx(0.10))
+    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r1") == (None, True, 0.0, 0.05)
+    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r2")[:2] == (None, True)
+    rejected, ok, spent, reserved = hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r3")
+    assert (rejected, ok, spent, reserved) == ("k:1", True, 0.0, pytest.approx(0.10))
     assert hs.settle_subject_budget("r1", 0.07) == (True, True)
     assert hs.settle_subject_budget("r1", 0.07) == (False, True)       # no double count
     assert hs.settle_subject_budget("r2", None) == (True, True)        # unknown cost -> 0
@@ -546,20 +546,20 @@ def test_reservation_admission_and_settle_idempotent(host_store_clean):
         {"subject": "k:1", "spent_usd": 0.07, "reserved_usd": 0.0},
         {"subject": "k:2", "spent_usd": 0.0, "reserved_usd": 0.0}]
     # spent 0.07 + 0.05 > 0.10
-    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r4")[0] is False
+    assert hs.reserve_subject_budget(1, "k:1", "2030-01", 0.10, 0.05, "r4")[0] == "k:1"
     assert hs.settle_subject_budget("neg", -5) == (False, True)
 
 
 def test_expired_reservations_are_swept_and_still_settle_once(host_store_clean):
     hs = host_store_clean
     t = 1_900_000_000.0
-    assert hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "old", ttl_s=10, now=t)[0]
-    assert hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "blocked", ttl_s=10, now=t + 5)[0] is False
+    assert hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "old", ttl_s=10, now=t)[0] is None
+    assert hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "blocked", ttl_s=10, now=t + 5)[0] == "g:3"
     # The reads ignore an expired holder even before a sweep.
     assert hs.subject_budgets(2, "2030-02", ["g:3"], now=t + 11)[0]["reserved_usd"] == 0.0
-    allowed, ok, spent, reserved = hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "new",
+    rejected, ok, spent, reserved = hs.reserve_subject_budget(2, "g:3", "2030-02", 0.05, 0.05, "new",
                                                               ttl_s=10, now=t + 11)
-    assert (allowed, reserved) == (True, pytest.approx(0.05))
+    assert (rejected, reserved) == (None, pytest.approx(0.05))
     # The dead holder's late settle books its cost once without un-reserving "new".
     assert hs.settle_subject_budget("old", 0.01) == (True, True)
     assert hs.settle_subject_budget("old", 0.01) == (False, True)
@@ -581,8 +581,8 @@ def test_concurrent_reservations_never_exceed_limit(host_store_clean):
         t.start()
     for t in threads:
         t.join()
-    assert all(ok for _a, ok, _s, _r in results)
-    assert sum(1 for allowed, *_ in results if allowed) == 20
+    assert all(ok for _rejected, ok, _s, _r in results)
+    assert sum(1 for rejected, *_ in results if rejected is None) == 20
     assert hs.subject_budgets(3, "2030-03", ["g:9"])[0]["reserved_usd"] == pytest.approx(1.0)
 
 
@@ -829,9 +829,9 @@ def test_failed_settle_is_retried(monkeypatch):
     monkeypatch.setattr(auth_proxy, "SETTLE_RETRY_DELAYS_S", (0.0, 0.0, 0.0))
     real, calls = host_store.settle_subject_budget, []
 
-    def flaky(reservation_id, cost):
+    def flaky(reservation_id, cost, levels):
         calls.append(reservation_id)
-        return (False, False) if len(calls) < 3 else real(reservation_id, cost)
+        return (False, False) if len(calls) < 3 else real(reservation_id, cost, levels)
     monkeypatch.setattr(host_store, "settle_subject_budget", flaky)
     _saas(monkeypatch, limits={"monthly_budget_usd": "1.00", "rate_per_min": None, "burst": None})
     assert _post(TestClient(auth_proxy.app)).status_code == 200

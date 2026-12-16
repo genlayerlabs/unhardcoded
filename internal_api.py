@@ -65,7 +65,7 @@ _POSITIVE_ID = re.compile(r"[1-9][0-9]{0,17}")
 _RECENT_LIMIT_MAX = 500
 _EXPORT_LIMIT_MAX = 5000
 _BUDGET_SUBJECTS_MAX = 500
-_SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
+_SUBJECT_RE = re.compile(r"[gkepo]:[1-9][0-9]{0,17}")
 _PERIOD_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _MAX_TS = 253402300799   # 9999-12-31T23:59:59Z: beyond it the ledger's to_timestamp overflows
 

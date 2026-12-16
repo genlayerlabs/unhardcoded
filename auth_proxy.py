@@ -969,36 +969,61 @@ def _caller_rate_limit_response(meta: dict[str, Any], retry_after_s: float) -> J
 # this worker. Scoped calls retain their precharge if reconciliation is lost.
 _SETTLE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="budget-settle")
 _settle_slots = BoundedSemaphore(256)
+# Separate, so failing bookings of calls without a reservation cannot delay settlements.
+_UNRESERVED_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="budget-book")
+_unreserved_slots = BoundedSemaphore(128)
 _pending_settles: set[concurrent.futures.Future] = set()
 SETTLE_RETRY_DELAYS_S = (0.5, 2.0, 5.0, 15.0, 60.0)
 
 
-def _submit_settle(reservation_id: str, cost: Decimal | float | None, caller: str) -> None:
+_LEVEL_BY_PREFIX = {f"{level[0]}:": level for level in control_plane_client.SCOPE_LEVELS}
+
+
+def _budget_levels(auth: dict, key_identity: dict | None, limits: dict) -> list[tuple[str, Decimal | None]]:
+    """Each subject the call spends from with its monthly limit, widest first."""
+    if key_identity is None:
+        return []
+    ids = {"organization": auth["tenant_id"]}
+    if auth.get("scope_version") == 2:
+        ids.update(project=auth["project_id"], environment=auth["environment_id"])
+    caps = limits.get("scope_budgets") or {}
+    return [*((f"{level[0]}:{ids[level]}", caps.get(level))
+              for level in control_plane_client.SCOPE_LEVELS if level in ids),
+            (key_identity["subject"], limits.get("monthly_budget_usd"))]
+
+
+def _submit_settle(call_id: str, cost: Decimal | float | None, caller: str,
+                   levels: tuple[int, str, list[str]] | None = None, *, reserved: bool = True) -> None:
+    """Book the call's cost against its reservation, if any, and the `levels`
+    it spends from (see host_store.settle_subject_budget)."""
+    pool, slots = (_SETTLE_POOL, _settle_slots) if reserved else (_UNRESERVED_POOL, _unreserved_slots)
+
     def settle() -> None:
         # Retried so a brief store outage does not lose the call's cost; a
         # reservation swept after its TTL still books its cost once.
+        book = host_store.settle_subject_budget if reserved else host_store.book_unreserved_spend
         for delay in SETTLE_RETRY_DELAYS_S:
-            _settled, store_ok = host_store.settle_subject_budget(reservation_id, cost)
+            _settled, store_ok = book(call_id, cost, levels)
             if store_ok:
                 return
             _metric_store_error("key_budget")
             time.sleep(delay)
         _log({"event": "key_budget_settle_failed", "caller": caller})
-    if not _settle_slots.acquire(blocking=False):
+    if not slots.acquire(blocking=False):
         _metric_store_error("key_budget")
         _log({"event": "key_budget_settle_queue_full", "caller": caller})
         return
     try:
-        future = _SETTLE_POOL.submit(settle)
+        future = pool.submit(settle)
     except RuntimeError:
-        _settle_slots.release()
+        slots.release()
         _metric_store_error("key_budget")
         return
     _pending_settles.add(future)
 
     def finished(done: concurrent.futures.Future) -> None:
         _pending_settles.discard(done)
-        _settle_slots.release()
+        slots.release()
 
     future.add_done_callback(finished)
 
@@ -4427,7 +4452,13 @@ async def proxy(path: str, request: Request) -> Response:
     # from here on every exit path must settle it (see _settle_reservation).
     reservation: dict[str, Any] | None = None
     admission_scope = admission_hold = None
-    budget_limit = key_limits.get("monthly_budget_usd")
+    budget_levels = _budget_levels(auth, key_identity, key_limits)
+    budget_period = time.strftime("%Y-%m", time.gmtime())
+    spend_levels = ((int(auth["tenant_id"]), budget_period, [level for level, _ in budget_levels])
+                    if budget_levels else None)
+    budget_limits = {subject: limit for subject, limit in budget_levels if limit is not None}
+    scope_caps = [(level, limit) for level, limit in budget_limits.items() if level != subject]
+    budget_limit = budget_limits.get(subject)
     shared_budget = key_limits.get("shared_budget")
     if shared_budget and (path != "v1/chat/completions" or len(body) > shared_cost.MAX_BODY_BYTES
                           or not shared_cost.supported_payload(payload)):
@@ -4441,10 +4472,9 @@ async def proxy(path: str, request: Request) -> Response:
             "message": "Request allowance is unavailable", "type": "server_error",
             "code": "request_allowance_unavailable"}})
     shared_allowance = key_limits.get("shared_allowance")
-    if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
+    if budget_limits or shared_budget is not None or shared_allowance is not None:
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
-                  CLOUD_BUDGET_RESERVATION_USD if budget_limit is None else
-                  min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
+                  min([CLOUD_BUDGET_RESERVATION_USD, *map(float, budget_limits.values())]))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
 
@@ -4460,7 +4490,7 @@ async def proxy(path: str, request: Request) -> Response:
                     if done.cancelled() or done.exception() is not None:
                         return
                     result = done.result()
-                    if result[1] and (result[0] is None or result[0] is True):
+                    if result[1] and result[0] is None:
                         _submit_settle(reservation["id"], 0.0, caller)
                 task.add_done_callback(release)
                 raise
@@ -4473,24 +4503,22 @@ async def proxy(path: str, request: Request) -> Response:
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
                 strict=shared_budget.get("require_allowance", False),
-                fallback=tenant_fallback)
+                fallback=tenant_fallback, scope_caps=scope_caps)
             admission_scope = scope
-            allowed = rejected is None
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
         elif shared_allowance:
             rejected, store_ok, spent_usd, admission_hold = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, shared_allowance["scope"], None, amount,
-                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True, scope_caps=scope_caps)
             admission_scope = shared_allowance["scope"]
-            allowed = rejected is None
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
-            period = time.strftime("%Y-%m", time.gmtime())
-            allowed, store_ok, spent_usd, _reserved = await _admit(
+            rejected, store_ok, spent_usd, _reserved = await _admit(
                 host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
-                period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S)
+                budget_period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
+                scope_caps=scope_caps)
         if not store_ok:
             _metric_store_error("key_budget")
             _record_reject(reason="key_budget_unavailable", path="/" + path,
@@ -4498,15 +4526,16 @@ async def proxy(path: str, request: Request) -> Response:
             return JSONResponse(status_code=503, content={"error": {
                 "message": "key budget state is temporarily unavailable",
                 "type": "server_error", "code": "key_budget_unavailable"}})
-        if not allowed and tenant_fallback is not None:
+        exhausted_level = _LEVEL_BY_PREFIX.get((rejected or "")[:2])
+        if rejected is not None and tenant_fallback is not None and exhausted_level is None:
             # A request slot can still authorize tenant credentials. A zero
             # envelope must never authorize a managed attempt, even a free one.
             reservation = None
-        elif not allowed:
-            kind = "shared" if shared_exhausted else "key"
+        elif rejected is not None:
+            kind = "shared" if shared_exhausted else exhausted_level or "key"
             code = f"{kind}_budget_exhausted"
             limit = (shared_budget["monthly_budget_usd"] if shared_exhausted and shared_budget
-                     else budget_limit)
+                     else budget_limits.get(rejected))
             if allowance_exhausted:
                 code = "shared_allowance_exhausted"
                 error = {"message": "shared allowance exhausted", "type": "budget_error",
@@ -4524,10 +4553,13 @@ async def proxy(path: str, request: Request) -> Response:
             return JSONResponse(status_code=402, content={"error": error})
 
     def _settle_reservation(cost: Decimal | float | None) -> None:
-        if reservation is None or reservation["done"]:
+        if reservation is None:
+            if spend_levels and cost:
+                _submit_settle(secrets.token_hex(16), cost, caller, spend_levels, reserved=False)
             return
-        reservation["done"] = True
-        _submit_settle(reservation["id"], cost, caller)
+        if not reservation["done"]:
+            reservation["done"] = True
+            _submit_settle(reservation["id"], cost, caller, spend_levels)
 
     try:
         acquired = await _capacity_acquire()
