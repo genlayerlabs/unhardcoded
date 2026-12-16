@@ -63,6 +63,8 @@ ENV_ALLOWLIST = {
 }
 
 CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# Set only by the ingress, from the published limits.
+MAX_OUTPUT_HEADER = "x-unhardcoded-max-output-tokens"
 
 _RESOLVE_CACHE_MAX = 4096
 _TIMEOUT = httpx.Timeout(3.0, connect=1.5)
@@ -472,11 +474,26 @@ def _parse_shared_allowance(value: Any) -> dict | None:
     scope = value.get("scope")
     if not isinstance(scope, str) or not CONNECTION_REF_RE.fullmatch(scope):
         raise ValueError("invalid allowance scope")
-    return {
+    parsed = {
         "scope": scope,
         "guidance": _optional_public_text(value.get("guidance"), 512),
         "help_url": _rate_limit_help_url(value.get("help_url")),
     }
+    if "hold_usd" in value:
+        parsed["hold_usd"] = _budget_amount(value["hold_usd"])
+        if not parsed["hold_usd"]:
+            raise ValueError("invalid allowance hold")
+    for flag in ("require_allowance", "settle_ledger_cost"):
+        if flag in value:
+            if type(value[flag]) is not bool:
+                raise ValueError(f"invalid {flag}")
+            parsed[flag] = value[flag]
+    if "max_output_tokens" in value:
+        cap = value["max_output_tokens"]
+        if type(cap) is not int or cap <= 0:
+            raise ValueError("invalid output token cap")
+        parsed["max_output_tokens"] = cap
+    return parsed
 
 
 def _positive_int_or_none(value: Any) -> int | None:

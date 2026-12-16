@@ -2482,7 +2482,8 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     With `flat`, `scope_limit` is ignored and the scope is bounded only by its
     durable allowance, which must be set: the reservation is
     min(ceiling, allowance - committed), read under the scope lock, and is
-    refused when nothing remains.
+    refused when nothing remains. It ignores the allowance's expiry unless
+    `strict` is also set.
 
     With `strict`, a scope with no account row, no allowance, or an expired
     allowance (PostgreSQL clock) is refused instead of admitted uncapped.
@@ -2578,7 +2579,7 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     # Fail closed until an allowance is set; zero refuses even when
                     # a negative correction makes committed spend negative.
                     exhausted = (account is None or account[0] is None or account[0] <= 0
-                                 or account[0] <= account[1])
+                                 or account[0] <= account[1] or (strict and account[3]))
                     if not exhausted:
                         amount = min(amount, account[0] - account[1])
                 elif strict:
@@ -2694,7 +2695,7 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None)
                         " settled_usd=settled_usd+%s WHERE tenant_id=%s AND subject=%s",
                         (amount, cost, tenant_id, subject))
                 if precharged and delta > 0 and row_id.endswith(":scope"):
-                    _log.warning("shared budget actual cost exceeded the published call ceiling")
+                    _log.warning("shared scope actual cost exceeded the amount held for the call")
                 if precharged:
                     conn.execute(
                         "UPDATE subject_budget_usage SET spent_usd=spent_usd+%s, updated_at=%s"

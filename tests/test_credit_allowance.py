@@ -1,0 +1,223 @@
+"""Optional `limits.shared_allowance` settings: its own hold, allowance expiry,
+settlement at the ledger cost, and an output-token cap enforced on every provider call."""
+import asyncio
+import json
+import time
+from decimal import Decimal
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import auth_proxy
+import control_plane_client as cpc
+from conftest import require_host_store
+from control_plane_client import MAX_OUTPUT_HEADER
+from llm_router_host import LLMRouterHost
+from shim import create_app
+from tests.test_key_subject_limits import (  # noqa: F401
+    _ALLOWANCE_URL, _SHAPES, _allowance_state, _clean, _JsonResp, _post, _put_shared, _request, _resolve_with, _saas,
+    _shape_post, _StreamResp, _Upstream, ALLOWANCE, KEY)
+from tests.test_saas_routes import ROOT
+
+CREDIT = {**ALLOWANCE, "hold_usd": Decimal("0.25"), "require_allowance": True, "settle_ledger_cost": True,
+          "max_output_tokens": 1000}
+COMPACT = {"messages": [{"role": "user" if i % 2 else "assistant", "content": f"m{i}"} for i in range(12)],
+           "keep_recent": 4}
+TERM = ["policy", ["family_eq", "primary"], ["zero"], ["ordered"], ["id"], ["always", {"action": "next_candidate"}]]
+
+
+@pytest.fixture
+def client(monkeypatch):
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    monkeypatch.setattr(auth_proxy, "CLOUD_BUDGET_RESERVATION_USD", 0.05)
+    return TestClient(auth_proxy.app)
+
+
+def committed(client):
+    return Decimal(_allowance_state(client)["committed_usd"])
+
+
+def test_settings_are_parsed(monkeypatch):
+    sent = {"scope": "team", "hold_usd": "0.25", "require_allowance": True, "settle_ledger_cost": True,
+            "max_output_tokens": 1000}
+    parsed = _resolve_with(monkeypatch, {"key": KEY, "limits": {"shared_allowance": sent}})["limits"]["shared_allowance"]
+    assert parsed == {**sent, "hold_usd": Decimal("0.25"), "guidance": None, "help_url": None}
+
+
+@pytest.mark.parametrize("bad", [
+    {"hold_usd": "0"}, {"hold_usd": "-1"}, {"hold_usd": None}, {"hold_usd": True},
+    {"require_allowance": "yes"}, {"require_allowance": None}, {"settle_ledger_cost": 1},
+    {"max_output_tokens": 0}, {"max_output_tokens": "1000"}, {"max_output_tokens": True}, {"max_output_tokens": None}])
+def test_invalid_settings_make_the_route_unavailable(monkeypatch, bad):
+    with pytest.raises(cpc.RouteUnavailable):
+        _resolve_with(monkeypatch, {"key": KEY, "limits": {"shared_allowance": {"scope": "team", **bad}}})
+
+
+@pytest.mark.parametrize("allowance,budget,held", [
+    ("1", None, "0.25"), ("0.10", None, "0.10"), ("1", Decimal("0.02"), "0.02")])
+def test_the_scope_sets_its_own_hold(monkeypatch, client, allowance, budget, held):
+    _saas(monkeypatch, limits={"shared_allowance": CREDIT, "monthly_budget_usd": budget})
+    _put_shared(client, 0, allowance, int(time.time()) + 60)
+    assert _post(client).status_code == 200
+    assert Decimal(_allowance_state(client)["precharged_usd"]) == Decimal(held)
+
+
+def test_a_call_above_the_hold_settles_at_its_cost(monkeypatch, client):
+    _saas(monkeypatch, limits={"shared_allowance": CREDIT}, upstream=_Upstream(lambda: _JsonResp(cost=0.9)))
+    _put_shared(client, 0, "0.5", int(time.time()) + 60)
+    assert _post(client).status_code == 200
+    assert committed(client) == Decimal("0.9")
+    assert _post(client).json()["error"]["code"] == "shared_allowance_exhausted"
+
+
+@pytest.mark.parametrize("required,expires_in,status", [
+    (True, -1, 402), (True, 60, 200), (True, None, 200), (False, -1, 200)])
+def test_an_expired_allowance_refuses_when_required(monkeypatch, client, required, expires_in, status):
+    upstream = _saas(monkeypatch, limits={"shared_allowance": {**CREDIT, "require_allowance": required}})
+    _put_shared(client, 0, "1", None if expires_in is None else int(time.time()) + expires_in)
+    assert _post(client).status_code == status
+    assert len(upstream.requests) == (status == 200)
+
+
+class _Events(_StreamResp):
+    def __init__(self, *events, then=None):
+        super().__init__()
+        self.events, self.then = events, then
+
+    async def aiter_raw(self):
+        for event in self.events:
+            yield f"data: {json.dumps(event)}\n\n".encode()
+        if self.then:
+            raise self.then
+        yield b"data: [DONE]\n\n"
+
+
+def reply(status=200, **metadata):
+    response = _JsonResp(status_code=status)
+    response._body = json.dumps({"messages": [], "x_router": {"provider": "p", "cost_usd": None, **metadata}}).encode()
+    return lambda: response
+
+
+WINNING = {"cost_basis": "unknown_total", "winning_inference_cost_usd": 0.07, "winning_inference_cost_basis": "reported"}
+
+
+@pytest.mark.parametrize("make,expected", [
+    (reply(502), "0"),
+    (reply(502, cost_usd=0.01), "0.01"),
+    (reply(), "0"),
+    (reply(cost_usd=0.000001, cost_usd_exact="0.000000500001"), "0.000001"),
+    (reply(**WINNING), "0.07"),
+    (reply(**{**WINNING, "winning_inference_cost_basis": None}), "0"),
+    (reply(cost_basis="unknown_total"), "0"),
+    (lambda: httpx.ConnectError("down"), "0"),
+    (lambda: _Events({"x_router": {"cost_usd": None}}, {"error": {"code": "exhausted"}}), "0"),
+    (lambda: _Events({"choices": []}, then=httpx.ReadError("reset")), "0"),
+    (lambda: _Events({"usage": {}, "x_router": {"cost_usd": None, **WINNING}}), "0.07")])
+def test_a_call_settles_at_its_ledger_cost(monkeypatch, client, make, expected):
+    """The control plane debits the exported row, so the two totals must not drift."""
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    _saas(monkeypatch, limits={"shared_allowance": CREDIT}, upstream=_Upstream(make))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    try:
+        _post(client)
+    except httpx.ReadError:
+        pass  # the broken stream reaches the caller
+    assert committed(client) == Decimal(expected)
+    (row,) = client.get("/internal/usage/export", headers={"x-internal-secret": "test-secret"},
+                        params={"caller": "app-a"}).json()["rows"]
+    exported = row["winning_inference_cost_usd"] if row["winning_inference_cost_basis"] else row["cost_usd"]
+    assert Decimal(str(exported or 0)) == Decimal(expected)
+
+
+def test_a_failed_compaction_costs_nothing(monkeypatch, client):
+    _saas(monkeypatch, limits={"shared_allowance": CREDIT}, upstream=_Upstream(reply(error="exhausted")))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    client.post("/v1/compact", headers={"Authorization": "Bearer tok-a"}, json={"model": "route:production", **COMPACT})
+    assert committed(client) == 0
+
+
+@pytest.mark.parametrize("ledger,expected", [(True, "0.05"), (False, "0.25")])
+def test_a_disconnect_without_usage_settles_at_the_estimate(monkeypatch, client, ledger, expected):
+    monkeypatch.setattr(auth_proxy, "STREAM_DRAIN_TIMEOUT_S", 0.05)
+    _saas(monkeypatch, limits={"shared_allowance": {**CREDIT, "settle_ledger_cost": ledger}},
+          upstream=_Upstream(lambda: _StreamResp(stall=True)))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+
+    async def disconnect():
+        response = await auth_proxy.proxy("v1/chat/completions", _request())
+        await response.body_iterator.__anext__()
+        await response.body_iterator.aclose()
+        await response.background()
+        await asyncio.sleep(0.3)
+    asyncio.run(disconnect())
+    assert committed(client) == Decimal(expected)
+
+
+@pytest.mark.parametrize("limits,expected", [({"shared_allowance": CREDIT}, "1000"), ({}, None)])
+def test_only_the_route_sets_the_output_cap(monkeypatch, client, limits, expected):
+    upstream = _saas(monkeypatch, limits=limits)
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    response = client.post("/v1/chat/completions", headers={"Authorization": "Bearer tok-a", MAX_OUTPUT_HEADER: "999999"},
+                           json={"model": "route:production", "messages": []})
+    assert response.status_code == 200
+    assert upstream.requests[0]["headers"].get(MAX_OUTPUT_HEADER) == expected
+
+
+def run_engine(monkeypatch, path, body, *, limits, xform=("id",)):
+    """Actual ingress, shim and engine; only the control plane and the provider are faked."""
+    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/saas.lua")
+    host.init()
+    sent = []
+    term = [*TERM[:4], list(xform), TERM[5]]
+
+    async def provider(request):
+        sent.append(request.get("max_tokens"))
+        return {"ok": True, "latency_ms": 5, "response": {"text": "Hi", "tokens_in": 9, "tokens_out": 2}}
+    host.set_async_call_hook(provider)
+
+    def control_plane(request):
+        if request.url.path.endswith("/provider-env"):
+            data = {"env": {"OPENAI_API_KEY": "sk-tenant"}}
+        elif "/routes/" in request.url.path:
+            data = {"policy_ir": term, "policy_id": host.normalize_policy(term)["policy_id"], "revision": 3,
+                    "execution": {}, "route": "route:production", "key": KEY, "limits": limits}
+        else:
+            data = {"active": True, "consumer": "app-a", "tenant_id": 5}
+        return httpx.Response(200, json=data)
+    control = httpx.AsyncClient(transport=httpx.MockTransport(control_plane))
+    router = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(host)), base_url="http://router.test")
+    monkeypatch.setattr(cpc, "_client", control)
+    monkeypatch.setattr(auth_proxy, "_client", router)
+    try:
+        response = TestClient(auth_proxy.app).post(
+            path, headers={"Authorization": "Bearer engine"}, json={"model": "route:production", **body})
+        assert response.status_code == 200, response.text
+    finally:
+        asyncio.run(control.aclose())
+        asyncio.run(router.aclose())
+    return sent
+
+
+WIRE = {"scope": "team", "hold_usd": "0.25", "require_allowance": True, "max_output_tokens": 1000}
+
+
+@pytest.mark.parametrize("path,body,xform,expected", [
+    (*_SHAPES["chat"], ("id",), 1000),
+    ("/v1/chat/completions", {**_SHAPES["chat"][1], "max_tokens": 50_000}, ("id",), 1000),
+    ("/v1/chat/completions", {**_SHAPES["chat"][1], "max_tokens": 1000}, ("id",), 1000),
+    ("/v1/chat/completions", {**_SHAPES["chat"][1], "max_tokens": 10}, ("id",), 10),
+    ("/v1/chat/completions", {**_SHAPES["chat"][1], "max_tokens": -1}, ("id",), 1000),
+    ("/v1/chat/completions", {**_SHAPES["chat"][1], "max_tokens": 10}, ("set_param", "max_tokens", 50_000), 1000),
+    (*_SHAPES["chat_stream"], ("id",), 1000),
+    ("/v1/responses", {"input": "Hi", "max_output_tokens": 50_000}, ("id",), 1000),
+    ("/v1/compact", {**COMPACT, "max_tokens": 50_000}, ("id",), 1000)])
+def test_every_provider_call_respects_the_output_cap(monkeypatch, client, path, body, xform, expected):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    assert run_engine(monkeypatch, path, body, limits={"shared_allowance": WIRE}, xform=xform) == [expected]
+
+
+def test_without_a_cap_the_callers_value_is_kept(monkeypatch, client):
+    body = {**_SHAPES["chat"][1], "max_tokens": 50_000}
+    assert run_engine(monkeypatch, "/v1/chat/completions", body, limits={}) == [50_000]

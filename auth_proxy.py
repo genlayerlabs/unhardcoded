@@ -4442,9 +4442,9 @@ async def proxy(path: str, request: Request) -> Response:
             "code": "request_allowance_unavailable"}})
     shared_allowance = key_limits.get("shared_allowance")
     if budget_limit is not None or shared_budget is not None or shared_allowance is not None:
+        flat_hold = (shared_allowance or {}).get("hold_usd", CLOUD_BUDGET_RESERVATION_USD)
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
-                  CLOUD_BUDGET_RESERVATION_USD if budget_limit is None else
-                  min(CLOUD_BUDGET_RESERVATION_USD, float(budget_limit)))
+                  flat_hold if budget_limit is None else min(float(flat_hold), float(budget_limit)))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
 
@@ -4482,7 +4482,8 @@ async def proxy(path: str, request: Request) -> Response:
             rejected, store_ok, spent_usd, admission_hold = await _admit(
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, shared_allowance["scope"], None, amount,
-                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True)
+                reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True,
+                strict=shared_allowance.get("require_allowance", False))
             admission_scope = shared_allowance["scope"]
             allowed = rejected is None
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
@@ -4696,6 +4697,11 @@ async def proxy(path: str, request: Request) -> Response:
                 if shared_budget:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
+                elif shared_allowance and shared_allowance.get("settle_ledger_cost"):
+                    # The amount the control plane reads from the exported row.
+                    winning = (cost_basis == "unknown_total" and winning_inference_cost_basis
+                               in ("reported", "computed", "subscription"))
+                    _settle_reservation((winning_inference_cost_usd if winning else cost_usd) or 0.0)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
@@ -4723,7 +4729,7 @@ async def proxy(path: str, request: Request) -> Response:
             k: v for k, v in request.headers.items()
             if k.lower() not in {"authorization", "host", "connection", "content-length",
                                  "x-llm-router-tenant", "x-internal-secret",
-                                 shared_cost.LIMIT_HEADER, shared_cost.EXPIRY_HEADER, shared_cost.CHARGE_HEADER,
+                                 control_plane_client.MAX_OUTPUT_HEADER, shared_cost.LIMIT_HEADER, shared_cost.EXPIRY_HEADER, shared_cost.CHARGE_HEADER,
                                  "x-unhardcoded-scope-version", "x-unhardcoded-project", "x-unhardcoded-environment",
                                  "x-unhardcoded-route", "x-unhardcoded-revision", "x-unhardcoded-policy-id", "x-unhardcoded-preference"}
         }
@@ -4742,6 +4748,8 @@ async def proxy(path: str, request: Request) -> Response:
             headers["x-unhardcoded-revision"] = str(published_route["revision"])
             headers["x-unhardcoded-policy-id"] = published_route["policy_id"]
             headers['x-unhardcoded-preference'] = published_route.get('routing_preference', 'default')
+            if output_cap := (shared_allowance or {}).get("max_output_tokens"):
+                headers[control_plane_client.MAX_OUTPUT_HEADER] = str(output_cap)
         if body:
             try:
                 parsed_body = json.loads(body.decode("utf-8"))
@@ -4838,10 +4846,11 @@ async def proxy(path: str, request: Request) -> Response:
                     pass
                 if (client_gone_at is not None and not drain_complete and cost_usd is None
                         and cost_basis != "unknown_total" and status < 400 and not shared_budget
-                        and not shared_allowance):
+                        and (not shared_allowance or shared_allowance.get("settle_ledger_cost"))):
                     # Cut off before the usage event: never book a served call
                     # as free. Same floor Cloud key budgets reserve per call; an
-                    # allowance scope keeps its actual (possibly clamped) precharge.
+                    # allowance scope that does not settle at the ledger cost
+                    # keeps its actual (possibly clamped) precharge.
                     cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
 
             def _client_left() -> None:

@@ -298,15 +298,33 @@ reserves any key or group limit. It refuses with `402 shared_allowance_exhausted
 when nothing remains, including a zero allowance and a scope whose allowance
 has not been set yet (the scope fails closed; a null allowance set by `PUT`
 does the same). Raising or lowering the allowance applies to the next
-admission and keeps the totals exact. The request is forwarded unchanged to the
-requested path.
+admission and keeps the totals exact. The request body is forwarded unchanged to
+the requested path.
+
+Optional settings, each absent by default. An invalid value makes the route
+unavailable:
+
+* `hold_usd`: a positive amount reserved instead of
+  `CLOUD_BUDGET_RESERVATION_USD`. A lower key or group limit still lowers it.
+* `require_allowance`: `true` also refuses once the allowance's `expires_at` has
+  passed. Without it the expiry is ignored.
+* `settle_ledger_cost`: `true` settles every call at the cost that its exported
+  ledger row carries, so a control plane that debits the export stays in step:
+  `cost_usd`, or `winning_inference_cost_usd` when the total is unknown but that
+  cost has a basis, or zero. A disconnect without usage is recorded and settled
+  at `CLOUD_BUDGET_RESERVATION_USD`.
+* `max_output_tokens`: the highest `max_tokens` any provider call of the request
+  may carry. The router applies it after the policy, to every attempt, so
+  neither the caller nor the policy can raise it. A lower value is kept.
+  Providers that do not accept `max_tokens` (Codex) are not capped. A request
+  can make several provider calls, each with its own cap.
 
 Settlement replaces the reservation with the known cost on the bounded
 background queue. Once a call has been dispatched, an unknown total keeps the
-exact reservation, including after an HTTP error or upstream timeout, and a
-client disconnect during a stream with missing usage keeps it too (it is never
-raised to the flat amount). A call that was never dispatched releases its
-reservation at zero.
+exact reservation (unless `settle_ledger_cost` is set), including after an HTTP
+error or upstream timeout, and a client disconnect during a stream with missing
+usage keeps it too (it is never raised to the flat amount). A call that was
+never dispatched releases its reservation at zero.
 
 Because the reservation is flat, a call can cost more than it reserved.
 Overshoot already recorded by a settlement is part of `committed_usd` and

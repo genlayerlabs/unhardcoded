@@ -180,6 +180,7 @@ class LLMRouterHost:
         self._tenant_id = None
         self._tenant_allowed = None
         self._tenant_managed = None
+        self.max_output_tokens: int | None = None  # cap for every provider call
         self.lua = LuaRuntime(unpack_returned_tuples=True)
 
         self._custom_call_hook = call_provider is not None
@@ -792,6 +793,11 @@ end
                 if (contract.get("first_token_timeout_ms") is not None
                         and req.get("first_token_timeout_ms") is None):
                     req["first_token_timeout_ms"] = contract["first_token_timeout_ms"]
+                if self.max_output_tokens is not None and req.get("protocol") != "decisions":
+                    # After the policy, whose transforms can set max_tokens too.
+                    asked = req.get("max_tokens")
+                    req["max_tokens"] = (min(asked, self.max_output_tokens) if asked and asked > 0
+                                         else self.max_output_tokens)
                 attempt_call = call_override
                 if prepare_call is not None:
                     attempt_call = prepare_call(req)

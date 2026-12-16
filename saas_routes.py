@@ -333,6 +333,9 @@ def install(app, scoped, handle_chat, chat_request):
                     raise ValueError()
             except (ValueError, TypeError):
                 return JSONResponse({"error": {"message": "Invalid project/environment scope"}}, status_code=400)
+        output_cap = request.headers.get(cp.MAX_OUTPUT_HEADER)
+        if output_cap is not None and not re.fullmatch(r"[1-9][0-9]{0,18}", output_cap):
+            return JSONResponse({"error": {"message": "Invalid output token cap"}}, status_code=400)
         # Schema depends only on router configuration. Keep the trusted tenant
         # gate without fetching credentials or building a tenant VM.
         if request.url.path == "/x/saas/policy-schema":
@@ -351,6 +354,7 @@ def install(app, scoped, handle_chat, chat_request):
                 tenant_id, credential_names(scoped.base.catalog()), **scope)
             child = await asyncio.to_thread(
                 scoped.base.for_tenant, tenant_id, env, managed, connections_config, **scope)
+            child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
         if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:
