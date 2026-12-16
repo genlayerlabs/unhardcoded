@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import auth_proxy
 import control_plane_client as cpc
+import host_store
 from conftest import require_host_store
 from control_plane_client import MAX_OUTPUT_HEADER
 from llm_router_host import LLMRouterHost
@@ -129,6 +130,17 @@ def test_a_call_settles_at_its_ledger_cost(monkeypatch, client, make, expected):
                         params={"caller": "app-a"}).json()["rows"]
     exported = row["winning_inference_cost_usd"] if row["winning_inference_cost_basis"] else row["cost_usd"]
     assert Decimal(str(exported or 0)) == Decimal(expected)
+
+
+def test_a_settled_call_is_never_priced_later(monkeypatch, client):
+    prices = {("m", "p"): {"input": 1.0, "output": 1.0}}
+    metadata = {"model_family": "m"}
+    for limits in ({"shared_allowance": CREDIT}, {}):
+        _saas(monkeypatch, limits=limits, upstream=_Upstream(reply(**metadata)))
+        _put_shared(client, 0, "1", int(time.time()) + 60)
+        assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+    assert host_store.backfill_call_costs(prices) == 1  # only the call without a scope
 
 
 def test_a_failed_compaction_costs_nothing(monkeypatch, client):
