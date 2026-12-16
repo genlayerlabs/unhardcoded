@@ -366,14 +366,19 @@ must refuse a lookup without it, for example with 409:
   debits a cost that the allowance does not include. The control plane has to
   correct that difference with `correction_usd`.
 
-  A stream that ends without a cost after it delivered output is estimated, and
-  so is one that the client left before its cost was known. The ledger row carries
-  the estimate in `cost_usd` and `winning_inference_cost_usd`, with the basis
-  `estimated_stream`, or `estimated_disconnect` if the client left. It prices the
-  request text and the delivered text at 4 bytes per token and the list price of
-  the attempt that started the output. Media, hidden reasoning and earlier failed
-  attempts are not priced. Without a list price it is
-  `CLOUD_BUDGET_RESERVATION_USD`. A failure before any output costs nothing.
+  The cost is estimated in three cases. The ledger row carries the estimate in
+  `cost_usd` and `winning_inference_cost_usd`, with the basis:
+  * `estimated_stream`: a stream failed after it delivered output
+  * `estimated_disconnect`: the client left before the cost was known
+  * `estimated_usage`: an answer arrived from a priced model, but the provider
+    reported neither a cost nor token counts
+
+  The estimate prices the request text and the delivered text at 4 bytes per
+  token. It uses the list price of the attempt that started the output, or
+  `CLOUD_BUDGET_RESERVATION_USD` without one. Cached input is priced in full, so
+  a call with a mostly cached prompt can be overcharged. Media, hidden reasoning
+  and earlier failed attempts are not priced. A failure before any output costs
+  nothing.
 
   Monthly limits and caps book the whole cost, whichever credentials served the
   call. If it is unknown, they book the winning inference cost, zero for a

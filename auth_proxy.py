@@ -33,6 +33,7 @@ import control_plane_client
 import host_store
 import internal_api
 import shared_cost
+from responses_api import input_to_messages, responses_sse_events
 from env_secrets import load_env_secrets
 from policy_templates import template_catalog
 from amounts import CACHE_READ_FACTOR, decimal_amount
@@ -4659,6 +4660,28 @@ async def proxy(path: str, request: Request) -> Response:
 
     upstream_started = False
 
+    def _estimate_cost(output_bytes: int, price: str | None, basis: str, origin: str | None = None) -> None:
+        nonlocal cost_usd, cost_basis, winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
+        estimate = _stream_estimate(payload, output_bytes, price)
+        usage_cost_details = dict(usage_cost_details or {})
+        if origin in ("managed", "tenant"):
+            usage_cost_details.setdefault("credential_origin", origin)
+        winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), basis
+        cost_usd = float(estimate + (decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0))
+        cost_basis = basis
+
+    def _estimate_missing_usage(usage: Any, output_bytes: int) -> None:
+        """Replace a cost computed from no token counts, unless the list price is zero."""
+        rates = (input_usd_per_million or 0, output_usd_per_million or 0)
+        counts = usage if isinstance(usage, dict) else {}
+        if (winning_inference_cost_basis != "computed" or not output_bytes or not any(rates)
+                or any(isinstance(counts.get(field), int) for field in (
+                    "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens"))):
+            return
+        exact_costs.pop("cost_usd_exact", None)
+        exact_costs.pop("winning_inference_cost_usd_exact", None)
+        _estimate_cost(output_bytes, "{},{}".format(*rates), "estimated_usage")
+
     def _finish():
         nonlocal capacity_released, decision_trace, shared_charge, usage_cost_details
         if capacity_released:
@@ -4847,6 +4870,7 @@ async def proxy(path: str, request: Request) -> Response:
                     decision_trace, error_type, error_code, error_message
                 nonlocal winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
                 nonlocal first_token_ms, incomplete_stream, responses_stream_outcome, upstream_error
+                meta = {}
                 try:
                     meta = _parse_stream_tail(tail)
                     responses_meta = meta.get("responses_outcome")
@@ -4888,30 +4912,22 @@ async def proxy(path: str, request: Request) -> Response:
                 except Exception:
                     pass
                 cut = client_gone_at is not None and not drain_complete
-                if cost_usd is not None or status >= 400 or shared_budget:
+                if status >= 400 or shared_budget:
                     return
+                origin = r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER)
                 if ledger_settled:
-                    if winning_inference_cost_usd is not None or not (
+                    _estimate_missing_usage(meta.get("usage"), delivered.size)
+                    if cost_usd is None and winning_inference_cost_usd is None and (
                             delivered.size or cut and cost_basis != "unknown_total"):
-                        return
-                    estimate = _stream_estimate(payload, delivered.size,
-                                                r.headers.get(control_plane_client.STREAM_PRICE_HEADER))
-                elif cut and cost_basis != "unknown_total" and not shared_allowance:
+                        _estimate_cost(delivered.size, r.headers.get(control_plane_client.STREAM_PRICE_HEADER),
+                                       "estimated_disconnect" if cut else "estimated_stream", origin)
+                elif cut and cost_usd is None and cost_basis != "unknown_total" and not shared_allowance:
                     # Cut off before the usage event: never book a served call
                     # as free. An allowance scope keeps its actual (possibly
                     # clamped) precharge instead.
-                    estimate = CLOUD_BUDGET_RESERVATION_USD
-                else:
-                    return
-                cost_basis = "estimated_disconnect" if cut else "estimated_stream"
-                usage_cost_details = dict(usage_cost_details or {})
-                origin = r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER)
-                if origin in ("managed", "tenant"):
-                    usage_cost_details.setdefault("credential_origin", origin)
-                if ledger_settled:
-                    winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), cost_basis
-                    estimate += decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0
-                cost_usd = float(estimate)
+                    cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
+                    if origin in ("managed", "tenant"):
+                        usage_cost_details = {"credential_origin": origin, **(usage_cost_details or {})}
 
             def _client_left() -> None:
                 nonlocal client_gone_at
@@ -5028,6 +5044,10 @@ async def proxy(path: str, request: Request) -> Response:
                     tokens_in = int(usage.get("prompt_tokens", usage.get("input_tokens")) or 0)
                     tokens_out = int(usage.get("completion_tokens", usage.get("output_tokens")) or 0)
                     tokens_total = int(usage.get("total_tokens") or (tokens_in + tokens_out))
+                if ledger_settled and not shared_budget and status < 400:
+                    answer = _DeliveredText()
+                    answer.feed_answer(parsed, payload)
+                    _estimate_missing_usage(usage, answer.size)
             except Exception:
                 pass
         response_served = True
@@ -5084,7 +5104,7 @@ _stream_pumps: set[asyncio.Task] = set()   # strong refs: a drain outlives its r
 
 
 class _DeliveredText:
-    """Counts the UTF-8 bytes of output text in a relayed chat or Responses stream."""
+    """Counts the UTF-8 bytes of output text relayed to the caller."""
 
     def __init__(self) -> None:
         self.size = 0
@@ -5094,44 +5114,85 @@ class _DeliveredText:
         self._line.extend(chunk)
         *lines, self._line = self._line.split(b"\n")
         for line in lines:
-            if line.startswith(b"data:") and b'"delta"' in line:
+            if line.startswith(b"data:") and (b'"delta"' in line or b'output_item.added' in line):
                 with contextlib.suppress(ValueError, TypeError, AttributeError, RecursionError):
-                    self.size += sum(len(text.encode("utf-8", "replace"))
-                                     for text in self._texts(json.loads(line[5:])) if isinstance(text, str))
+                    self._count(json.loads(line[5:]))
         if len(self._line) > _SSE_TAIL_HARD_CAP:
             self._line.clear()
+
+    def feed_answer(self, body: dict, request: dict) -> None:
+        """Count a whole chat, Responses or compaction answer like its stream."""
+        events = [{"choices": [{"delta": choice.get("message")} for choice in body.get("choices") or ()]}]
+        if body.get("compacted"):
+            # The summary is the only message that the caller did not send.
+            summary = next((m for m in body["messages"] if m not in request["messages"]), {})
+            events.append({"delta": summary.get("content")})
+        for event in events:
+            self._count(event)
+        for frame in responses_sse_events(body):
+            self.feed(frame.encode("utf-8", "replace"))
+
+    def _count(self, event: Any) -> None:
+        self.size += sum(len(text.encode("utf-8", "replace")) for text in self._texts(event) if isinstance(text, str))
 
     @staticmethod
     def _texts(event: Any):
         if not isinstance(event, dict):
             return
         yield event.get("delta")
+        if isinstance(event.get("item"), dict) and event.get("type") == "response.output_item.added":
+            yield event["item"].get("name")
         for choice in event.get("choices") or ():
             delta = choice.get("delta") if isinstance(choice, dict) else None
             if isinstance(delta, dict):
-                yield delta.get("content")
+                yield from (delta.get(key) for key in ("content", "reasoning", "reasoning_content"))
                 for call in delta.get("tool_calls") or ():
-                    yield ((call.get("function") or {}) if isinstance(call, dict) else {}).get("arguments")
+                    function = (call.get("function") or {}) if isinstance(call, dict) else {}
+                    yield from (function.get("name"), function.get("arguments"))
+
+
+_MEDIA_PARTS = {"image", "image_url", "input_image", "audio", "input_audio", "video", "video_url", "input_video",
+                "file", "input_file", "document"}
+_MEDIA_FIELDS = {"url", "image_url", "video_url", "file_url", "data", "file_data"}
+_TEXT_FILE_RE = re.compile(r"data:(text/|application/(json|xml|yaml|x-))", re.I)
+
+
+def _input_bytes(payload: dict) -> int:
+    """UTF-8 bytes of everything in the request that a provider reads as text,
+    field names included. Only the media fields of a message's media part are left out."""
+    try:
+        converted = input_to_messages(payload.get("input"), payload.get("instructions"))
+    except (TypeError, AttributeError):  # a chat request can carry anything there
+        converted = None
+    messages = [payload.get("messages"), converted]
+    pending = [(item, False, None) for item in messages]
+    pending += [(payload.get(key), None, None) for key in ("tools", "tool_choice", "response_format")]
+    size = 0
+    while pending:
+        # `media`: whether the item is inside a media part; None where there are none.
+        item, media, field = pending.pop()
+        if isinstance(item, dict):
+            if media is not None:
+                kind = item.get("type")
+                media = kind in _MEDIA_PARTS or (media and kind != "text") if isinstance(kind, str) else media
+            for key, value in item.items():
+                size += len(key.encode("utf-8", "replace"))
+                pending.append((value, media, key))
+        elif isinstance(item, list):
+            pending.extend((value, media, field) for value in item)
+        elif item is not None and not (media and field in _MEDIA_FIELDS and isinstance(item, str)
+                                       and not _TEXT_FILE_RE.match(item)):
+            size += len(str(item).encode("utf-8", "replace"))
+    return size
 
 
 def _stream_estimate(payload: dict, output_bytes: int, price: str | None) -> Decimal:
-    """Cost of a stream that ended without one, rounded up to a millionth of a dollar:
+    """Cost of a call that ended without one, rounded up to a millionth of a dollar:
     its text at 4 bytes per token and the list price, or the flat estimate without a price."""
     if not price:
         return Decimal(str(CLOUD_BUDGET_RESERVATION_USD))
-    input_bytes = 0
-    pending = [payload.get(key) for key in ("messages", "input", "instructions", "tools")]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, str):
-            # Encoded media is not priced by its length.
-            input_bytes += 0 if item.startswith("data:") else len(item.encode("utf-8", "replace"))
-        elif isinstance(item, dict):
-            pending.extend(value for key, value in item.items() if key not in ("role", "type", "data"))
-        elif isinstance(item, list):
-            pending.extend(item)
     price_in, price_out = map(Decimal, price.split(","))
-    cost = (math.ceil(input_bytes / 4) * price_in + math.ceil(output_bytes / 4) * price_out) / 1_000_000
+    cost = (math.ceil(_input_bytes(payload) / 4) * price_in + math.ceil(output_bytes / 4) * price_out) / 1_000_000
     return max(Decimal(0), cost).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
 
 
