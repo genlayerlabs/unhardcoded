@@ -64,7 +64,7 @@ def test_scope_budgets_are_parsed_exactly_and_announced(monkeypatch):
         "environment": "10.10", "project": None, "organization": 0}}, seen=seen)
     assert data["limits"]["scope_budgets"] == {
         "environment": Decimal("10.10"), "organization": Decimal(0)}
-    assert seen[0]["scope_budgets"] == "1"
+    assert seen[0]["scope_budgets"] == seen[0]["shared_allowance_settings"] == "1"
 
 
 @pytest.mark.parametrize("limits", [{}, {"scope_budgets": None}, {"scope_budgets": {}}])

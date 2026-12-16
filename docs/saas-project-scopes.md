@@ -339,8 +339,11 @@ does the same). Raising or lowering the allowance applies to the next
 admission and keeps the totals exact. The request body is forwarded unchanged to
 the requested path.
 
-Optional settings, each absent by default. An invalid value makes the route
-unavailable:
+Optional settings, each absent by default. An invalid value or an unknown field
+makes the route unavailable. The scoped route lookup sends
+`shared_allowance_settings=1`, which tells the control plane that this router
+enforces them. Older routers ignore them, so a control plane that needs them
+must refuse a lookup without it, for example with 409:
 
 * `hold_usd`: a positive amount reserved instead of
   `CLOUD_BUDGET_RESERVATION_USD`. A lower limit or cap on the key,

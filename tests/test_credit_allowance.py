@@ -54,7 +54,7 @@ def test_settings_are_parsed(monkeypatch):
     {"hold_usd": "0"}, {"hold_usd": "-1"}, {"hold_usd": None}, {"hold_usd": True},
     {"require_allowance": "yes"}, {"require_allowance": None}, {"settle_ledger_cost": 1},
     {"max_output_tokens": 0}, {"max_output_tokens": "1000"}, {"max_output_tokens": True}, {"max_output_tokens": None},
-    {"max_output_tokens": 10**19}])
+    {"max_output_tokens": 10**19}, {"max_tokens": 1000}])
 def test_invalid_settings_make_the_route_unavailable(monkeypatch, bad):
     with pytest.raises(cpc.RouteUnavailable):
         _resolve_with(monkeypatch, {"key": KEY, "limits": {"shared_allowance": {"scope": "team", **bad}}})

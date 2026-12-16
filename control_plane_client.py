@@ -423,6 +423,8 @@ def _validate_scope(data, tenant_id, project_id, environment_id):
 _SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
 SCOPE_LEVELS = ("organization", "project", "environment")   # widest first
 _BUDGET_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,12})?")
+_SHARED_ALLOWANCE_KEYS = {"scope", "guidance", "help_url", "hold_usd", "require_allowance", "settle_ledger_cost",
+                          "max_output_tokens"}
 _LABELS_MAX, _LABEL_KEY_MAX, _LABEL_VALUE_MAX = 32, 64, 256
 
 
@@ -473,7 +475,7 @@ def _parse_shared_allowance(value: Any) -> dict | None:
     monthly limit, only the allowance set through the internal budgets API."""
     if value is None:
         return None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not value.keys() <= _SHARED_ALLOWANCE_KEYS:
         raise ValueError("invalid shared allowance")
     scope = value.get("scope")
     if not isinstance(scope, str) or not CONNECTION_REF_RE.fullmatch(scope):
@@ -571,9 +573,10 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
     The response may carry the calling key's identity and limits (`key`:
     {id, subject, labels}; `limits`: {monthly_budget_usd, rate_per_min, burst,
     scope_budgets}); they are returned normalized (budget as Decimal, absent ->
-    None) and enforced by the ingress. `scope_budgets=1` tells the control plane
-    that this router enforces them. Because this lookup is uncached and keyed by
-    the digest, a revoked scoped key is refused on its very next request."""
+    None) and enforced by the ingress. `scope_budgets=1` and
+    `shared_allowance_settings=1` tell the control plane that this router enforces
+    them. Because this lookup is uncached and keyed by the digest, a revoked
+    scoped key is refused on its very next request."""
     try:
         scoped = project_id is not None or environment_id is not None
         if scoped:
@@ -585,7 +588,8 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
             path = f"/internal/tenants/{tenant_id}/routes/{name}"
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
-            params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1"} if scoped else None,
+            params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1",
+                    "shared_allowance_settings": "1"} if scoped else None,
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
         response.raise_for_status()
