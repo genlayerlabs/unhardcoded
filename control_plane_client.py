@@ -65,6 +65,9 @@ ENV_ALLOWLIST = {
 CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # Set only by the ingress, from the published limits.
 MAX_OUTPUT_HEADER = "x-unhardcoded-max-output-tokens"
+# Router -> ingress: "tenant" when the scope has no managed provider, so a call
+# without final metadata is still known to have used tenant credentials.
+CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
 
 _RESOLVE_CACHE_MAX = 4096
 _TIMEOUT = httpx.Timeout(3.0, connect=1.5)
@@ -349,8 +352,7 @@ async def tenant_connections(
             grants = data.get('managed_providers', [])
             if (not isinstance(grants, list) or len(grants) > 128
                     or any(not isinstance(pid, str) or not pid for pid in grants)
-                    or len(set(grants)) != len(grants)
-                    or (grants and (raw or connections))):
+                    or len(set(grants)) != len(grants)):
                 raise ValueError('invalid managed provider authorization')
             managed = tuple(grants)
         return ({k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},
@@ -418,6 +420,7 @@ def _validate_scope(data, tenant_id, project_id, environment_id):
 
 
 _SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
+SCOPE_LEVELS = ("organization", "project", "environment")   # widest first
 _BUDGET_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,12})?")
 _LABELS_MAX, _LABEL_KEY_MAX, _LABEL_VALUE_MAX = 32, 64, 256
 
@@ -504,7 +507,19 @@ def _positive_int_or_none(value: Any) -> int | None:
     return value
 
 
-def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
+def _parse_scope_budgets(value: Any, scoped: bool) -> dict[str, Decimal]:
+    """Monthly caps by level above the key. A null level has no cap."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not value.keys() <= set(SCOPE_LEVELS):
+        raise ValueError("invalid scope budgets")
+    caps = {level: _budget_amount(cap) for level, cap in value.items() if cap is not None}
+    if caps and not scoped:
+        raise ValueError("scope budgets without a scope")
+    return caps
+
+
+def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | None]:
     """Strict parse of the route's optional `key` identity and `limits`.
 
     Both absent (older control plane) -> (None, None): no key limits. Anything
@@ -534,6 +549,9 @@ def _parse_key_limits(data: dict) -> tuple[dict | None, dict | None]:
         budget = _budget_amount(budget)
     rate, burst = _positive_int_or_none(limits.get("rate_per_min")), _positive_int_or_none(limits.get("burst"))
     normalized = {"monthly_budget_usd": budget, "rate_per_min": rate, "burst": burst}
+    scope_budgets = _parse_scope_budgets(limits.get("scope_budgets"), scoped)
+    if scope_budgets:
+        normalized["scope_budgets"] = scope_budgets
     shared = _parse_shared_budget(limits.get("shared_budget"))
     if shared is not None:
         normalized["shared_budget"] = shared
@@ -550,10 +568,11 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
     """Resolve the published revision on every call, so publish/pause is immediate.
 
     The response may carry the calling key's identity and limits (`key`:
-    {id, subject, labels}; `limits`: {monthly_budget_usd, rate_per_min, burst});
-    they are returned normalized (budget as Decimal, absent -> None) and enforced
-    by the ingress. Because this lookup is uncached and keyed by the digest, a
-    revoked scoped key is refused on its very next request."""
+    {id, subject, labels}; `limits`: {monthly_budget_usd, rate_per_min, burst,
+    scope_budgets}); they are returned normalized (budget as Decimal, absent ->
+    None) and enforced by the ingress. `scope_budgets=1` tells the control plane
+    that this router enforces them. Because this lookup is uncached and keyed by
+    the digest, a revoked scoped key is refused on its very next request."""
     try:
         scoped = project_id is not None or environment_id is not None
         if scoped:
@@ -565,7 +584,7 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
             path = f"/internal/tenants/{tenant_id}/routes/{name}"
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
-            params={"key_sha256": key_digest, "automatic_version": "1"} if scoped else None,
+            params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1"} if scoped else None,
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
         response.raise_for_status()
@@ -577,7 +596,7 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
                 or not isinstance(data.get("revision"), int) or data["revision"] <= 0
                 or not isinstance(data.get("execution", {}), dict)):
             raise ValueError("invalid route contract")
-        data["key"], data["limits"] = _parse_key_limits(data)
+        data["key"], data["limits"] = _parse_key_limits(data, scoped)
         return data
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
         raise RouteUnavailable("This route is unavailable or has not been published.") from exc

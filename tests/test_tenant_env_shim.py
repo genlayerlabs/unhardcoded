@@ -275,3 +275,12 @@ def test_adapter_authorization_header_uses_tenant_key(monkeypatch):
 
     result = asyncio.run(call(dict(request)))
     assert captured["headers"]["Authorization"] == "Bearer sk-platform"
+
+
+def test_response_marks_a_scope_that_can_only_use_tenant_credentials(host, monkeypatch):
+    monkeypatch.setattr(cpc, "_client", _FakeCPClient({7: {"OPENAI_API_KEY": "sk-tenant"}}))
+    host.set_async_call_hook(_capture_hook([]))
+    client = TestClient(create_app(host, default_profile="default"))
+    assert _chat(client, tenant=7).headers[cpc.CREDENTIAL_ORIGIN_HEADER] == "tenant"
+    assert cpc.CREDENTIAL_ORIGIN_HEADER not in _chat(client, tenant=None).headers
+    assert cpc.CREDENTIAL_ORIGIN_HEADER not in _chat(client, tenant=8).headers

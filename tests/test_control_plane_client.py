@@ -156,7 +156,7 @@ def test_scoped_route_rechecks_key_on_every_request(monkeypatch):
     with pytest.raises(cpc.RouteUnavailable):
         asyncio.run(cpc.resolve_route(7, 'assistant', project_id=4, environment_id=9, key_digest=DIGEST))
     assert len(fake.calls) == 2
-    assert all(call['params'] == {'key_sha256': DIGEST, 'automatic_version': '1'} for call in fake.calls)
+    assert all(call['params'] == {'key_sha256': DIGEST, 'automatic_version': '1', 'scope_budgets': '1'} for call in fake.calls)
 
 
 def test_negative_answer_is_cached(monkeypatch):

@@ -42,10 +42,15 @@ The bounded routing summary records project/environment IDs, not secrets.
 
 The version 2 credential response may include a `managed_providers` array of
 up to 128 distinct, exact provider IDs. Each ID must exist in the router catalog
-and be configured in `SAAS_SHARED_PROVIDERS`. A nonempty array requires an empty
-`env` object and empty or omitted `connections`. Invalid grants reject the entire
+and be configured in `SAAS_SHARED_PROVIDERS`. Malformed grants reject the entire
 scoped request with 503. Missing or empty grants preserve tenant credential
-routing. Legacy tenant-wide responses cannot grant operator access. The router
+routing. Legacy tenant-wide responses cannot grant operator access.
+
+Grants can accompany tenant credentials in `env` and `connections`. Tenant
+credentials take precedence: a provider that has them never uses the operator's.
+`credential_origin` in the usage export tells which ones served a call. When the
+router does not share a granted provider, it ignores that grant if the scope has
+tenant credentials, and rejects the request with 503 if it has none. The router
 checks grants on each credential lookup, so removal applies to the next request.
 
 ## Rollout boundary
@@ -123,6 +128,39 @@ For the key-only reservation, a successful call with unknown cost books the
 reservation. A failed call with unknown cost books zero. A lost reservation
 releases after 15 minutes and reported actual cost can exceed the estimate.
 The recorded `routing_summary` includes `key_id` and `subject`.
+
+### Environment, project and organization caps
+
+`limits.scope_budgets` caps the monthly spend of all scoped keys below a level.
+Unscoped keys count toward the organization's spend but are not refused by its cap:
+
+```json
+"scope_budgets": {"environment": "10.00", "project": null, "organization": "100.00"}
+```
+
+A missing or `null` level has no cap; zero refuses every call. An unknown level,
+an invalid amount, or caps on an unscoped key make the route unavailable. The
+scoped route lookup sends `scope_budgets=1`, which tells the control plane that
+this router enforces caps. The router derives the budget subjects from the
+scope it authenticated: `e:<environment id>`, `p:<project id>` and
+`o:<tenant id>`.
+
+One transaction checks the organization, project, environment, key or group, and
+shared scope, and reserves the same amount on each limited one. A refusal names
+the widest exhausted level with `402 organization_budget_exhausted`,
+`project_budget_exhausted` or `environment_budget_exhausted`, in the shape of
+`key_budget_exhausted`, and reserves nothing. The flat reservation is capped at
+the smallest limit. A `shared_budget` call reserves its full
+`max_call_cost_usd`, so every cap must have room for it. An exhausted cap also
+refuses calls that `tenant_fallback_usd` would otherwise serve with tenant
+credentials.
+
+Settlement books the cost on every level, limited or not, so a cap set during a
+month counts what that month already spent. It does not count calls settled by a
+router without this feature. Calls without a key identity are not booked. If a
+call has no reservation at all, unknown cost books nothing. If a settlement is
+lost, levels without a reservation miss that call. Calls of one organization
+take turns on its usage row while they reserve and settle.
 
 A published route can also include `limits.shared_budget`:
 
@@ -371,7 +409,8 @@ and `last_ts`. The timestamps in a group are the first and last refusal
 times in epoch seconds.
 
 For authenticated SaaS tenants, the reason is the response error code
-(`key_budget_exhausted`, `key_rate_limit`, `consumer_budget_exhausted`,
+(for example `key_budget_exhausted`, `organization_budget_exhausted`,
+`key_rate_limit`, `shared_budget_exhausted`, `consumer_budget_exhausted`,
 or `caller_rate_limit`). A tenant-level limit without a resolved key
 subject appears with `subject: null`. Unauthorized requests lack a
 verified tenant and appear only in the existing reason-level

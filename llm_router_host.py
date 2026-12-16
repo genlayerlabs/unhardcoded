@@ -378,8 +378,7 @@ end
         from provider_connections import auth_env, shared_provider_ids
         requested = set(managed_providers)
         managed = requested.intersection(shared_provider_ids(catalog))
-        if project_id is not None and managed != requested:
-            raise ManagedProviderUnavailable("Scoped provider grant unavailable.")
+        unavailable = requested - managed
         scoped_env = dict(env)
         scoped_env.pop(_PROVIDER_FACT_MAX_AGE_ENV, None)
         if _PROVIDER_FACT_MAX_AGE_ENV in self._env:
@@ -395,6 +394,11 @@ end
             if key and env.get(key) and not _operator_local(provider):
                 allowed.add(pid)
                 managed.discard(pid)  # BYO credentials take precedence for this provider.
+            elif key and env.get(key):
+                # One environment holds one value per key: never send the tenant's
+                # to the operator's endpoint, or the operator's as the tenant's.
+                allowed.discard(pid)
+                managed.discard(pid)
             elif key and pid in managed and self._env.get(key):
                 scoped_env[key] = self._env[key]
         from tenant_providers import configure
@@ -402,6 +406,8 @@ end
         byo_ids = configure(catalog, scoped_env, byo)
         allowed.update(byo_ids)
         managed.difference_update(byo_ids)
+        if project_id is not None and unavailable and allowed == managed:
+            raise ManagedProviderUnavailable("Scoped provider grant unavailable.")
         return scoped_env, allowed, managed
 
     def for_tenant(self, tenant_id: int, env: dict, managed_providers=(), connections=None, *, project_id=None, environment_id=None):

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 import control_plane_client as cp
 
-from llm_router_host import LLMRouterHost
+from llm_router_host import LLMRouterHost, ManagedProviderUnavailable
 from provider_connections import connections, credential_names
 from saas_routes import choices, compile_intent, preview
 from shim import create_app
@@ -114,8 +114,6 @@ def scope_client(managed_host, monkeypatch):
     {'managed_providers': ['custom_cloud', 'unknown']},
     {'managed_providers': ['bedrock']},
     {'managed_providers': ['bedrock_market'], 'environment_id': 10},
-    {'managed_providers': ['custom_cloud', 'bedrock_market'], 'env': {'CUSTOM_CLOUD_SECRET': 'tenant'}},
-    {'managed_providers': ['custom_cloud'], 'connections': {'bedrock': {'region': 'test'}}},
 ])
 def test_scope_rejects_invalid_managed_grants(scope_client, monkeypatch, authorization):
     client, headers, _, payload = scope_client
@@ -155,3 +153,82 @@ def test_scoped_request_executes_with_managed_credentials_until_grant_removed(
     assert [call['url'].split('/internal/')[1] for call in fake.calls] == [
         'tenants/7/projects/4/environments/9/provider-env',
     ] * 3 + ['tenants/7/provider-env']
+
+
+def test_scope_combines_tenant_and_managed_credentials(managed_host, scope_client, monkeypatch):
+    client, headers, _, payload = scope_client
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'custom_cloud,bedrock')
+    managed_host.set_env('CUSTOM_CLOUD_SECRET', 'operator-test-key')
+    _install(monkeypatch, [_FakeResp(200, {
+        **payload, 'env': {'CUSTOM_CLOUD_SECRET': 'tenant-test-key'},
+        'managed_providers': ['custom_cloud', 'bedrock']})])
+    calls = []
+
+    async def provider(request):
+        calls.append((request['provider_id'], cp.env_get('CUSTOM_CLOUD_SECRET')))
+        if request['provider_id'] == 'custom_cloud':
+            return {'ok': False, 'error_kind': 'server_error', 'latency_ms': 1}
+        return {'ok': True, 'latency_ms': 1, 'response': {'text': 'done', 'tokens_in': 1, 'tokens_out': 1}}
+
+    managed_host.set_async_call_hook(provider)
+    response = client.post('/v1/chat/completions', headers=headers, json={
+        'model': 'auto', 'messages': [{'role': 'user', 'content': 'Hello'}],
+        'policy_ir': compile_intent({'targets': ['custom_cloud|shared-model', 'bedrock|shared-model']})})
+
+    assert response.status_code == 200, response.text
+    assert calls == [('custom_cloud', 'tenant-test-key'), ('bedrock', 'tenant-test-key')]
+    assert response.json()['x_router']['credential_origin'] == 'managed'
+
+
+def test_tenant_credentials_take_precedence_over_a_managed_grant(managed_host, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'custom_cloud,bedrock')
+    managed_host.set_env('CUSTOM_CLOUD_SECRET', 'operator-test-key')
+    child = managed_host.for_tenant(7, {'CUSTOM_CLOUD_SECRET': 'tenant-test-key'}, ['custom_cloud', 'bedrock'],
+                                    project_id=4, environment_id=9)
+    assert child._env['CUSTOM_CLOUD_SECRET'] == 'tenant-test-key'
+    assert child._tenant_allowed == {'custom_cloud', 'bedrock'}
+    assert child._tenant_managed == {'bedrock'}
+
+
+def test_managed_operator_key_does_not_reach_a_tenant_connection(managed_host, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'custom_cloud,antseed')
+    managed_host.set_env('CUSTOM_CLOUD_SECRET', 'operator-test-key')
+    buyer = {'antseed': {'gateway_url': 'https://buyer.tenant.test', 'token': 'tenant-token'}}
+    child = managed_host.for_tenant(7, {}, ['custom_cloud', 'antseed'], buyer, project_id=4, environment_id=9)
+    assert child._tenant_managed == {'custom_cloud'}
+    provider = child.catalog()['providers']['antseed']
+    assert child._env[provider['auth']['env']] == 'tenant-token'
+
+
+@pytest.mark.parametrize('own', [
+    {'env': {'CUSTOM_CLOUD_SECRET': 'tenant-test-key'}},
+    {'connections': {'bedrock': {'access_key_id': 'id', 'secret_access_key': 'secret', 'region': 'us-east-1'}}},
+])
+def test_unavailable_managed_provider_leaves_tenant_credentials_usable(scope_client, monkeypatch, own):
+    client, headers, _, payload = scope_client
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', '')
+    _install(monkeypatch, [_FakeResp(200, {**payload, **own, 'managed_providers': ['antseed']})])
+    response = client.get('/x/saas/connections', headers=headers)
+    assert response.status_code == 200, response.text
+    connected = {row['id'] for row in response.json()['connections'] if row['connected']}
+    assert connected == ({'custom_cloud'} if 'env' in own else {'bedrock'})
+
+
+def test_unavailable_managed_provider_is_rejected_without_usable_tenant_credentials(managed_host, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', '')
+    with pytest.raises(ManagedProviderUnavailable):
+        managed_host.for_tenant(7, {}, ['antseed'], {'bedrock': {}}, project_id=4, environment_id=9)
+
+
+def test_tenant_key_is_never_mixed_with_an_operator_local_provider(managed_host, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'local_cloud,bedrock')
+    managed_host.set_env('CUSTOM_CLOUD_SECRET', 'operator-test-key')
+    catalog = managed_host.catalog()
+    catalog['providers']['local_cloud'] = {**catalog['providers']['custom_cloud'],
+                                           'base_url': 'http://127.0.0.1:9/v1'}
+    env, allowed, managed = managed_host.tenant_provider_config(
+        catalog, 7, {'CUSTOM_CLOUD_SECRET': 'tenant-test-key'}, ['local_cloud', 'bedrock'],
+        project_id=4, environment_id=9)
+    assert env['CUSTOM_CLOUD_SECRET'] == 'tenant-test-key'
+    assert allowed == {'custom_cloud', 'bedrock'}
+    assert managed == {'bedrock'}
