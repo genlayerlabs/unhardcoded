@@ -357,6 +357,15 @@ must refuse a lookup without it, for example with 409:
   * otherwise `cost_usd`, or `winning_inference_cost_usd` when the total is
     unknown but that cost has a basis, or zero
 
+  A call whose settlement is lost, for example because the process died, keeps its
+  hold for 15 minutes. That is longer than the default request deadline, stream
+  drain and settlement retries together. The next retention sweep, or the next
+  refusal in the same allowance, then gives the hold back to the allowance and the
+  caps. A settlement that arrives up to a day later still books its real cost.
+  If the settlement stays lost but the ledger row was written, the control plane
+  debits a cost that the allowance does not include. The control plane has to
+  correct that difference with `correction_usd`.
+
   A stream that ends without a cost after it delivered output is estimated, and
   so is one that the client left before its cost was known. The ledger row carries
   the estimate in `cost_usd` and `winning_inference_cost_usd`, with the basis

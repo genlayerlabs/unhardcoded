@@ -3,6 +3,7 @@ settlement at the ledger cost, and an output-token cap enforced on every provide
 import asyncio
 import contextlib
 import json
+import threading
 import time
 from decimal import Decimal
 
@@ -386,3 +387,112 @@ def test_the_engine_reports_own_keys_so_credits_are_untouched(monkeypatch, clien
     run_engine(monkeypatch, *_SHAPES[shape], limits={"shared_allowance": {**WIRE, "settle_ledger_cost": True}})
     assert _budget("g:7")["spent_usd"] == _budget("o:5")["spent_usd"] > 0
     assert committed(client) == 0
+
+
+def _lose_settlement(monkeypatch, client, *, expired=True, **allowance):
+    """Serve a call whose settlement never runs; returns the settlement."""
+    lost, submit = [], auth_proxy._submit_settle
+    _nested(monkeypatch, CAPS, shared_allowance={**CREDIT, **allowance},
+            upstream=_Upstream(lambda: _JsonResp(cost=0.03)))
+    monkeypatch.setattr(auth_proxy, "_submit_settle", lambda *args, **kwargs: lost.append((args, kwargs)))
+    assert _post(client).status_code == 200
+    monkeypatch.setattr(auth_proxy, "_submit_settle", submit)
+    if expired:
+        _expire_holds()
+
+    def settle():
+        ((args, kwargs),) = lost
+        submit(*args, **kwargs)
+        auth_proxy.drain_settles()
+    return settle
+
+
+def _expire_holds(age=1):
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE subject_budget_reservations SET expires_at=%s", (time.time() - age,))
+
+
+def assert_spent(client, usd, group=None):
+    assert committed(client) == Decimal(usd)
+    assert _budget("s:team")["spent_usd"] == pytest.approx(float(usd))
+    assert _spent() == {**_everywhere(float(usd)), "g:7": pytest.approx(float(group or usd))}
+
+
+def test_a_lost_hold_is_given_back_once_and_a_late_settlement_still_books(monkeypatch, client):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    settle = _lose_settlement(monkeypatch, client, expired=False)
+    host_store._prune()
+    assert_spent(client, "0.25", "0")
+    _expire_holds()
+    for _ in range(2):
+        host_store._prune()
+        assert_spent(client, "0")
+    for _ in range(2):
+        settle()
+        assert_settled(client, "0.03", "0.03")
+    host_store._prune()
+    assert_settled(client, "0.03", "0.03")
+
+
+def test_a_given_back_hold_is_forgotten_a_day_later(monkeypatch, client):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    _lose_settlement(monkeypatch, client)
+    host_store._prune()
+    _expire_holds(86401)
+    host_store._prune()
+    assert_settled(client, "0", "0")
+
+
+def test_a_hold_lost_more_than_a_day_ago_is_given_back_before_it_is_pruned(monkeypatch, client):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    _lose_settlement(monkeypatch, client)
+    _expire_holds(86401)
+    host_store._prune()
+    assert_settled(client, "0", "0")
+
+
+def test_a_refused_call_takes_back_the_lost_holds_of_its_scope(monkeypatch, client):
+    _put_shared(client, 0, "0.25", int(time.time()) + 60)
+    _lose_settlement(monkeypatch, client)
+    assert committed(client) == Decimal("0.25")
+    assert _post(client).status_code == 200
+    assert_spent(client, "0.03")
+
+
+def test_other_allowances_keep_a_lost_hold(monkeypatch, client):
+    _put_shared(client, 0, "0.25", int(time.time()) + 60)
+    _lose_settlement(monkeypatch, client, settle_ledger_cost=False)
+    host_store._prune()
+    assert_spent(client, "0.25", "0")
+    assert _post(client).json()["error"]["code"] == "shared_allowance_exhausted"
+
+
+@pytest.mark.parametrize("settling", [False, True])
+def test_concurrent_prunes_give_a_hold_back_once(monkeypatch, client, settling):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    settle = _lose_settlement(monkeypatch, client)
+    with host_store._get_pool().connection() as conn:
+        host_store._lock_shared_budget(conn, 5, "s:team")
+        # Both have read the hold when the lock is released.
+        threads = [threading.Thread(target=target)
+                   for target in (host_store._prune, host_store._prune, *[settle] * settling)]
+        for thread in threads:
+            thread.start()
+        _wait_for_lock_waiters(len(threads))
+    for thread in threads:
+        thread.join()
+    if settling:
+        assert_settled(client, "0.03", "0.03")
+    else:
+        assert_spent(client, "0")
+
+
+def _wait_for_lock_waiters(count):
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        with host_store._get_pool().connection() as conn:
+            (waiting,) = conn.execute("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted").fetchone()
+        if waiting == count:
+            return
+        time.sleep(0.01)
+    raise AssertionError("the settlements did not wait for the scope lock")

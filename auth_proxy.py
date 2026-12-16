@@ -4516,7 +4516,8 @@ async def proxy(path: str, request: Request) -> Response:
                 host_store.reserve_scoped_budget, int(auth["tenant_id"]), key_identity["subject"],
                 None, budget_limit, shared_allowance["scope"], None, amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True,
-                strict=shared_allowance.get("require_allowance", False), scope_caps=scope_caps)
+                strict=shared_allowance.get("require_allowance", False), refundable=ledger_settled,
+                scope_caps=scope_caps)
             admission_scope = shared_allowance["scope"]
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
