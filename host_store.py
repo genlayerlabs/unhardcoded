@@ -3256,7 +3256,7 @@ def backfill_call_costs(prices: "dict[tuple[str, str], dict[str, float]]",
                     " AND NOT (COALESCE(routing_summary, '{}'::jsonb) ? 'automatic')"
                     " AND cost_basis IS DISTINCT FROM 'unknown_total'"
                     # A control plane already debited these at the cost they settled at.
-                    " AND admission_scope IS NULL"
+                    " AND NOT (COALESCE(usage_cost_details, '{}'::jsonb) ? 'ledger_settled')"
                     " ORDER BY id LIMIT %s", (last_id, int(batch_size))).fetchall()
                 if not rows:
                     return stamped
