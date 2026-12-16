@@ -63,6 +63,9 @@ ENV_ALLOWLIST = {
 }
 
 CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# Router -> ingress: "tenant" when the scope has no managed provider, so a call
+# without final metadata is still known to have used tenant credentials.
+CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
 
 _RESOLVE_CACHE_MAX = 4096
 _TIMEOUT = httpx.Timeout(3.0, connect=1.5)
@@ -347,8 +350,7 @@ async def tenant_connections(
             grants = data.get('managed_providers', [])
             if (not isinstance(grants, list) or len(grants) > 128
                     or any(not isinstance(pid, str) or not pid for pid in grants)
-                    or len(set(grants)) != len(grants)
-                    or (grants and (raw or connections))):
+                    or len(set(grants)) != len(grants)):
                 raise ValueError('invalid managed provider authorization')
             managed = tuple(grants)
         return ({k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},

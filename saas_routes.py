@@ -376,7 +376,10 @@ def install(app, scoped, handle_chat, chat_request):
                 **scope,
             })
             try:
-                return await call_next(request)
+                response = await call_next(request)
+                if child._tenant_allowed and not child._tenant_managed:
+                    response.headers[cp.CREDENTIAL_ORIGIN_HEADER] = "tenant"
+                return response
             finally:
                 _revision.reset(rev_token)
                 _automatic.reset(auto_token)

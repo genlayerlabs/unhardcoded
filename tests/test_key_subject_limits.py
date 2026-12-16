@@ -1531,3 +1531,27 @@ def test_origin_policy_requires_a_period_and_releases_unserved_holds(host_store_
         assert row["settlement"] == expected
         assert Decimal(row["admission_charge_usd"]) == 0
     assert store.reserve_request_allowance(5, period)[0]
+
+
+@pytest.mark.parametrize("origin", ["tenant", None])
+def test_cut_off_stream_keeps_the_credential_origin(monkeypatch, origin):
+    monkeypatch.setattr(auth_proxy, "STREAM_DRAIN_TIMEOUT_S", 0.05)
+
+    def stream():
+        response = _StreamResp(stall=True)
+        response.headers = {**response.headers, **({cpc.CREDENTIAL_ORIGIN_HEADER: origin} if origin else {})}
+        return response
+    _saas(monkeypatch, limits={}, upstream=_Upstream(stream))
+    recorded = []
+    monkeypatch.setattr(auth_proxy, "_record_request", lambda **event: recorded.append(event))
+
+    async def disconnect():
+        resp = await auth_proxy.proxy("v1/chat/completions", _request())
+        await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        await resp.background()
+        await asyncio.sleep(0.3)
+        assert cpc.CREDENTIAL_ORIGIN_HEADER not in resp.headers
+    asyncio.run(disconnect())
+    assert recorded[-1]["cost_basis"] == "estimated_disconnect"
+    assert (recorded[-1]["usage_cost_details"] or {}).get("credential_origin") == origin
