@@ -993,7 +993,8 @@ def _budget_levels(auth: dict, key_identity: dict | None, limits: dict) -> list[
 
 
 def _submit_settle(call_id: str, cost: Decimal | float | None, caller: str,
-                   levels: tuple[int, str, list[str]] | None = None, *, reserved: bool = True) -> None:
+                   levels: tuple[int, str, list[str]] | None = None, *, reserved: bool = True,
+                   **scope_cost: Decimal | float) -> None:
     """Book the call's cost against its reservation, if any, and the `levels`
     it spends from (see host_store.settle_subject_budget)."""
     pool, slots = (_SETTLE_POOL, _settle_slots) if reserved else (_UNRESERVED_POOL, _unreserved_slots)
@@ -1003,7 +1004,7 @@ def _submit_settle(call_id: str, cost: Decimal | float | None, caller: str,
         # reservation swept after its TTL still books its cost once.
         book = host_store.settle_subject_budget if reserved else host_store.book_unreserved_spend
         for delay in SETTLE_RETRY_DELAYS_S:
-            _settled, store_ok = book(call_id, cost, levels)
+            _settled, store_ok = book(call_id, cost, levels, **scope_cost)
             if store_ok:
                 return
             _metric_store_error("key_budget")
@@ -4554,14 +4555,14 @@ async def proxy(path: str, request: Request) -> Response:
                            tenant_id=tenant_id, subject=subject, refusal_code=code)
             return JSONResponse(status_code=402, content={"error": error})
 
-    def _settle_reservation(cost: Decimal | float | None) -> None:
+    def _settle_reservation(cost: Decimal | float | None, **scope_cost: Decimal | float) -> None:
         if reservation is None:
             if spend_levels and cost:
                 _submit_settle(secrets.token_hex(16), cost, caller, spend_levels, reserved=False)
             return
         if not reservation["done"]:
             reservation["done"] = True
-            _submit_settle(reservation["id"], cost, caller, spend_levels)
+            _submit_settle(reservation["id"], cost, caller, spend_levels, **scope_cost)
 
     try:
         acquired = await _capacity_acquire()
@@ -4731,10 +4732,11 @@ async def proxy(path: str, request: Request) -> Response:
                     # Missing accounting after forwarding keeps the precharge.
                     _settle_reservation(shared_charge if upstream_started else 0.0)
                 elif shared_allowance and shared_allowance.get("settle_ledger_cost"):
-                    # The amount the control plane reads from the exported row.
-                    winning = (cost_basis == "unknown_total" and winning_inference_cost_basis
-                               in ("reported", "computed", "subscription"))
-                    _settle_reservation((winning_inference_cost_usd if winning else cost_usd) or 0.0)
+                    debit, spent = _ledger_costs(
+                        settled_cost, cost_usd, cost_basis, winning_inference_cost_usd,
+                        winning_inference_cost_basis, exact_costs, usage_cost_details or {})
+                    _settle_reservation(0.0 if spent is None and (status >= 400 or compact_failed) else spent,
+                                        scope_cost_usd=debit)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
@@ -5139,6 +5141,20 @@ def _exact_costs(metadata):
     return {field: value for field in host_store.EXACT_COST_FIELDS
             if isinstance(value := metadata.get(field), str)
             and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)}
+
+
+def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact, details):
+    """What the control plane debits for the exported row, and the call's spend (None if unknown)."""
+    if winning_basis not in ("reported", "computed", "subscription"):
+        winning_usd = None
+    if details.get("credential_origin") == "tenant":
+        debit = None  # the tenant's own provider bills it
+    elif details.get("decision_credential_origin") == "tenant":
+        debit = (exact.get("winning_inference_cost_usd_exact", winning_usd)
+                 if winning_usd is not None else None)
+    else:
+        debit = winning_usd if cost_basis == "unknown_total" else cost_usd
+    return debit or 0.0, total if total is not None else winning_usd
 
 
 def _usage_cost_details(metadata):

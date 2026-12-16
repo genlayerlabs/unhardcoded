@@ -2691,7 +2691,8 @@ def _book_usage(conn, tenant_id, period, spend, stamp):
 
 @_wide
 def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
-                          levels: tuple[int, str, Sequence[str]] | None = None) -> tuple[bool, bool]:
+                          levels: tuple[int, str, Sequence[str]] | None = None, *,
+                          scope_cost_usd: float | Decimal | None = None) -> tuple[bool, bool]:
     """Reconcile actual spend once, atomically across all reserved subjects.
 
     Unknown cost keeps the precharge on scoped calls. A failed settlement, or
@@ -2701,9 +2702,12 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
     `levels` is (tenant, period, subjects) of everything the call spends from.
     Subjects without a reservation book the same cost, in the month of the
     reservation, so a limit set later counts the whole month.
+
+    `scope_cost_usd` is what the shared scope pays, when that is not `cost_usd`.
     """
     try:
         cost = _budget_cost(cost_usd)
+        scope_cost = cost if scope_cost_usd is None else _budget_cost(scope_cost_usd)
         ids = [f"{reservation_id}{suffix}" for suffix in ("", ":o", ":p", ":e", ":scope")]
         with _get_pool().connection(timeout=2.0) as conn:
             conn.execute("SELECT set_config('statement_timeout', '2000', true)")
@@ -2714,19 +2718,21 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
                 return False, True
             # One admission wrote these rows, so only the subject and tracking differ.
             tenant_id, _, period, held, precharged, _ = rows[0]
-            charge = cost if cost is not None else held if precharged else Decimal(0)
-            change = charge - held if precharged else charge
-            spend = {subject: change for _, subject, *_ in rows}
+            precharge = held if precharged else Decimal(0)
+            charge = cost if cost is not None else precharge
+            scope_charge = scope_cost if scope_cost is not None else precharge
+            spend = {subject: (scope_charge if subject.startswith("s:") else charge) - precharge
+                     for _, subject, *_ in rows}
             if levels is not None and charge:
                 spend = dict.fromkeys(levels[2], charge) | spend
             for _, subject, *_, tracked in rows:
                 if tracked:
                     _lock_shared_budget(conn, tenant_id, subject)
-                    if cost is not None:
+                    if scope_cost is not None:
                         conn.execute(
                             "UPDATE shared_budget_accounts SET replaced_usd=replaced_usd+%s,"
                             " settled_usd=settled_usd+%s WHERE tenant_id=%s AND subject=%s",
-                            (held, cost, tenant_id, subject))
+                            (held, scope_cost, tenant_id, subject))
             _book_usage(conn, tenant_id, period, spend, time.time())
             settled = conn.execute(
                 "WITH gone AS (DELETE FROM subject_budget_reservations WHERE id = ANY(%s) RETURNING subject)"
@@ -2740,7 +2746,7 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
                 # Another settlement of this call won the locks.
                 conn.rollback()
                 return False, True
-        if precharged and change > 0 and any(subject.startswith("s:") for _, subject, *_ in rows):
+        if precharged and scope_charge > held:
             _log.warning("shared scope actual cost exceeded the amount held for the call")
         return True, True
     except Exception as exc:  # noqa: BLE001

@@ -332,7 +332,7 @@ Responses, any path the route serves). It cannot be combined with
 There is no monthly limit and no per-call ceiling. The ingress reserves the
 same flat amount as the key-only path, `min(CLOUD_BUDGET_RESERVATION_USD,
 allowance - committed_usd)`, read under the scope lock in the transaction that
-reserves any key or group limit. It refuses with `402 shared_allowance_exhausted`
+reserves every limit and cap. It refuses with `402 shared_allowance_exhausted`
 when nothing remains, including a zero allowance and a scope whose allowance
 has not been set yet (the scope fails closed; a null allowance set by `PUT`
 does the same). Raising or lowering the allowance applies to the next
@@ -343,14 +343,21 @@ Optional settings, each absent by default. An invalid value makes the route
 unavailable:
 
 * `hold_usd`: a positive amount reserved instead of
-  `CLOUD_BUDGET_RESERVATION_USD`. A lower key or group limit still lowers it.
+  `CLOUD_BUDGET_RESERVATION_USD`. A lower limit or cap on the key,
+  group, environment, project or organization still lowers it.
 * `require_allowance`: `true` also refuses once the allowance's `expires_at` has
   passed. Without it the expiry is ignored.
-* `settle_ledger_cost`: `true` settles every call at the cost that its exported
-  ledger row carries, so a control plane that debits the export stays in step:
-  `cost_usd`, or `winning_inference_cost_usd` when the total is unknown but that
-  cost has a basis, or zero. A disconnect without usage is recorded and settled
-  at `CLOUD_BUDGET_RESERVATION_USD`.
+* `settle_ledger_cost`: `true` settles the allowance at what the control plane
+  debits for the exported ledger row, so the two totals stay in step:
+  * zero if `credential_origin` is `tenant`
+  * the winning inference cost if only `decision_credential_origin` is `tenant`
+  * otherwise `cost_usd`, or `winning_inference_cost_usd` when the total is
+    unknown but that cost has a basis, or zero
+
+  A disconnect without usage is recorded at `CLOUD_BUDGET_RESERVATION_USD`.
+  Monthly limits and caps book the whole cost, whichever credentials served the
+  call. If it is unknown, they book the winning inference cost, zero for a
+  failed call, or else the reservation.
 * `max_output_tokens`: the highest `max_tokens` any provider call of the request
   may carry. The router applies it after the policy, to every attempt, so
   neither the caller nor the policy can raise it. A lower value is kept.

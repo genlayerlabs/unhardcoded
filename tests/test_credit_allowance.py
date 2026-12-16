@@ -1,6 +1,7 @@
 """Optional `limits.shared_allowance` settings: its own hold, allowance expiry,
 settlement at the ledger cost, and an output-token cap enforced on every provider call."""
 import asyncio
+import contextlib
 import json
 import time
 from decimal import Decimal
@@ -19,7 +20,7 @@ from shim import create_app
 from tests.test_key_subject_limits import (  # noqa: F401
     _ALLOWANCE_URL, _SHAPES, _allowance_state, _clean, _JsonResp, _post, _put_shared, _request, _resolve_with, _saas,
     _shape_post, _StreamResp, _Upstream, ALLOWANCE, KEY)
-from tests.test_nested_budgets import LEVELS, SUBJECTS, _everywhere, _nested, _spent
+from tests.test_nested_budgets import LEVELS, ROUTE, _budget, _everywhere, _live_reservations, _nested, _spent
 from tests.test_saas_routes import ROOT
 
 CREDIT = {**ALLOWANCE, "hold_usd": Decimal("0.25"), "require_allowance": True, "settle_ledger_cost": True,
@@ -164,20 +165,23 @@ def test_a_failed_compaction_costs_nothing(monkeypatch, client):
     assert committed(client) == 0
 
 
+def _disconnect():
+    async def call():
+        response = await auth_proxy.proxy("v1/chat/completions", _request())
+        await response.body_iterator.__anext__()
+        await response.body_iterator.aclose()
+        await response.background()
+        await asyncio.sleep(0.3)
+    asyncio.run(call())
+
+
 @pytest.mark.parametrize("ledger,expected", [(True, "0.05"), (False, "0.25")])
 def test_a_disconnect_without_usage_settles_at_the_estimate(monkeypatch, client, ledger, expected):
     monkeypatch.setattr(auth_proxy, "STREAM_DRAIN_TIMEOUT_S", 0.05)
     _saas(monkeypatch, limits={"shared_allowance": {**CREDIT, "settle_ledger_cost": ledger}},
           upstream=_Upstream(lambda: _StreamResp(stall=True)))
     _put_shared(client, 0, "1", int(time.time()) + 60)
-
-    async def disconnect():
-        response = await auth_proxy.proxy("v1/chat/completions", _request())
-        await response.body_iterator.__anext__()
-        await response.body_iterator.aclose()
-        await response.background()
-        await asyncio.sleep(0.3)
-    asyncio.run(disconnect())
+    _disconnect()
     assert committed(client) == Decimal(expected)
 
 
@@ -253,3 +257,129 @@ def test_the_highest_accepted_cap_serves(monkeypatch, client):
 def test_without_a_cap_the_callers_value_is_kept(monkeypatch, client):
     body = {**_SHAPES["chat"][1], "max_tokens": 50_000}
     assert run_engine(monkeypatch, "/v1/chat/completions", body, limits={}) == [50_000]
+
+
+CAPS = dict.fromkeys(LEVELS, "5")
+OWN_KEY = {"cost_usd": 0.04, "cost_basis": "reported", "winning_inference_cost_usd": 0.04,
+           "winning_inference_cost_basis": "reported", "credential_origin": "tenant"}
+OWN_DECISION = {"cost_usd": 0.09, "cost_basis": "reported", "winning_inference_cost_usd": 0.07,
+                "winning_inference_cost_usd_exact": "0.070000000001", "winning_inference_cost_basis": "reported",
+                "credential_origin": "managed", "decision_credential_origin": "tenant"}
+
+
+def assert_settled(client, capped, scope):
+    assert _spent() == _everywhere(float(capped))
+    assert committed(client) == Decimal(scope)
+    assert _budget("s:team")["spent_usd"] == pytest.approx(float(scope))
+    assert _live_reservations() == 0
+    with host_store._get_pool().connection() as conn:
+        assert conn.execute("SELECT count(*) FROM subject_budget_reservations").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("caps,key_cap", [(CAPS, "5"), (CAPS, None), ({"project": "5"}, None), ({}, None)])
+@pytest.mark.parametrize("make,capped,scope", [
+    (reply(cost_usd=0.03), "0.03", "0.03"),
+    (reply(cost_usd=0.9), "0.9", "0.9"),
+    (reply(502), "0", "0"),
+    (reply(502, cost_usd=0.01), "0.01", "0.01"),
+    (lambda: httpx.ConnectError("down"), "0", "0"),
+    (reply(**WINNING), "0.07", "0.07"),
+    (reply(cost_basis="unknown_total"), "0.25", "0"),
+    (reply(**OWN_KEY), "0.04", "0"),
+    (reply(**OWN_DECISION), "0.09", "0.070000000001"),
+    (lambda: _StreamResp(cost=0.03), "0.03", "0.03"),
+    (lambda: _Events({"usage": {}, "x_router": OWN_KEY}), "0.04", "0"),
+    (lambda: _Events({"choices": []}, then=httpx.ReadError("reset")), "0.25", "0")])
+def test_credits_and_monthly_caps_settle_together(monkeypatch, client, caps, key_cap, make, capped, scope):
+    _nested(monkeypatch, caps, monthly_budget_usd=key_cap and Decimal(key_cap), shared_allowance=CREDIT,
+            upstream=_Upstream(make))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    with contextlib.suppress(httpx.ReadError):
+        _post(client)
+    assert_settled(client, capped, scope)
+
+
+@pytest.mark.parametrize("level", [*LEVELS, "key"])
+def test_a_refused_cap_takes_nothing_from_the_credits(monkeypatch, client, level):
+    caps = {**CAPS, level: "0.40"} if level != "key" else CAPS
+    up = _nested(monkeypatch, caps, monthly_budget_usd=Decimal("0.40" if level == "key" else "5"),
+                 shared_allowance=CREDIT, upstream=_Upstream(lambda: _JsonResp(cost=0.2)))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    assert _post(client).status_code == 200
+    assert_settled(client, "0.2", "0.2")
+    assert _post(client).json()["error"]["code"] == f"{level}_budget_exhausted"
+    assert_settled(client, "0.2", "0.2")
+    assert len(up.requests) == 1
+
+
+@pytest.mark.parametrize("allowance,expires_in", [("0", 60), ("1", -1)])
+def test_refused_credits_take_nothing_from_the_caps(monkeypatch, client, allowance, expires_in):
+    up = _nested(monkeypatch, CAPS, monthly_budget_usd=Decimal("5"), shared_allowance=CREDIT)
+    _put_shared(client, 0, allowance, int(time.time()) + expires_in)
+    assert _post(client).json()["error"]["code"] == "shared_allowance_exhausted"
+    assert_settled(client, "0", "0")
+    assert up.requests == []
+
+
+@pytest.mark.parametrize("refusal,status", [("capacity", 503), ("slots", 429)])
+def test_a_refusal_after_admission_releases_every_level(monkeypatch, client, refusal, status):
+    if refusal == "capacity":
+        async def full():
+            return False
+        monkeypatch.setattr(auth_proxy, "_capacity_acquire", full)
+    else:
+        now = int(time.time())
+        monkeypatch.setattr(auth_proxy, "REQUEST_ALLOWANCES_ENABLED", True)
+        monkeypatch.setitem(ROUTE, "request_allowance", {
+            "period_start": now - 1, "period_end": now + 3600, "request_count": 0})
+    up = _nested(monkeypatch, CAPS, monthly_budget_usd=Decimal("5"), shared_allowance=CREDIT)
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    assert _post(client).status_code == status
+    assert_settled(client, "0", "0")
+    assert up.requests == []
+
+
+def test_every_level_holds_what_the_credits_have_left(monkeypatch, client):
+    held = []
+    _nested(monkeypatch, CAPS, shared_allowance=CREDIT,
+            upstream=_Upstream(lambda: held.append(_spent()) or _JsonResp(cost=0.2)))
+    _put_shared(client, 0, "0.10", int(time.time()) + 60)
+    assert _post(client).status_code == 200
+    assert held == [{**_everywhere(0.1), "g:7": 0}]
+    assert_settled(client, "0.2", "0.2")
+
+
+@pytest.mark.parametrize("ledger,origin,capped,scope", [
+    (True, None, "0.05", "0.05"), (True, "tenant", "0.05", "0"), (False, "tenant", "0.25", "0.25")])
+def test_a_disconnected_stream_settles_every_level(monkeypatch, client, ledger, origin, capped, scope):
+    monkeypatch.setattr(auth_proxy, "STREAM_DRAIN_TIMEOUT_S", 0.05)
+    stream = _StreamResp(stall=True)
+    stream.headers = {**stream.headers, **({cpc.CREDENTIAL_ORIGIN_HEADER: origin} if origin else {})}
+    _nested(monkeypatch, CAPS, shared_allowance={**CREDIT, "settle_ledger_cost": ledger},
+            upstream=_Upstream(lambda: stream))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    _disconnect()
+    assert_settled(client, capped, scope)
+
+
+def test_a_retried_settlement_books_both_costs_once(monkeypatch, client):
+    monkeypatch.setattr(auth_proxy, "SETTLE_RETRY_DELAYS_S", (0.0, 0.0))
+    real, calls = host_store.settle_subject_budget, []
+
+    def lost_reply(*args, **kwargs):
+        calls.append(real(*args, **kwargs))
+        return (False, False) if len(calls) == 1 else calls[-1]
+    monkeypatch.setattr(host_store, "settle_subject_budget", lost_reply)
+    _nested(monkeypatch, CAPS, shared_allowance=CREDIT, upstream=_Upstream(reply(**OWN_KEY)))
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    assert _post(client).status_code == 200
+    assert_settled(client, "0.04", "0")
+    assert calls == [(True, True), (False, True)]
+
+
+@pytest.mark.parametrize("shape", ["chat", "chat_stream", "responses", "responses_stream"])
+def test_the_engine_reports_own_keys_so_credits_are_untouched(monkeypatch, client, shape):
+    _put_shared(client, 0, "1", int(time.time()) + 60)
+    run_engine(monkeypatch, *_SHAPES[shape], limits={"shared_allowance": {**WIRE, "settle_ledger_cost": True}})
+    assert _budget("g:7")["spent_usd"] == _budget("o:5")["spent_usd"] > 0
+    assert committed(client) == 0
