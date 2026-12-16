@@ -4875,6 +4875,8 @@ async def proxy(path: str, request: Request) -> Response:
                     # as free. Same floor Cloud key budgets reserve per call; an
                     # allowance scope keeps its actual (possibly clamped) precharge.
                     cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
+                    if r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER) == "tenant":
+                        usage_cost_details = {**(usage_cost_details or {}), "credential_origin": "tenant"}
 
             def _client_left() -> None:
                 nonlocal client_gone_at
