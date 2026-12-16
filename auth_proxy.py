@@ -4475,7 +4475,7 @@ async def proxy(path: str, request: Request) -> Response:
     if budget_limits or shared_budget is not None or shared_allowance is not None:
         flat_hold = (shared_allowance or {}).get("hold_usd", CLOUD_BUDGET_RESERVATION_USD)
         amount = (shared_budget["max_call_cost_usd"] if shared_budget else
-                  min([flat_hold, *map(float, budget_limits.values())]))
+                  min(Decimal(str(usd)) for usd in (flat_hold, *budget_limits.values())))
         reservation = {"id": secrets.token_hex(16), "done": False, "amount": amount}
         shared_exhausted = allowance_exhausted = False
 
