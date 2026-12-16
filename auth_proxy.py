@@ -4682,6 +4682,8 @@ async def proxy(path: str, request: Request) -> Response:
                     else:
                         outcome = "unmeasured"
                 usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
+            if (shared_allowance or {}).get("settle_ledger_cost"):
+                usage_cost_details = {**(usage_cost_details or {}), "ledger_settled": True}
             if published_route:
                 decision_trace = {**(decision_trace or {}), 'route': requested_route,
                                   'route_revision': published_route['revision'],
@@ -4735,7 +4737,9 @@ async def proxy(path: str, request: Request) -> Response:
                     debit, spent = _ledger_costs(
                         settled_cost, cost_usd, cost_basis, winning_inference_cost_usd,
                         winning_inference_cost_basis, exact_costs, usage_cost_details or {})
-                    _settle_reservation(0.0 if spent is None and (status >= 400 or compact_failed) else spent,
+                    failed = (status >= 400 or compact_failed or error_type or error_code
+                              or (responses_stream_outcome or (None,))[0])
+                    _settle_reservation(0.0 if spent is None and failed else spent,
                                         scope_cost_usd=debit)
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,

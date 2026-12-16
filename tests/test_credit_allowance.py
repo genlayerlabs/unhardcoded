@@ -150,12 +150,13 @@ def test_a_call_settles_at_its_ledger_cost(monkeypatch, client, make, expected):
 def test_a_settled_call_is_never_priced_later(monkeypatch, client):
     prices = {("m", "p"): {"input": 1.0, "output": 1.0}}
     metadata = {"model_family": "m"}
-    for limits in ({"shared_allowance": CREDIT}, {}):
+    for limits in ({"shared_allowance": CREDIT}, {"shared_allowance": ALLOWANCE}, {}):
         _saas(monkeypatch, limits=limits, upstream=_Upstream(reply(**metadata)))
-        _put_shared(client, 0, "1", int(time.time()) + 60)
+        revision = _allowance_state(client)["revision"]
+        _put_shared(client, revision, "1", int(time.time()) + 60)
         assert _post(client).status_code == 200
     auth_proxy.drain_settles()
-    assert host_store.backfill_call_costs(prices) == 1  # only the call without a scope
+    assert host_store.backfill_call_costs(prices) == 2  # not the call settled at its ledger cost
 
 
 def test_a_failed_compaction_costs_nothing(monkeypatch, client):
@@ -289,6 +290,8 @@ def assert_settled(client, capped, scope):
     (reply(**OWN_DECISION), "0.09", "0.070000000001"),
     (lambda: _StreamResp(cost=0.03), "0.03", "0.03"),
     (lambda: _Events({"usage": {}, "x_router": OWN_KEY}), "0.04", "0"),
+    (lambda: _Events({"error": {"type": "router_error", "code": "exhausted"}}), "0", "0"),
+    (lambda: _Events({"type": "response.failed", "response": {"error": {"code": "exhausted"}}}), "0", "0"),
     (lambda: _Events({"choices": []}, then=httpx.ReadError("reset")), "0.25", "0")])
 def test_credits_and_monthly_caps_settle_together(monkeypatch, client, caps, key_cap, make, capped, scope):
     _nested(monkeypatch, caps, monthly_budget_usd=key_cap and Decimal(key_cap), shared_allowance=CREDIT,
