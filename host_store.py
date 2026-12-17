@@ -1782,7 +1782,8 @@ _PEER_HEALTH_FAILURE_ERRORS = frozenset({
 
 
 def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dict:
-    """Fold newest-first observation rows into consecutive attributable failures.
+    """Fold newest-first observation rows into consecutive attributable failures,
+    and count all successes and attributable failures.
 
     The SQL caps each identity to a bounded recent sample. A success ends the
     current failure streak; client/request faults are ignored. Old observations
@@ -1799,21 +1800,25 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
             "latest_error_kind": None,
             "latest_http_status": None,
             "sample_count": 0,
+            "successes": 0,
+            "failures": 0,
             "_ended": False,
         })
         state["sample_count"] += 1
-        if state["_ended"]:
-            continue
-        if ok:
-            state["last_success_at"] = int(ts)
-            state["_ended"] = True
-            continue
         kind = str(error_kind) if error_kind else None
         attributable = (
             kind in _PEER_HEALTH_FAILURE_ERRORS if peer
             else kind not in _ROUTE_HEALTH_NEUTRAL_ERRORS
         )
-        if not attributable:
+        if ok:
+            state["successes"] += 1
+        elif attributable:
+            state["failures"] += 1
+        if state["_ended"] or not (ok or attributable):
+            continue
+        if ok:
+            state["last_success_at"] = int(ts)
+            state["_ended"] = True
             continue
         state["consecutive_failures"] += 1
         if state["last_failure_at"] is None:

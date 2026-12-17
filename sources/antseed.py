@@ -24,6 +24,7 @@ import host_store
 import route_reliability as _route_reliability
 import settings
 from seller_bills import COST_TOLERANCE
+from seller_score import select as _select_sellers
 from sources import Balance, Price
 
 _log = logging.getLogger("unhardcoded.sources.antseed")
@@ -882,32 +883,18 @@ class AntSeedSource:
                 # Compare sellers by what they really charge, not by what they advertise.
                 "_price_ratio": ratios.get(row["peer_id"], 1.0),
                 "_health_tier": health_tier,
+                "_route_health": rhealth,
+                "_peer_health": phealth,
                 "_reachability_tier": reachability_tier,
             })
-        # Admission happens BEFORE OFFERS_TOP_N. The old price-first truncation
-        # let three cheap dead peers hide a healthy fourth peer forever. Prefer
-        # host-proven health, recent reachability and on-chain reputation when
-        # deciding which distinct sellers make the candidate set; the policy
-        # still compares their actual prices afterwards.
+        stats = self._store.route_stats()
         top_n = settings.get("antseed.offers_top_n")
         kept_rows: list[dict] = []
-        for rows in by_family.values():
-            rows.sort(key=lambda r: (
-                r["_health_tier"],
-                r["_reachability_tier"],
-                r.get("reputation") is None,
-                -(r.get("reputation") or 0),
-                r["price_in"] * r["_price_ratio"], r["price_out"] * r["_price_ratio"],
-                r["peer_id"], r["service"],
-            ))
-            seen_peers: set[str] = set()
-            for r in rows:
-                if r["peer_id"] in seen_peers:
-                    continue
-                seen_peers.add(r["peer_id"])
-                kept_rows.append(r)
-                if len(seen_peers) >= top_n:
-                    break
+        for family, rows in by_family.items():
+            for row in rows:
+                route = stats.get(_route_reliability.route_key(provider_id, family, row["peer_id"])) or {}
+                row["_latency_ms"] = route.get("latency_ms")
+            kept_rows += _select_sellers(rows, top_n)
         self._stats["uncurated"] = uncurated
         self._stats["rejected_by_buyer"] = rejected_by_buyer
         self._stats["rejected_by_reputation"] = rejected_by_reputation
@@ -921,7 +908,6 @@ class AntSeedSource:
         # #4a/#4c: reliability + latency + learned tool-incapability are derived on
         # the fly from route_observations (one query each per offers_sync, not per
         # candidate), keyed by route identity.
-        stats = self._store.route_stats()
         incapable = self._store.tool_incapable_routes()
         offers = []
         for row in kept_rows:

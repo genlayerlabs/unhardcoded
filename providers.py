@@ -174,8 +174,8 @@ PROVIDERS: "list[Provider]" = [
             "offers_top_n": {
                 "type": "int", "default": env_int("ANTSEED_OFFERS_TOP_N", 3),
                 "min": 1, "max": 10, "label": "Offers per family (top-N peers)",
-                "help": "Best viable distinct sellers per family after route health, "
-                        "reachability and reputation admission; price ranks inside that set."},
+                "help": "Distinct sellers per family with the lowest expected cost: real price, "
+                        "measured success and speed, reachability and reputation. See seller_score.py."},
             "reputation_min": {
                 "type": "float", "default": env_float("ANTSEED_REPUTATION_MIN", 0),
                 "min": 0, "max": 100, "label": "Min peer on-chain reputation",

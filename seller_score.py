@@ -1,0 +1,66 @@
+"""Which AntSeed sellers of a model the router offers to the policy.
+
+Sellers are compared by what an answer is expected to cost: the real price times
+a surcharge for each risk. Only repeated failures can outweigh a price that is
+many times lower."""
+from __future__ import annotations
+
+from statistics import median
+
+# Reputation stands in for this many calls until we have our own.
+_PRIOR_CALLS = 2
+# The assumed success rate at reputation 0. It is 1 at reputation 100.
+_UNKNOWN_SUCCESS_RATE = 0.5
+# A failed call also costs time, hence more than its share of the price.
+_FAILURE_EXPONENT = 2
+_MIN_SUCCESS_RATE = 0.15
+_FAST_MS = 20_000
+_MAX_SLOW = 2.0
+_STALE = 2.0
+# Input is usually the larger part of a call.
+_INPUT_WEIGHT = 0.75
+# Below this part of the middle price, sellers differ only by risk.
+_PRICE_FLOOR = 0.05
+_FAILED_TIER = 2
+
+
+def _success_rate(successes: int, failures: int, prior: float) -> float:
+    return (successes + _PRIOR_CALLS * prior) / (successes + failures + _PRIOR_CALLS)
+
+
+def _price(row: dict) -> float:
+    blended = _INPUT_WEIGHT * row["price_in"] + (1 - _INPUT_WEIGHT) * row["price_out"]
+    return blended * row["_price_ratio"]
+
+
+def _surcharge(row: dict) -> float:
+    reputation = min(max(row.get("reputation") or 0, 0), 100) / 100
+    prior = _UNKNOWN_SUCCESS_RATE + (1 - _UNKNOWN_SUCCESS_RATE) * reputation
+    route, peer = row.get("_route_health") or {}, row.get("_peer_health") or {}
+    counts = [(route.get(key) or 0, peer.get(key) or 0) for key in ("successes", "failures")]
+    other_models = _success_rate(*(max(total - own, 0) for own, total in counts), prior)
+    rate = _success_rate(*(own for own, _ in counts), other_models)
+    slow = min(max((row.get("_latency_ms") or 0) / _FAST_MS, 1), _MAX_SLOW)
+    stale = _STALE if row.get("_reachability_tier") == 2 else 1
+    return slow * stale / max(rate, _MIN_SUCCESS_RATE) ** _FAILURE_EXPONENT
+
+
+def select(rows: list[dict], top_n: int) -> list[dict]:
+    """The cheapest row of each of at most `top_n` sellers, lowest expected cost
+    first. A third of the places goes to proven sellers, then to the least risky
+    untried ones, so that cheap dead sellers cannot hide every working one."""
+    cheapest: dict[str, dict] = {}
+    for row in sorted(rows, key=lambda r: (_price(r), r["service"])):
+        cheapest.setdefault(row["peer_id"], row)
+    if not cheapest:
+        return []
+    floor = _PRICE_FLOOR * median(map(_price, cheapest.values()))
+    surcharge = {peer: _surcharge(row) for peer, row in cheapest.items()}
+    ranked = sorted(cheapest, key=lambda p: (
+        max(_price(cheapest[p]), floor) * surcharge[p], surcharge[p], _price(cheapest[p]), p))
+    places = max(1, top_n // 3) if top_n > 1 else 0
+    safe = sorted((p for p in ranked if cheapest[p]["_health_tier"] != _FAILED_TIER),
+                  key=lambda p: (cheapest[p]["_health_tier"], 0 if cheapest[p]["_health_tier"] == 0 else surcharge[p]))
+    reserved = set(safe[:places])
+    kept = reserved | set([p for p in ranked if p not in reserved][:top_n - len(reserved)])
+    return [cheapest[p] for p in ranked if p in kept]
