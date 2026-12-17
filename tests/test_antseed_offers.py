@@ -115,13 +115,35 @@ def test_failed_route_half_opens_after_bounded_cooldown(tmp_path):
     assert source.snapshot_stats()["half_open"] == 1
 
 
-def test_proven_healthy_seller_is_selected_before_cheaper_unknown(tmp_path, monkeypatch):
+def test_proven_seller_precedes_a_slightly_cheaper_unknown(tmp_path, monkeypatch):
     import settings
     monkeypatch.setattr(settings, "_overrides", {"antseed.offers_top_n": 1})
-    _seed_market([_peer("cheap", 0.01), _peer("proven", 8.0)])
+    _seed_market([_peer("cheaper", 0.9), _peer("proven", 1.0)])
     seed_route_obs("antseed", FAMILY, "proven", ok=True)
     offers = AntSeedSource(CATALOG).offers_sync("antseed")
     assert [o["peer_id"] for o in offers] == ["proven"]
+
+
+def test_cheap_unknown_sellers_do_not_hide_a_proven_one(tmp_path):
+    _seed_market([_peer("proven", 8.0)] + [_peer(f"cheap{i}", 0.01) for i in range(5)])
+    seed_route_obs("antseed", FAMILY, "proven", ok=True)
+    peers = [o["peer_id"] for o in AntSeedSource(CATALOG).offers_sync("antseed")]
+    assert peers == ["cheap0", "cheap1", "proven"]
+
+
+def test_reputation_does_not_hide_a_much_cheaper_seller(tmp_path):
+    _seed_market([_peer(f"famous{i}", 1.0, reputation=90) for i in range(3)]
+                 + [_peer("cheap", 0.02, reputation=10)])
+    assert "cheap" in [o["peer_id"] for o in AntSeedSource(CATALOG).offers_sync("antseed")]
+
+
+def test_a_slow_seller_loses_to_a_fast_one_at_the_same_price(tmp_path, monkeypatch):
+    import settings
+    monkeypatch.setattr(settings, "_overrides", {"antseed.offers_top_n": 1})
+    _seed_market([_peer("a-slow", 1.0), _peer("b-fast", 1.0)])
+    seed_route_obs("antseed", FAMILY, "a-slow", ok=True, latency_ms=60_000)
+    seed_route_obs("antseed", FAMILY, "b-fast", ok=True, latency_ms=2_000)
+    assert [o["peer_id"] for o in AntSeedSource(CATALOG).offers_sync("antseed")] == ["b-fast"]
 
 
 def test_recently_reached_seller_precedes_known_stale_seller(tmp_path, monkeypatch):
@@ -129,9 +151,9 @@ def test_recently_reached_seller_precedes_known_stale_seller(tmp_path, monkeypat
     monkeypatch.setattr(settings, "_overrides", {"antseed.offers_top_n": 1})
     now = int(time.time() * 1000)
     _seed_market([
-        _peer("stale", 0.01, reputation=100,
+        _peer("stale", 0.6, reputation=50,
               last_reached_at=now - 7 * 24 * 60 * 60 * 1000),
-        _peer("recent", 1.0, reputation=10, last_reached_at=now),
+        _peer("recent", 1.0, reputation=50, last_reached_at=now),
     ])
     assert [o["peer_id"] for o in AntSeedSource(CATALOG).offers_sync("antseed")] \
         == ["recent"]

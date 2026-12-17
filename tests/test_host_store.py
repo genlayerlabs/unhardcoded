@@ -487,6 +487,7 @@ def test_marketplace_health_success_resets_failure_streak(store):
     state = store.marketplace_route_health("antseed")["routes"]["antseed|m|peerA"]
     assert state["consecutive_failures"] == 0
     assert state["last_success_at"] == now - 20
+    assert (state["successes"], state["failures"]) == (1, 1)
 
 
 @pytest.mark.parametrize("error_kind,http_status", [
