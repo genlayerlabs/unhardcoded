@@ -49,7 +49,9 @@ async def select_node_policy(host, routing, messages, prompt, session=None, call
         'type': 'choice', 'instructions': routing['instructions'],
         'criteria': {key: value['description'] for key, value in choices.items()}}}}
     contract = {'protocol': 'decisions', 'decision': payload, 'policy_ir': routing['policy'],
-                'timeout_ms': routing['timeout_ms'], 'session': session}
+                'timeout_ms': routing['timeout_ms'], 'session': session,
+                # The actual call waits for this one.
+                'wait_for_seller_bill': False}
     try:
         validate_payload(payload)
         async with asyncio.timeout(routing['timeout_ms'] / 1000):

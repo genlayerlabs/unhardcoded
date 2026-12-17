@@ -24,6 +24,7 @@ from tests.test_streaming import FakeStreamClient, FakeStreamResponse, _openai_l
 
 
 class _FakeResp:
+    headers = {}
     status_code = 200
 
     def json(self):

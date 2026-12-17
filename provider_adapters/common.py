@@ -350,3 +350,35 @@ _first_token_timeout_s = first_token_timeout_s
 _before_first_output = before_first_output
 _first_token_timeout_err = first_token_timeout_err
 _provider_error_message = provider_error_message
+
+
+MAX_PEER_TOKENS = 10**9
+
+
+def _peer_usage(usage):
+    """A seller's usage block without cost claims and impossible token counts."""
+    clean = {}
+    for key, value in usage.items():
+        if isinstance(value, dict):
+            value = _peer_usage(value)
+        if key in ("cost", "cost_details") or "tokens" in key and not (
+                isinstance(value, dict) or type(value) is int and 0 <= value <= MAX_PEER_TOKENS):
+            continue
+        clean[key] = value
+    return clean
+
+
+def mark_peer_response(result: dict, request: dict, headers) -> dict:
+    """Drop what an antseed seller cannot be trusted with in its answer, and keep
+    the id under which the buyer records its bill (see seller_bills.py)."""
+    response = result.get("response")
+    if response and (request.get("offer") or {}).get("peer_id"):
+        response["cost_reported"] = None
+        for key in ("tokens_in", "tokens_out", "tokens_total", "tokens_cached", "tokens_reasoning"):
+            value = response.get(key)
+            if value is not None and not (type(value) is int and 0 <= value <= MAX_PEER_TOKENS):
+                response[key] = None
+        if isinstance(response.get("provider_usage"), dict):
+            response["provider_usage"] = _peer_usage(response["provider_usage"])
+        response["peer_request_id"] = headers.get("x-antseed-request-id")
+    return result

@@ -23,6 +23,7 @@ from typing import Any
 import host_store
 import route_reliability as _route_reliability
 import settings
+from seller_bills import COST_TOLERANCE
 from sources import Balance, Price
 
 _log = logging.getLogger("unhardcoded.sources.antseed")
@@ -314,6 +315,8 @@ class AntSeedSource:
         self.provider_ids = list(self._providers)
         self._stats: dict[str, Any] = {"stale": False, "suppressed_no_funds": 0,
                                        "wallet_health": "unknown"}
+        self._ratios: dict[str, float] = {}
+        self._ratios_expire = 0.0
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
 
@@ -733,6 +736,19 @@ class AntSeedSource:
         self._stats["offers"] = 0
         self._stats["unbound_top"] = []
 
+    def _price_ratios(self) -> dict[str, float]:
+        """host_store.seller_price_ratios, read at most once a minute: this runs
+        inside rank. A tenant's own buyer records no bills."""
+        read = getattr(self._store, "seller_price_ratios", None)
+        if read is None:
+            return {}
+        if time.monotonic() >= self._ratios_expire:
+            ratios = read(COST_TOLERANCE)
+            if ratios is not None:
+                self._ratios = ratios
+            self._ratios_expire = time.monotonic() + 60
+        return self._ratios
+
     def offers_sync(self, provider_id: str) -> list[dict]:
         """One offer per advertised service for this buyer proxy — the WHOLE
         market, not just curated families. A service that maps to a curated family
@@ -797,6 +813,7 @@ class AntSeedSource:
             provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
         route_health = durable_health.get("routes") or {}
         peer_health = durable_health.get("peers") or {}
+        ratios = self._price_ratios()
         # unbound wire name -> the distinct peers selling it (the curation queue)
         unbound: dict[str, set[str]] = {}
         # family -> rows, one per advertising peer
@@ -862,6 +879,8 @@ class AntSeedSource:
                 stale_reachability += 1
             by_family.setdefault(family, []).append({
                 **row, **bound,
+                # Compare sellers by what they really charge, not by what they advertise.
+                "_price_ratio": ratios.get(row["peer_id"], 1.0),
                 "_health_tier": health_tier,
                 "_reachability_tier": reachability_tier,
             })
@@ -878,7 +897,8 @@ class AntSeedSource:
                 r["_reachability_tier"],
                 r.get("reputation") is None,
                 -(r.get("reputation") or 0),
-                r["price_in"], r["price_out"], r["peer_id"], r["service"],
+                r["price_in"] * r["_price_ratio"], r["price_out"] * r["_price_ratio"],
+                r["peer_id"], r["service"],
             ))
             seen_peers: set[str] = set()
             for r in rows:
@@ -946,8 +966,11 @@ class AntSeedSource:
                 "traits": meta["traits"],
                 "wire_model_id": row["service"],
                 "seller_endpoint": cfg.get("base_url"),
-                "price_in_usd_per_mtok": row["price_in"],
-                "price_out_usd_per_mtok": row["price_out"],
+                "price_in_usd_per_mtok": row["price_in"] * row["_price_ratio"],
+                "price_out_usd_per_mtok": row["price_out"] * row["_price_ratio"],
+                # as advertised, the basis of the seller's bill
+                "seller_prices": {"in": row["price_in"], "out": row["price_out"],
+                                  "cached_in": row.get("price_cached_in")},
                 "est_tok_s": None,
                 "capabilities": caps,
                 # the browse-mode buyer disables auto-selection; the host pins

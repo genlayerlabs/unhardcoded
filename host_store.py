@@ -378,6 +378,18 @@ _SCHEMA_STATEMENTS = [
         PRIMARY KEY (peer_id, request_id)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_seller_bills_billed ON seller_bills(billed_at)",
+    # What each call to an antseed seller costs at its advertised price. WRITTEN by
+    # the router. Together with seller_bills it shows which sellers overcharge.
+    # ts in SECONDS.
+    """CREATE TABLE IF NOT EXISTS seller_calls (
+        peer_id        TEXT NOT NULL,
+        request_id     TEXT NOT NULL,
+        advertised_usd NUMERIC NOT NULL,
+        ts             BIGINT NOT NULL,
+        PRIMARY KEY (peer_id, request_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_seller_calls_ts ON seller_calls(ts)",
+    "CREATE INDEX IF NOT EXISTS idx_seller_calls_peer ON seller_calls(peer_id, ts)",
     # The total signed over to each antseed seller since a payment channel opened,
     # the most it can collect, as of the last change on each UTC day. WRITTEN by
     # the antseed sidecar (write-channels.js) on the poll loop. settled is NULL
@@ -780,6 +792,8 @@ def _prune() -> None:
                          (int(now) - _RETENTION_DAYS * 86400,))
             conn.execute("DELETE FROM route_observations WHERE ts < %s",
                          (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,))
+            conn.execute("DELETE FROM seller_calls WHERE ts < %s",
+                         (int(now) - _RETENTION_DAYS * 86400,))
             conn.execute("DELETE FROM seller_bills WHERE billed_at < %s",
                          (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,))
             conn.execute("DELETE FROM login_history WHERE ts < %s",
@@ -3444,6 +3458,55 @@ def buyer_status(pid: str) -> "dict[str, Any] | None":
         return None
 
 
+# ---- seller_bills / seller_calls (what antseed sellers charge; see seller_bills.py) ----
+
+def seller_bill(peer_id: str, request_id: str) -> tuple[int | None, bool]:
+    """The seller's bill for a call in micro-USDC, and whether one is worth waiting
+    for: not when the seller's last 5 calls have none, also because of a sidecar
+    that does not record them. Bills for calls under 10 s old may be on their way."""
+    with _get_pool().connection(timeout=0.3) as conn:
+        conn.execute("SET LOCAL statement_timeout = '300ms'")
+        return conn.execute(
+            "SELECT (SELECT amount_micro_usdc FROM seller_bills WHERE peer_id = %(peer)s AND request_id = %(id)s),"
+            " count(*) < 5 OR count(b.request_id) > 0"
+            " FROM (SELECT peer_id, request_id FROM seller_calls"
+            "       WHERE peer_id = %(peer)s AND ts < %(before)s ORDER BY ts DESC, request_id LIMIT 5) c"
+            " LEFT JOIN seller_bills b USING (peer_id, request_id)",
+            {"peer": peer_id, "id": request_id, "before": int(time.time()) - 10}).fetchone()
+
+
+def record_seller_call_async(peer_id: str, request_id: str, advertised_usd: Decimal) -> None:
+    ts = int(time.time())
+
+    def record():
+        with _get_pool().connection() as conn:
+            conn.execute("INSERT INTO seller_calls (peer_id, request_id, advertised_usd, ts)"
+                         " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                         (peer_id, request_id, advertised_usd, ts))
+    _enqueue(record)
+
+
+def seller_price_ratios(tolerance: Decimal, window_s: int = 7 * 86400,
+                        min_billed_micro_usdc: int = 10_000) -> "dict[str, float] | None":
+    """{peer_id: charged / advertised} over the window, each bill bounded like
+    seller_bills.charge so that low bills cannot hide high ones. Sellers that
+    billed less than the minimum are left out: rounding to 1 micro-USDC distorts
+    small bills. None on a store error."""
+    try:
+        with _get_pool().connection(timeout=0.3) as conn:
+            conn.execute("SET LOCAL statement_timeout = '500ms'")
+            return {peer: float(ratio) for peer, ratio in conn.execute(
+                "SELECT c.peer_id, sum(LEAST(GREATEST(b.amount_micro_usdc / 1e6, c.advertised_usd),"
+                " c.advertised_usd * %s)) / sum(c.advertised_usd)"
+                " FROM seller_calls c JOIN seller_bills b USING (peer_id, request_id)"
+                " WHERE c.ts >= %s AND c.advertised_usd > 0"
+                " GROUP BY c.peer_id HAVING sum(b.amount_micro_usdc) >= %s",
+                (tolerance, int(time.time()) - window_s, min_billed_micro_usdc)).fetchall()}
+    except Exception as exc:  # noqa: BLE001 — measurement read is best-effort
+        _log.warning("host_store seller_price_ratios failed: %s", exc)
+        return None
+
+
 # ---- wallet_ops (the wallet keeper's audit trail + rate-cap ledger; DURABLE) ---
 # Unlike the ledger these writes are NOT best-effort: the keeper moves real USDC,
 # so a write failure must STOP it (`wallet_op_begin` returning None means "do not
@@ -3801,7 +3864,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, seller_calls, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")

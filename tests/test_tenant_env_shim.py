@@ -246,6 +246,7 @@ def test_adapter_authorization_header_uses_tenant_key(monkeypatch):
     captured: dict = {}
 
     class _FakeHTTPResp:
+        headers = {}
         status_code = 200
 
         def json(self):
