@@ -184,12 +184,14 @@ def test_a_cut_stream_is_estimated_like_a_broken_one(monkeypatch, client, origin
             yield event[100:]
             await asyncio.sleep(3600)
     _nested(monkeypatch, CAPS, shared_allowance=CREDIT, upstream=_Upstream(
-        lambda: headed(Stalled(), **PRICE, x_unhardcoded_credential_origin=origin)))
+        lambda: headed(Stalled(), **PRICE, x_unhardcoded_credential_origin=origin,
+                       x_unhardcoded_connection_ref="12")))
     _put_shared(client, 0, "1", int(time.time()) + 60)
     _disconnect()
     assert_settled(client, "0.0016", "0.0016" if origin == "managed" else "0")
     row = exported(client, monkeypatch)
     assert (row["cost_basis"], row["credential_origin"]) == ("estimated_disconnect", origin)
+    assert row["connection_ref"] == ("12" if origin == "tenant" else None)
     assert cloud_debit(row) == committed(client)
 
 

@@ -703,7 +703,7 @@ def test_export_cursor_pages_in_id_order_with_watermark(monkeypatch):
                         "cost_usd", "cost_basis", "cost_source",
                         "cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact",
                         "winning_inference_cost_usd", "winning_inference_cost_basis",
-                        "served_model_id", "latency_ms", "credential_origin",
+                        "served_model_id", "latency_ms", "credential_origin", "connection_ref",
                         "decision_provider", "decision_cost_usd", "decision_cost_basis",
                         "decision_credential_origin"}
     assert row["credential_origin"] is None
@@ -1539,7 +1539,8 @@ def test_cut_off_stream_keeps_the_credential_origin(monkeypatch, origin):
 
     def stream():
         response = _StreamResp(stall=True)
-        response.headers = {**response.headers, **({cpc.CREDENTIAL_ORIGIN_HEADER: origin} if origin else {})}
+        response.headers = {**response.headers, **({cpc.CREDENTIAL_ORIGIN_HEADER: origin,
+                                                     cpc.CONNECTION_REF_HEADER: "12"} if origin else {})}
         return response
     _saas(monkeypatch, limits={}, upstream=_Upstream(stream))
     recorded = []
@@ -1551,7 +1552,8 @@ def test_cut_off_stream_keeps_the_credential_origin(monkeypatch, origin):
         await resp.body_iterator.aclose()
         await resp.background()
         await asyncio.sleep(0.3)
-        assert cpc.CREDENTIAL_ORIGIN_HEADER not in resp.headers
+        assert not {cpc.CREDENTIAL_ORIGIN_HEADER, cpc.CONNECTION_REF_HEADER} & set(resp.headers)
     asyncio.run(disconnect())
     assert recorded[-1]["cost_basis"] == "estimated_disconnect"
-    assert (recorded[-1]["usage_cost_details"] or {}).get("credential_origin") == origin
+    details = recorded[-1]["usage_cost_details"] or {}
+    assert (details.get("credential_origin"), details.get("connection_ref")) == (origin, "12" if origin else None)

@@ -53,6 +53,12 @@ router does not share a granted provider, it ignores that grant if the scope has
 tenant credentials, and rejects the request with 503 if it has none. The router
 checks grants on each credential lookup, so removal applies to the next request.
 
+The credential response may also include `connection_refs`, an object that names
+the connection behind each credential: `{"env:OPENAI_API_KEY": "12",
+"provider:bedrock": "13"}`. Values are opaque IDs of up to 128 letters, digits,
+`_` or `-`. The router returns them as `connection_ref` in the usage export.
+They only label usage, so the router ignores missing or malformed entries.
+
 ## Rollout boundary
 
 This protocol is only one delivery block. The cloud must also enforce project

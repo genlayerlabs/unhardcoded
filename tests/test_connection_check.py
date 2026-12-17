@@ -33,7 +33,7 @@ def router(monkeypatch):
         "bedrock": {"access_key_id": "tenant-access", "secret_access_key": TOKEN,
                     "session_token": "tenant-session", "region": "eu-west-1"},
         "antseed": {"gateway_url": "https://buyer.invalid", "token": TOKEN},
-    }, ()))
+    }, (), {}))
     monkeypatch.setattr(cp, "tenant_connections", credentials)
     host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "config.live.lua", env={})
     host.init()
@@ -261,7 +261,7 @@ def test_scoped_check_obeys_managed_grants(router, monkeypatch, grants, reason):
     monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "openai")
     host.set_env("OPENAI_API_KEY", TOKEN)
     host.set_provider_relays({"openai": "https://relay.invalid/v1"})
-    credentials.return_value = ({}, {}, grants)
+    credentials.return_value = ({}, {}, grants, {})
     seen = []
 
     def upstream(request):
