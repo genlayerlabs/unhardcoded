@@ -365,6 +365,34 @@ _SCHEMA_STATEMENTS = [
         connection_state   TEXT,
         fetched_at         BIGINT
     )""",
+    # What each antseed seller billed for each call. WRITTEN by the antseed
+    # sidecar (bill-hook.mjs) when the bill arrives, usually just after the
+    # answer, possibly never. request_id is the x-antseed-request-id of the
+    # response. The seller names the amount and the buyer may sign less, so
+    # readers must bound it. billed_at in MILLISECONDS.
+    """CREATE TABLE IF NOT EXISTS seller_bills (
+        peer_id           TEXT NOT NULL,
+        request_id        TEXT NOT NULL,
+        amount_micro_usdc BIGINT NOT NULL,
+        billed_at         BIGINT NOT NULL,
+        PRIMARY KEY (peer_id, request_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_seller_bills_billed ON seller_bills(billed_at)",
+    # The total signed over to each antseed seller since a payment channel opened,
+    # the most it can collect, as of the last change on each UTC day. WRITTEN by
+    # the antseed sidecar (write-channels.js) on the poll loop. settled is NULL
+    # when the buyer did not see a settlement. Never pruned: it is a money audit
+    # trail with few rows. updated_at in MILLISECONDS.
+    """CREATE TABLE IF NOT EXISTS seller_channels (
+        channel_id         TEXT NOT NULL,
+        utc_day            DATE NOT NULL,
+        peer_id            TEXT NOT NULL,
+        signed_micro_usdc  BIGINT NOT NULL,
+        settled_micro_usdc BIGINT,
+        status             TEXT NOT NULL,
+        updated_at         BIGINT NOT NULL,
+        PRIMARY KEY (channel_id, utc_day)
+    )""",
     # The wallet keeper's operation ledger — the audit trail, the rate-cap ledger
     # and the dashboard feed in ONE table. Every row is an INTENT written BEFORE
     # the transaction fires and updated with its outcome after, so a crash between
@@ -751,6 +779,8 @@ def _prune() -> None:
             conn.execute("DELETE FROM calls WHERE ts < %s",
                          (int(now) - _RETENTION_DAYS * 86400,))
             conn.execute("DELETE FROM route_observations WHERE ts < %s",
+                         (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,))
+            conn.execute("DELETE FROM seller_bills WHERE billed_at < %s",
                          (int(now * 1000) - _RETENTION_DAYS * 86400 * 1000,))
             conn.execute("DELETE FROM login_history WHERE ts < %s",
                          (int(now) - _RETENTION_DAYS * 86400,))
@@ -3771,7 +3801,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")

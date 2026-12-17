@@ -140,3 +140,11 @@ def test_every_local_import_is_shipped_in_the_sidecar_image():
     assert any("antseed/*.js" in ln for ln in copy_lines), (
         "COPY must glob antseed/*.js — naming files individually is how ids.js "
         f"and queue.js were left out of the image: {copy_lines}")
+
+
+def test_antseed_bill_recorder():
+    _run_node_test('antseed/bill-recorder.test.js')
+
+
+def test_antseed_channel_writer():
+    _run_node_test('antseed/write-channels.test.js')
