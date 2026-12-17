@@ -41,7 +41,7 @@ import time
 import uuid
 from bisect import bisect_left
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import functools
 from decimal import Decimal, ROUND_CEILING, localcontext
 from amounts import micro_usdc, usdc
@@ -391,10 +391,11 @@ _SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_seller_calls_ts ON seller_calls(ts)",
     "CREATE INDEX IF NOT EXISTS idx_seller_calls_peer ON seller_calls(peer_id, ts)",
     # The total signed over to each antseed seller since a payment channel opened,
-    # the most it can collect, as of the last change on each UTC day. WRITTEN by
-    # the antseed sidecar (write-channels.js) on the poll loop. settled is NULL
+    # the most it can collect, as of the last poll that saw a change on the UTC day:
+    # what is signed between that poll and midnight counts for the next day. WRITTEN
+    # by the antseed sidecar (write-channels.js) on the poll loop. settled is NULL
     # when the buyer did not see a settlement. Never pruned: it is a money audit
-    # trail with few rows. updated_at in MILLISECONDS.
+    # trail with few rows. updated_at and opened_at in MILLISECONDS.
     """CREATE TABLE IF NOT EXISTS seller_channels (
         channel_id         TEXT NOT NULL,
         utc_day            DATE NOT NULL,
@@ -404,6 +405,16 @@ _SCHEMA_STATEMENTS = [
         status             TEXT NOT NULL,
         updated_at         BIGINT NOT NULL,
         PRIMARY KEY (channel_id, utc_day)
+    )""",
+    "ALTER TABLE seller_channels ADD COLUMN IF NOT EXISTS opened_at BIGINT",
+    # What each antseed seller charged its other buyers over the last day, relative to
+    # its advertised prices, from settlements on the chain, between 1.0 and 1.4. REPLACED daily by the antseed sidecar
+    # (write-history.js). updated_at in MILLISECONDS.
+    """CREATE TABLE IF NOT EXISTS seller_history (
+        peer_id    TEXT PRIMARY KEY,
+        ratio      DOUBLE PRECISION NOT NULL,
+        buyers     INTEGER NOT NULL,
+        updated_at BIGINT NOT NULL
     )""",
     # The wallet keeper's operation ledger — the audit trail, the rate-cap ledger
     # and the dashboard feed in ONE table. Every row is an INTENT written BEFORE
@@ -3486,22 +3497,71 @@ def record_seller_call_async(peer_id: str, request_id: str, advertised_usd: Deci
     _enqueue(record)
 
 
-def seller_price_ratios(tolerance: Decimal, window_s: int = 7 * 86400,
+# The buyer signs up to this much per channel before it knows what it pays for.
+_SELLER_ADVANCE_MICRO_USDC = 300_000
+_SELLER_HISTORY_MAX_AGE_MS = 3 * 86400 * 1000
+
+_SELLER_PRICE_RATIOS_SQL = """
+WITH calls AS (
+    SELECT c.peer_id,
+           sum(c.advertised_usd) AS advertised,
+           sum(LEAST(GREATEST(b.amount_micro_usdc / 1e6, c.advertised_usd), c.advertised_usd * %(tolerance)s)) AS billed,
+           sum(c.advertised_usd) FILTER (WHERE b.request_id IS NOT NULL) AS advertised_of_billed,
+           sum(b.amount_micro_usdc) >= %(min_billed)s AS enough_bills
+      FROM seller_calls c LEFT JOIN seller_bills b USING (peer_id, request_id)
+     WHERE c.ts >= %(since_s)s AND c.advertised_usd > 0
+     GROUP BY c.peer_id
+), other_bills AS (
+    SELECT b.peer_id, sum(LEAST(b.amount_micro_usdc, %(advance)s)) / 1e6 AS usd
+      FROM seller_bills b LEFT JOIN seller_calls c USING (peer_id, request_id)
+     WHERE b.billed_at >= %(since_s)s * 1000::bigint AND c.request_id IS NULL
+     GROUP BY b.peer_id
+), channels AS (
+    SELECT peer_id, max(signed_micro_usdc) FILTER (WHERE utc_day >= %(since)s) - CASE
+               WHEN min(opened_at) >= GREATEST(%(since_s)s, (SELECT min(ts) FROM seller_calls)) * 1000::bigint THEN 0
+               ELSE COALESCE(max(signed_micro_usdc) FILTER (WHERE utc_day < %(since)s), min(signed_micro_usdc))
+           END AS signed
+      FROM seller_channels GROUP BY peer_id, channel_id
+), signed AS (
+    SELECT peer_id, sum(GREATEST(signed - %(advance)s, 0)) / 1e6 AS usd FROM channels GROUP BY peer_id
+), known AS (
+    SELECT peer_id, billed, advertised_of_billed, enough_bills, signed.usd AS signed,
+           advertised + COALESCE(other_bills.usd, 0) AS explained
+      FROM calls LEFT JOIN signed USING (peer_id) LEFT JOIN other_bills USING (peer_id)
+), own AS (
+    SELECT peer_id, GREATEST(
+               CASE WHEN enough_bills THEN billed / advertised_of_billed END,
+               CASE WHEN signed > explained THEN LEAST(signed / explained, %(tolerance)s) END) AS ratio
+      FROM known
+)
+SELECT peer_id, COALESCE(own.ratio, history.ratio)
+  FROM own FULL JOIN (SELECT peer_id, ratio FROM seller_history WHERE updated_at >= %(history_since)s) history
+       USING (peer_id)
+ WHERE COALESCE(own.ratio, history.ratio) IS NOT NULL
+"""
+
+
+def seller_price_ratios(tolerance: Decimal, window_days: int = 7,
                         min_billed_micro_usdc: int = 10_000) -> "dict[str, float] | None":
-    """{peer_id: charged / advertised} over the window, each bill bounded like
-    seller_bills.charge so that low bills cannot hide high ones. Sellers that
-    billed less than the minimum are left out: rounding to 1 micro-USDC distorts
-    small bills. None on a store error."""
+    """{peer_id: charged / advertised}, or None on a store error. The higher of 2
+    measurements over the window:
+    - its bills, each bounded like seller_bills.charge so that low bills cannot hide
+      high ones. Rounding to 1 micro-USDC distorts small bills, so they need a minimum
+    - the total signed over to it, when that exceeds the advertised price of its calls
+      plus its other bills, for failed calls and the like, by more than the advance:
+      it also covers money that no bill names
+    Without either, what the seller charged other buyers (seller_history)."""
+    now = time.time()
+    since = datetime.fromtimestamp(now, timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0) - timedelta(days=window_days)
     try:
         with _get_pool().connection(timeout=0.3) as conn:
             conn.execute("SET LOCAL statement_timeout = '500ms'")
-            return {peer: float(ratio) for peer, ratio in conn.execute(
-                "SELECT c.peer_id, sum(LEAST(GREATEST(b.amount_micro_usdc / 1e6, c.advertised_usd),"
-                " c.advertised_usd * %s)) / sum(c.advertised_usd)"
-                " FROM seller_calls c JOIN seller_bills b USING (peer_id, request_id)"
-                " WHERE c.ts >= %s AND c.advertised_usd > 0"
-                " GROUP BY c.peer_id HAVING sum(b.amount_micro_usdc) >= %s",
-                (tolerance, int(time.time()) - window_s, min_billed_micro_usdc)).fetchall()}
+            return {peer: float(ratio) for peer, ratio in conn.execute(_SELLER_PRICE_RATIOS_SQL, {
+                "tolerance": tolerance, "min_billed": min_billed_micro_usdc,
+                "advance": _SELLER_ADVANCE_MICRO_USDC,
+                "since": since.date(), "since_s": int(since.timestamp()),
+                "history_since": int(now * 1000) - _SELLER_HISTORY_MAX_AGE_MS}).fetchall()}
     except Exception as exc:  # noqa: BLE001 — measurement read is best-effort
         _log.warning("host_store seller_price_ratios failed: %s", exc)
         return None
@@ -3864,7 +3924,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, seller_calls, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")

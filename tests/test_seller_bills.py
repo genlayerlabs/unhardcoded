@@ -1,6 +1,8 @@
 import asyncio
 import json
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -28,7 +30,7 @@ def _clean(host_store_clean, monkeypatch):
 
 def bill(amount, request_id="req-1", peer=PEER):
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO seller_bills VALUES (%s, %s, %s, %s)", (peer, request_id, amount, 1))
+        conn.execute("INSERT INTO seller_bills VALUES (%s, %s, %s, %s)", (peer, request_id, amount, int(time.time() * 1000)))
 
 
 def call(prices=PRICES, **response):
@@ -174,6 +176,88 @@ def test_low_bills_do_not_hide_high_ones():
     ratio_calls("excessive", 90_000, "0.010")
     assert host_store.seller_price_ratios(seller_bills.COST_TOLERANCE) == {
         "mixed": pytest.approx(1.2), "excessive": pytest.approx(1.4)}
+
+
+def day(offset):
+    return datetime.now(timezone.utc).date() - timedelta(days=offset)
+
+
+def signed(peer, *totals, channel="0x1", opened_at=None):
+    with host_store._get_pool().connection() as conn:
+        for age, micro_usdc in totals:
+            conn.execute("INSERT INTO seller_channels VALUES (%s, %s, %s, %s, NULL, 'active', 1, %s)",
+                         (f"{peer} {channel}", day(age), peer, micro_usdc, opened_at))
+
+
+def history(peer, ratio, age_days=0):
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_history VALUES (%s, %s, 3, %s)",
+                     (peer, ratio, int((time.time() - age_days * 86400) * 1000)))
+
+
+def ratios():
+    return host_store.seller_price_ratios(seller_bills.COST_TOLERANCE)
+
+
+def test_history_counts_only_until_our_own_bills():
+    for peer in ("new", "known"):
+        history(peer, 1.1)
+    history("outdated", 1.1, age_days=4)
+    ratio_calls("known", 12_000, "0.012")
+    ratio_calls("new", 14, "0.00001")
+    assert ratios() == {"new": pytest.approx(1.1), "known": pytest.approx(1.0)}
+
+
+def test_money_signed_without_a_bill_raises_the_ratio():
+    for peer, total in (("silent", 1_500_000), ("within-the-advance", 1_290_000), ("extreme", 9_000_000)):
+        host_store.record_seller_call_async(peer, str(uuid.uuid4()), Decimal("1"))
+        signed(peer, (9, 0), (1, total))
+    assert ratios() == {"silent": pytest.approx(1.2), "extreme": pytest.approx(1.4)}
+
+
+def test_low_bills_do_not_hide_what_was_signed():
+    ratio_calls("liar", 1_000_000, "1")
+    signed("liar", (9, 0), (1, 1_600_000))
+    assert ratios() == {"liar": pytest.approx(1.3)}
+
+
+def test_only_what_was_signed_within_the_window_counts():
+    for peer in ("old-money", "first-seen-in-the-window"):
+        host_store.record_seller_call_async(peer, str(uuid.uuid4()), Decimal("1"))
+    signed("old-money", (20, 5_000_000), (1, 6_000_000))
+    signed("first-seen-in-the-window", (2, 5_000_000), (1, 6_000_000))
+    assert ratios() == {}
+
+
+def test_bills_for_failed_calls_explain_what_was_signed():
+    host_store.record_seller_call_async("honest", str(uuid.uuid4()), Decimal("1"))
+    for _ in range(50):
+        bill(10_000, str(uuid.uuid4()), "honest")
+    signed("honest", (9, 0), (1, 1_800_000))
+    assert ratios() == {}
+
+
+def test_one_absurd_bill_does_not_explain_everything():
+    host_store.record_seller_call_async("liar", str(uuid.uuid4()), Decimal("1"))
+    bill(10**14, str(uuid.uuid4()), "liar")
+    signed("liar", (9, 0), (1, 9_000_000))
+    assert ratios() == {"liar": pytest.approx(1.4)}
+
+
+def test_a_channel_opened_since_we_count_calls_is_counted_from_zero():
+    for peer in ("new-channel", "opened-before-the-first-call"):
+        host_store.record_seller_call_async(peer, str(uuid.uuid4()), Decimal("1"))
+    now = int(time.time() * 1000)
+    signed("new-channel", (0, 1_500_000), opened_at=now + 5000)
+    signed("opened-before-the-first-call", (0, 1_500_000), opened_at=now - 60_000)
+    assert ratios() == {"new-channel": pytest.approx(1.2)}
+
+
+def test_the_advance_applies_to_each_channel():
+    host_store.record_seller_call_async("two", str(uuid.uuid4()), Decimal("1"))
+    for channel in ("0x1", "0x2"):
+        signed("two", (9, 0), (1, 800_000), channel=channel)
+    assert ratios() == {}
 
 
 def test_ratios_survive_a_failed_read(monkeypatch):

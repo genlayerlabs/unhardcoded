@@ -116,4 +116,13 @@ write_channels() {
     done
 ) &
 
+# What sellers charge other buyers, once a day. Needs the advertised prices that
+# the loop above writes to the store.
+[ -z "${DATABASE_URL:-}" ] || (
+    sleep 300
+    while true; do
+        if timeout -k 5 600 node "$LIB/write-history.js"; then sleep 86400; else sleep 3600; fi
+    done
+) &
+
 wait "$PROXY_PID"

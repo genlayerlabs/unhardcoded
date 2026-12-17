@@ -148,3 +148,7 @@ def test_antseed_bill_recorder():
 
 def test_antseed_channel_writer():
     _run_node_test('antseed/write-channels.test.js')
+
+
+def test_antseed_history_writer():
+    _run_node_test('antseed/write-history.test.js')
