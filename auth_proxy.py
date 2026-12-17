@@ -4660,12 +4660,10 @@ async def proxy(path: str, request: Request) -> Response:
 
     upstream_started = False
 
-    def _estimate_cost(output_bytes: int, price: str | None, basis: str, origin: str | None = None) -> None:
+    def _estimate_cost(output_bytes: int, price: str | None, basis: str, credential: dict | None = None) -> None:
         nonlocal cost_usd, cost_basis, winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
         estimate = _stream_estimate(payload, output_bytes, price)
-        usage_cost_details = dict(usage_cost_details or {})
-        if origin in ("managed", "tenant"):
-            usage_cost_details.setdefault("credential_origin", origin)
+        usage_cost_details = {**(credential or {}), **(usage_cost_details or {})}
         winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), basis
         cost_usd = float(estimate + (decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0))
         cost_basis = basis
@@ -4914,20 +4912,22 @@ async def proxy(path: str, request: Request) -> Response:
                 cut = client_gone_at is not None and not drain_complete
                 if status >= 400 or shared_budget:
                     return
-                origin = r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER)
+                credential = _usage_cost_details({
+                    "credential_origin": r.headers.get(control_plane_client.CREDENTIAL_ORIGIN_HEADER),
+                    "connection_ref": r.headers.get(control_plane_client.CONNECTION_REF_HEADER)})
                 if ledger_settled:
                     _estimate_missing_usage(meta.get("usage"), delivered.size)
                     if cost_usd is None and winning_inference_cost_usd is None and (
                             delivered.size or cut and cost_basis != "unknown_total"):
                         _estimate_cost(delivered.size, r.headers.get(control_plane_client.STREAM_PRICE_HEADER),
-                                       "estimated_disconnect" if cut else "estimated_stream", origin)
+                                       "estimated_disconnect" if cut else "estimated_stream", credential)
                 elif cut and cost_usd is None and cost_basis != "unknown_total" and not shared_allowance:
                     # Cut off before the usage event: never book a served call
                     # as free. An allowance scope keeps its actual (possibly
                     # clamped) precharge instead.
                     cost_usd, cost_basis = CLOUD_BUDGET_RESERVATION_USD, "estimated_disconnect"
-                    if origin in ("managed", "tenant"):
-                        usage_cost_details = {"credential_origin": origin, **(usage_cost_details or {})}
+                    if credential:
+                        usage_cost_details = {**credential, **(usage_cost_details or {})}
 
             def _client_left() -> None:
                 nonlocal client_gone_at
@@ -5299,6 +5299,10 @@ def _usage_cost_details(metadata):
     for field in ("credential_origin", "decision_credential_origin"):
         if details.get(field) not in ("managed", "tenant"):
             details.pop(field, None)
+    ref = details.get("connection_ref")
+    if (details.get("credential_origin") != "tenant" or not isinstance(ref, str)
+            or not control_plane_client.CONNECTION_REF_RE.fullmatch(ref)):
+        details.pop("connection_ref", None)
     return details
 
 

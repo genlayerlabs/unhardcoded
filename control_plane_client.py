@@ -69,6 +69,8 @@ MAX_OUTPUT_RE = re.compile(r"[1-9][0-9]{0,18}")
 # Router -> ingress: "tenant" when the scope has no managed provider, so a call
 # without final metadata is still known to have used tenant credentials.
 CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"
+# Router -> ingress: the tenant connection of the attempt that started streaming.
+CONNECTION_REF_HEADER = "x-unhardcoded-connection-ref"
 # Router -> ingress: "in,out" USD per Mtok of the attempt that started streaming.
 STREAM_PRICE_HEADER = "x-unhardcoded-stream-price"
 
@@ -324,16 +326,22 @@ async def tenant_env(tenant_id: int) -> dict[str, str]:
     return env
 
 
+def _connection_refs(value) -> dict[str, str]:
+    """Only labels usage, so a malformed entry is dropped instead of refusing the credentials."""
+    return {slot: ref for slot, ref in (value.items() if isinstance(value, dict) else ())
+            if isinstance(ref, str) and CONNECTION_REF_RE.fullmatch(ref)}
+
+
 async def tenant_connections(
     tenant_id: int, allowed_env: set[str], *, project_id=None, environment_id=None, require_fresh=False,
-) -> tuple[dict, dict, tuple[str, ...]]:
+) -> tuple[dict, dict, tuple[str, ...], dict[str, str]]:
     """Fresh credential scope with tenant credentials or explicit operator grants.
     The loaded catalog, not a second hardcoded list, declares credential names.
     An unavailable control plane grants nothing; no stale authorization."""
     if not enabled():
         if require_fresh or project_id is not None or environment_id is not None:
             raise RouteUnavailable("Scoped credentials unavailable.")
-        return {}, {}, ()
+        return {}, {}, (), {}
     scoped = project_id is not None or environment_id is not None
     if scoped and any(type(value) is not int or value <= 0 for value in (project_id, environment_id)):
         raise RouteUnavailable("Invalid credential scope.")
@@ -359,11 +367,12 @@ async def tenant_connections(
                 raise ValueError('invalid managed provider authorization')
             managed = tuple(grants)
         return ({k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},
-                {p: c for p, c in connections.items() if p in {'bedrock', 'antseed'} and isinstance(c, dict)}, managed)
+                {p: c for p, c in connections.items() if p in {'bedrock', 'antseed'} and isinstance(c, dict)}, managed,
+                _connection_refs(data.get('connection_refs')))
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
         if scoped or require_fresh:
             raise RouteUnavailable("Scoped credentials unavailable.") from exc
-        return {}, {}, ()
+        return {}, {}, (), {}
 
 
 async def probe_connection(tenant_id: int, provider_id: str, connection_ref: str, *,

@@ -1670,13 +1670,15 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     def _attempt_headers(attempt: dict | None) -> dict[str, str]:
         """What the tenant ingress, which drops these headers, needs to settle a
         stream that ends without its final chunk."""
-        from control_plane_client import CREDENTIAL_ORIGIN_HEADER, STREAM_PRICE_HEADER
+        from control_plane_client import CONNECTION_REF_HEADER, CREDENTIAL_ORIGIN_HEADER, STREAM_PRICE_HEADER
         if not attempt or getattr(host, "_tenant_id", None) is None:
             return {}
         headers = {}
         provider = attempt.get("provider_id")
         if origin := host.credential_origin(provider):
             headers[CREDENTIAL_ORIGIN_HEADER] = origin
+            if origin == "tenant" and (ref := host.connection_ref(provider)):
+                headers[CONNECTION_REF_HEADER] = ref
         rates = (0, 0) if provider in subscription_providers else _computed_token_rates(attempt)
         if None not in rates:
             headers[STREAM_PRICE_HEADER] = ",".join(format(rate, "f") for rate in rates)
@@ -2260,6 +2262,7 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
             winning_inference_cost_usd_exact=x_router["cost_usd_exact"],
             winning_inference_cost_basis=basis if x_router["cost_usd"] is not None else None,
             credential_origin=result.get("credential_origin"),
+            connection_ref=result.get("connection_ref"),
         )
     if computed_rates is not None:
         for field, rate in zip(("input_usd_per_million", "output_usd_per_million"), computed_rates):

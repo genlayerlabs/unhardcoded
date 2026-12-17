@@ -226,7 +226,7 @@ async def _probe(host, tenant_id, provider_id, scope):
         raise ProbeFailure("unknown")
     connection_ref = scope.get("connection_ref")
     if connection_ref is None:
-        env, connections, managed = await cp.tenant_connections(
+        env, connections, managed, _ = await cp.tenant_connections(
             tenant_id, credential_names(catalog), **scope, require_fresh=True,
         )
     else:

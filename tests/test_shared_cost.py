@@ -61,7 +61,7 @@ def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
     host.init()
     monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "https://control.test")
     monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
-    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=({}, {}, ("openai",))))
+    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=({}, {}, ("openai",), {})))
     monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "openai")
     monkeypatch.setenv("SHARED_COST_ATTEMPT_LIMITS", json.dumps([{
         "provider": "openai", "base_url": BASE, "model": "primary",
@@ -123,7 +123,7 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     monkeypatch.setattr(cp, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
     credentials = {"OPENROUTER_API_KEY": "tenant-decision"}
     managed = ["antseed", "custom_cloud"]
-    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(credentials, {}, managed)))
+    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(credentials, {}, managed, {})))
     monkeypatch.setattr(auth_proxy, "UPSTREAM", "https://router.test")
     config = tmp_path / "router.lua"
     config.write_text((ROOT / "tests/fixtures/managed.lua").read_text()
@@ -298,7 +298,7 @@ async def test_origin_settlement_across_ingress_and_router(host_store_clean, mon
 
         async def post(own=False):
             env = {"ANTHROPIC_API_KEY": "own"} if own else {}
-            monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(env, {}, ["openai"])))
+            monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(env, {}, ["openai"], {})))
             response = await ingress.post("/v1/chat/completions",
                 headers={"Authorization": "Bearer test", shared_cost.LIMIT_HEADER: "1"},
                 json={"model": "route:assistant", "max_tokens": 5, "messages": MESSAGES})

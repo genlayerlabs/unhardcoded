@@ -78,8 +78,11 @@ class ScopedHost:
             except (ValueError, DecisionError):
                 return {"ok": False, "error": "no_candidates", "trace": automatic_trace()}
         result = await host.execute_async(contract, **kwargs)
-        if origin := self.credential_origin((result.get("chosen") or {}).get("provider_id")):
+        provider = (result.get("chosen") or {}).get("provider_id")
+        if origin := self.credential_origin(provider):
             result["credential_origin"] = origin
+            if origin == "tenant":
+                result["connection_ref"] = host.connection_ref(provider)
         if revision := _revision.get():
             result.setdefault("trace", {}).update(revision)
         if _automatic.get():
@@ -357,10 +360,11 @@ def install(app, scoped, handle_chat, chat_request):
         # Read current credentials for each request: revocation/rotation is immediate.
         # The bounded request-local VM cannot retain stale tenant secrets/health.
         try:
-            env, connections_config, managed = await cp.tenant_connections(
+            env, connections_config, managed, refs = await cp.tenant_connections(
                 tenant_id, credential_names(scoped.base.catalog()), **scope)
             child = await asyncio.to_thread(
-                scoped.base.for_tenant, tenant_id, env, managed, connections_config, **scope)
+                scoped.base.for_tenant, tenant_id, env, managed, connections_config,
+                connection_refs=refs, **scope)
             child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)

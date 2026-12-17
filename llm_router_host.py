@@ -411,7 +411,8 @@ end
             raise ManagedProviderUnavailable("Scoped provider grant unavailable.")
         return scoped_env, allowed, managed
 
-    def for_tenant(self, tenant_id: int, env: dict, managed_providers=(), connections=None, *, project_id=None, environment_id=None):
+    def for_tenant(self, tenant_id: int, env: dict, managed_providers=(), connections=None, *, project_id=None,
+                   environment_id=None, connection_refs=None):
         """A request-local engine: credential failures cannot disable other tenants.
 
         Reuses the same engine, catalog files, live discovery and HTTP adapters.
@@ -439,6 +440,7 @@ end
         child._tenant_allowed = allowed
         child._tenant_managed = managed
         child._tenant_connections = byo
+        child._tenant_connection_refs = connection_refs or {}
         child._tenant_offers = {}
         child._mock_responses = self._mock_responses
         child._provider_relays = self._provider_relays
@@ -453,6 +455,17 @@ end
                                               if pid in managed})
         child.restore_state(state)
         return child
+
+    def connection_ref(self, provider_id):
+        """The control plane's ID of the tenant connection behind a provider, if it sent one."""
+        from provider_connections import auth_env
+        if provider_id not in (self._tenant_allowed or ()) or provider_id in self._tenant_managed:
+            return None
+        provider = (self.catalog().get("providers") or {}).get(provider_id) or {}
+        structured = "bedrock" if provider.get("api_kind") == "bedrock" else provider_id
+        slot = (f"provider:{structured}" if self._tenant_connections.get(structured)
+                else f"env:{auth_env(provider)}")
+        return self._tenant_connection_refs.get(slot)
 
     # ---- Σ_flow: composition over Σ_pol ---------------------------------
 

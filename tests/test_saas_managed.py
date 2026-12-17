@@ -180,6 +180,42 @@ def test_scope_combines_tenant_and_managed_credentials(managed_host, scope_clien
     assert response.json()['x_router']['credential_origin'] == 'managed'
 
 
+def test_response_names_the_tenant_connection_that_served(managed_host, scope_client, monkeypatch):
+    client, headers, _, payload = scope_client
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'bedrock')
+    credentials = {**payload, 'env': {'CUSTOM_CLOUD_SECRET': 'tenant-test-key'}, 'managed_providers': ['bedrock']}
+    refs = {'env:CUSTOM_CLOUD_SECRET': '12', 'provider:bedrock': '13'}
+
+    async def provider(request):
+        return {'ok': True, 'latency_ms': 1, 'response': {'text': 'done', 'tokens_in': 1, 'tokens_out': 1}}
+
+    managed_host.set_async_call_hook(provider)
+    for target, extra, expected in (
+        ('custom_cloud', {'connection_refs': refs}, ('tenant', '12')),
+        ('bedrock', {'connection_refs': refs}, ('managed', None)),
+        ('custom_cloud', {}, ('tenant', None)),
+        # Attribution never blocks traffic.
+        ('custom_cloud', {'connection_refs': ['12']}, ('tenant', None)),
+        ('custom_cloud', {'connection_refs': {'env:CUSTOM_CLOUD_SECRET': 'not valid'}}, ('tenant', None)),
+    ):
+        _install(monkeypatch, [_FakeResp(200, {**credentials, **extra})])
+        response = client.post('/v1/chat/completions', headers=headers, json={
+            'model': 'auto', 'messages': [{'role': 'user', 'content': 'Hello'}],
+            'policy_ir': compile_intent({'targets': [f'{target}|shared-model']})})
+        assert response.status_code == 200, response.text
+        metadata = response.json()['x_router']
+        assert (metadata['credential_origin'], metadata['connection_ref']) == expected
+
+
+def test_structured_connections_are_named_by_provider(managed_host):
+    refs = {'provider:antseed': '21', 'provider:bedrock': '22'}
+    child = managed_host.for_tenant(7, {}, (), {
+        'antseed': {'gateway_url': 'https://buyer.tenant.test', 'token': 'tenant-token'},
+        'bedrock': {'access_key_id': 'id', 'secret_access_key': 'secret', 'region': 'eu-west-1'},
+    }, project_id=4, environment_id=9, connection_refs=refs)
+    assert [child.connection_ref(provider) for provider in ('antseed', 'bedrock', 'custom_cloud')] == ['21', '22', None]
+
+
 def test_tenant_credentials_take_precedence_over_a_managed_grant(managed_host, monkeypatch):
     monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'custom_cloud,bedrock')
     managed_host.set_env('CUSTOM_CLOUD_SECRET', 'operator-test-key')

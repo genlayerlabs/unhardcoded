@@ -150,6 +150,7 @@ Each row from `GET /internal/usage/export` includes `cost_source` alongside the 
 - `provider` identifies the winning inference provider. `winning_inference_cost_usd` records its successful attempt's amount, and `winning_inference_cost_basis` gives its provenance (`reported`, `computed`, or `subscription`).
 - `decision_provider`, `decision_cost_usd`, and `decision_cost_basis` describe automatic policy selection. A known zero can have no provider or cost basis when selection skipped the provider call. An unknown decision cost is `null`.
 - `credential_origin` describes the winning inference connection and `decision_credential_origin` describes the decision connection. `tenant` indicates a tenant-supplied connection and `managed` indicates an operator-configured connection. These values describe ownership even for connections that require no key.
+- `connection_ref` is the control plane's ID of the tenant connection that served the call. It is `null` unless `credential_origin` is `tenant` and the control plane sent the ID.
 - Legacy rows and rows without attributable components return `null` for unavailable fields. The request total still becomes `null` with `cost_basis: unknown_total` when an automatic decision or a failed inference attempt has unknown cost. A known winning attempt or decision may still have its own recorded amount.
 
 ### Ledger export admission provenance
