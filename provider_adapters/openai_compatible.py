@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, suppress
 from typing import Awaitable, Callable, Any
 
 from provider_adapters.common import (
+    mark_peer_response,
     CACHE_CONTROL,
     CallProviderHook,
     AsyncCallProviderHook,
@@ -236,8 +237,9 @@ def make_http_call_provider(
             return _err("network_error", 0, _elapsed_ms(t0), str(e))
 
         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
-        return _parse_openai_response(
+        result = _parse_openai_response(
             resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
+        return mark_peer_response(result, request, resp.headers)
 
     return call
 
@@ -505,6 +507,7 @@ def make_async_call_provider(
                         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
                         result = _parse_openai_response(
                             resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
+                        mark_peer_response(result, request, resp.headers)
             except (TimeoutError, httpx.TimeoutException) as exc:
                 timing.data["timeout_source"] = "attempt_deadline" if deadline.expired() else type(exc).__name__
                 result = _err("timeout", 0, _elapsed_ms(t0),
@@ -744,7 +747,7 @@ async def _stream_openai_compatible_impl(
                             **({"reasoning_details": reasoning_details} if reasoning_details else {})}
         if not text.strip() and not tool_calls and not _has_reasoning_content(provider_message):
             return _err("bad_response", 200, _latency(), "empty assistant content")
-        return {
+        return mark_peer_response({
             "ok": True,
             "latency_ms": _latency(),
             "response": {
@@ -762,7 +765,7 @@ async def _stream_openai_compatible_impl(
                 "upstream": {k: _timing.data[k] for k in ("upstream_id", "upstream_provider", "tokens_reasoning") if k in _timing.data},
                 "tokens_reasoning": _timing.data.get("tokens_reasoning"),
             },
-        }
+        }, request, resp.headers)
     finally:
         # Close the client if we created it, to prevent connection leaks.
         # Caller-owned clients are their responsibility.
@@ -858,6 +861,7 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
                                            headers={**headers, "Content-Type": "application/json"},
                                            follow_redirects=False)
         result = _parse_openai_response(response, _elapsed_ms(started), request.get("error_map"))
+        mark_peer_response(result, request, response.headers)
     except (TimeoutError, httpx.TimeoutException):
         return _err("timeout", 0, _elapsed_ms(started), "provider request timed out")
     except httpx.RequestError:

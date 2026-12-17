@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 import host_store
 import provider_spend
+import seller_bills
 from provider_facts import ProviderFacts
 import route_reliability as _route_reliability
 from byo_http import is_byo_buyer
@@ -833,8 +834,10 @@ end
                     on_attempt({key: candidate[key] for key in ("provider_id", "price_in", "price_out", "raw_price_in",
                                                                 "raw_price_out", "price_multiplier")})
                 resp = await self._resolve_call_async(req, attempt_call, session=session)
+                seller_cost = None if is_byo_buyer(req, self._env.get) else await seller_bills.settle(
+                    req, resp, wait=contract.get("wait_for_seller_bill") is not False)
                 if day is not None:
-                    actual = provider_spend.actual_cost(resp)
+                    actual = provider_spend.usd(seller_cost, reported=True) if seller_cost is not None else provider_spend.actual_cost(resp)
                     if actual is not None:
                         if actual > spend[1]:
                             _log.warning("Reported cost exceeds the configured attempt bound for %s", identity)

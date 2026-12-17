@@ -2145,7 +2145,7 @@ def _cost_basis(result: dict, subscription_providers=frozenset()) -> "str | None
         return "subscription"
     reported = resp.get("cost_reported")
     if type(reported) in (int, float, Decimal) and math.isfinite(reported) and reported >= 0:
-        return "reported"
+        return "computed" if resp.get("cost_estimated") else "reported"
     if chosen.get("price_in") is not None or chosen.get("price_out") is not None:
         return "computed"
     return None
@@ -2171,7 +2171,7 @@ def _executed_cost_usd(result: dict, subscription_providers=frozenset(), *,
     resp = result.get("response") or {}
     if basis == "subscription":
         return Decimal(0)
-    if basis == "reported":
+    if basis == "reported" or resp.get("cost_estimated"):
         return decimal_amount(resp["cost_reported"])
     if basis != "computed":
         return None
@@ -2235,6 +2235,8 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     chosen = result.get("chosen") or {}
     basis = _cost_basis(result, subscription_providers)
     computed_rates = _computed_token_rates(chosen) if basis == "computed" else None
+    if estimated := resp.get("estimated_rates") if resp.get("cost_estimated") else None:
+        computed_rates = decimal_amount(estimated["in"]), decimal_amount(estimated["out"])
     inference_cost = _executed_cost_usd(result, subscription_providers, computed_rates=computed_rates)
     x_router = {
         "provider": chosen.get("provider_id"),

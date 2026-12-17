@@ -8,7 +8,7 @@ import httpx
 
 from decision_protocol import MAX_RESPONSE_BYTES, validate_payload, validate_response
 from decision_providers.jev import _unique_object
-from provider_adapters.common import err, classify_provider_error
+from provider_adapters.common import err, classify_provider_error, mark_peer_response
 
 
 async def call_decisions(request, *, env_get, client=None, timeout_s=30,
@@ -60,11 +60,13 @@ async def call_decisions(request, *, env_get, client=None, timeout_s=30,
             except (ValueError, TypeError, AttributeError, RecursionError):
                 return err('bad_response', 200, latency(), 'Invalid decision response')
             usage = data['usage']
-            return {'ok': True, 'latency_ms': latency(), 'response': {
+            if offer.get('peer_id'):
+                usage.pop('cost', None)
+            return mark_peer_response({'ok': True, 'latency_ms': latency(), 'response': {
                 'decision': data, 'raw_model': data['model'],
                 'tokens_in': usage.get('input_tokens'), 'tokens_out': usage.get('output_tokens', 0),
                 'tokens_total': usage.get('total_tokens'), 'cost_reported': usage.get('cost'),
-            }}
+            }}, request, response.headers)
 
     try:
         async with asyncio.timeout(timeout):
