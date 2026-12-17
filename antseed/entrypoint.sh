@@ -50,7 +50,8 @@ fi
 
 # Buyer proxy in browse mode (no --peer: the host pins per request). A funded
 # wallet is needed to transact; discovery/pricing work unfunded.
-antseed buyer start -p "$PORT_PROXY" \
+# bill-hook.mjs records what each seller bills in seller_bills.
+node --import "$LIB/bill-hook.mjs" "$(command -v antseed)" buyer start -p "$PORT_PROXY" \
     --max-input-usd-per-million "$MAXIN" \
     --max-output-usd-per-million "$MAXOUT" &
 PROXY_PID=$!
@@ -98,11 +99,19 @@ write_status() {
     rm -f "$raw"
 }
 
+write_channels() {
+    raw="$MARKET_DIR/.channels.raw.$$"
+    timeout -k 5 "$CLI_TIMEOUT" antseed buyer channels --limit 1000 --json > "$raw" 2>/dev/null || true
+    node "$LIB/write-channels.js" < "$raw" || true
+    rm -f "$raw"
+}
+
 (
     sleep 10   # let the buyer join the DHT before the first browse
     while true; do
         write_market
         write_status
+        write_channels
         sleep "$INTERVAL"
     done
 ) &
