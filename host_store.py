@@ -1861,7 +1861,8 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
                 return list(cur.fetchall())
 
         route_rows = read("model_family,served_by", "served_by,model_family")
-        peer_rows = read("served_by", "served_by")
+        # Attempts that never reached a seller are recorded against the provider itself.
+        peer_rows = [row for row in read("served_by", "served_by") if row[1] != provider_id]
         return {
             "routes": _fold_health_rows(route_rows, provider_id, peer=False),
             "peers": _fold_health_rows(peer_rows, provider_id, peer=True),

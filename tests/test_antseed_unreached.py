@@ -267,3 +267,35 @@ async def test_shared_cost_allowance_returns_unreached_bound(handler, charge):
         result = await oc.call_with_cost_allowance(attempt, allowance, client, lambda _: None, prepared)
     assert not result["ok"]
     assert allowance.charge == Decimal(charge)
+
+
+@pytest.mark.parametrize(("result", "observed"), [
+    ({"ok": False, "error_kind": "server_error", "http_status": 502, "seller_unreached": True},
+     [("antseed", "antseed")]),
+    ({"ok": False, "error_kind": "server_error", "http_status": 502}, [("antseed", "peer-a")]),
+    # Our own in-flight cap held it back: no evidence about anyone.
+    ({"ok": False, "error_kind": "rate_limit", "seller_unreached": True}, []),
+    ({"ok": True, "latency_ms": 5}, [("antseed", "peer-a")]),
+])
+def test_unreached_attempts_are_observed_against_the_provider(monkeypatch, result, observed):
+    import host_store
+    import llm_router_host
+
+    rows = []
+    monkeypatch.setattr(host_store, "observe_route_call_async", rows.append)
+    llm_router_host._fold_route_outcome({**_req(), "model_family": "fam"}, result)
+    assert [(row["provider_id"], row["served_by"]) for row in rows] == observed
+
+
+def test_unreached_failures_leave_seller_health_alone(host_store_clean):
+    import llm_router_host
+
+    request = {**_req(), "model_family": "fam"}
+    llm_router_host._fold_route_outcome(request, {"ok": True, "latency_ms": 5})
+    for error_kind in ("server_error", "network_error", "rate_limit"):
+        llm_router_host._fold_route_outcome(request, {"ok": False, "error_kind": error_kind,
+                                                      "seller_unreached": True})
+    health = host_store_clean.marketplace_route_health("antseed")
+    assert set(health["peers"]) == {"peer-a"}
+    assert (health["peers"]["peer-a"]["successes"], health["peers"]["peer-a"]["failures"]) == (1, 0)
+    assert health["routes"]["antseed|fam|antseed"]["failures"] == 2

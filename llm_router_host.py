@@ -1246,7 +1246,12 @@ def _fold_route_outcome(request: dict, result: dict,
     pid = request.get("provider_id")
     if not fam or not pid:
         return
-    peer_id = request.get("peer_id") or offer.get("peer_id")
+    # An attempt that never reached its seller is evidence against the provider,
+    # except a rate limit: our own in-flight cap held it back, which says nothing
+    # about anyone. The engine's failure_breaker_key (core/llm_policy.lua) mirrors this.
+    if result.get("seller_unreached") and result.get("error_kind") == "rate_limit":
+        return
+    peer_id = None if result.get("seller_unreached") else request.get("peer_id") or offer.get("peer_id")
     ok = bool(result.get("ok"))
     # One route identity for reliability, latency and the call count: the peer for
     # marketplace routes, or the provider itself for partner/gateway routes (no
