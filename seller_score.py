@@ -33,6 +33,17 @@ def _price(row: dict) -> float:
     return blended * row["_price_ratio"]
 
 
+def model_trust(route: dict) -> int | None:
+    """Two contradictions override any number of prior matches. No evidence
+    (including pre-migration successes) leaves model identity unexplored."""
+    misses = route.get("model_mismatches", 0)
+    if misses >= 2:
+        return 0
+    if not misses and route.get("model_matches", 0) >= 2:
+        return 1
+    return None
+
+
 def _surcharge(row: dict) -> float:
     reputation = min(max(row.get("reputation") or 0, 0), 100) / 100
     prior = _UNKNOWN_SUCCESS_RATE + (1 - _UNKNOWN_SUCCESS_RATE) * reputation
@@ -42,7 +53,9 @@ def _surcharge(row: dict) -> float:
     rate = _success_rate(*(own for own, _ in counts), other_models)
     slow = min(max((row.get("_latency_ms") or 0) / _FAST_MS, 1), _MAX_SLOW)
     stale = _STALE if row.get("_reachability_tier") == 2 else 1
-    return slow * stale / max(rate, _MIN_SUCCESS_RATE) ** _FAILURE_EXPONENT
+    # Transport reliability and evidence about the model are independent.
+    identity_risk = 1 if model_trust(route) == 1 else 2
+    return identity_risk * slow * stale / max(rate, _MIN_SUCCESS_RATE) ** _FAILURE_EXPONENT
 
 
 def select(rows: list[dict], top_n: int) -> list[dict]:
@@ -51,6 +64,8 @@ def select(rows: list[dict], top_n: int) -> list[dict]:
     untried ones, so that cheap dead sellers cannot hide every working one."""
     cheapest: dict[str, dict] = {}
     for row in sorted(rows, key=lambda r: (_price(r), r["service"])):
+        if model_trust(row.get("_route_health") or {}) == 0:
+            continue
         cheapest.setdefault(row["peer_id"], row)
     if not cheapest:
         return []
@@ -60,7 +75,8 @@ def select(rows: list[dict], top_n: int) -> list[dict]:
         max(_price(cheapest[p]), floor) * surcharge[p], surcharge[p], _price(cheapest[p]), p))
     places = max(1, top_n // 3) if top_n > 1 else 0
     safe = sorted((p for p in ranked if cheapest[p]["_health_tier"] != _FAILED_TIER),
-                  key=lambda p: (cheapest[p]["_health_tier"], 0 if cheapest[p]["_health_tier"] == 0 else surcharge[p]))
+                  key=lambda p: (model_trust(cheapest[p].get("_route_health") or {}) != 1,
+                                 cheapest[p]["_health_tier"], 0 if cheapest[p]["_health_tier"] == 0 else surcharge[p]))
     reserved = set(safe[:places])
     kept = reserved | set([p for p in ranked if p not in reserved][:top_n - len(reserved)])
     return [cheapest[p] for p in ranked if p in kept]

@@ -578,6 +578,7 @@ def test_x_market_attaches_model_meta_and_book_last_seen(client, host):
                   "seller": "1d90f467689d499dc435e5744b4613c3203eb0aa",
                   "wire_model_id": "x-wire", "price_in": 0.0, "price_out": 0.0,
                   "last_seen": 1781091331928,
+                  "model_verification": {"antseed_free": {"trust": None, "matches": 1, "mismatches": 0}},
                   "pinned_by": ["antseed_free"], "tradable_via": ["antseed_free"]}],
         "families": {fam: {"sellers_total": 1}}, "fetched_at": 1781090000,
     }}
@@ -587,6 +588,7 @@ def test_x_market_attaches_model_meta_and_book_last_seen(client, host):
     entry = next(f for f in body["families"] if f["family"] == fam)
     ant = next(row for row in entry["rows"] if row["source"] == "antseed")
     assert ant["last_seen"] == 1781091331928
+    assert ant["model_verification"]["antseed_free"] == {"trust": None, "matches": 1, "mismatches": 0}
     src.SOURCE_STATE.clear()
 
 

@@ -51,6 +51,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from psycopg_pool import ConnectionPool
 
+import seller_verification
+
 _log = logging.getLogger("unhardcoded.host_store")
 
 # A fixed 64-bit advisory-lock key for schema init (arbitrary constant).
@@ -218,6 +220,7 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE route_observations ADD COLUMN IF NOT EXISTS http_status INTEGER",
     "ALTER TABLE route_observations ADD COLUMN IF NOT EXISTS tools_requested BOOLEAN",
     "ALTER TABLE route_observations ADD COLUMN IF NOT EXISTS tool_calls_emitted BOOLEAN",
+    "ALTER TABLE route_observations ADD COLUMN IF NOT EXISTS model_match BOOLEAN",
     """CREATE TABLE IF NOT EXISTS settings_overrides (
         key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at BIGINT NOT NULL
     )""",
@@ -1720,20 +1723,26 @@ def release_peer_lease(peer_id: str, lease_id: str) -> bool:
 
 def _insert_route_observation(row: dict[str, Any]) -> None:
     """Append one per-attempt route observation. Fail-soft; best-effort telemetry."""
+    match = None
+    if sample := row.get("model_sample"):
+        try:
+            match = seller_verification.check(row["model_family"], *sample)
+        except Exception as exc:
+            _log.warning("Seller verification failed (%s)", type(exc).__name__)
     try:
         with _get_pool().connection() as conn:
             conn.execute(
                 "INSERT INTO route_observations"
                 " (ts, provider_id, model_family, served_by, ok, latency_ms,"
-                " error_kind, http_status, tools_requested, tool_calls_emitted)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                " error_kind, http_status, tools_requested, tool_calls_emitted, model_match)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (int(row.get("ts") or time.time() * 1000),
                  row.get("provider_id"), row.get("model_family"), row.get("served_by"),
                  bool(row.get("ok")),
                  float(row["latency_ms"]) if row.get("latency_ms") is not None else None,
                  row.get("error_kind"),
                  int(row["http_status"]) if row.get("http_status") is not None else None,
-                 bool(row.get("tools_requested")), bool(row.get("tool_calls_emitted"))))
+                 bool(row.get("tools_requested")), bool(row.get("tool_calls_emitted")), match))
     except Exception as exc:  # noqa: BLE001 — the fold must never break a request
         _log.warning("host_store route observation insert failed: %s", exc)
 
@@ -1794,7 +1803,7 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
     direction) but are not promoted to peer-wide blame.
     """
     out: dict[str, dict[str, Any]] = {}
-    for family, served_by, ts, ok, error_kind, http_status in rows:
+    for family, served_by, ts, ok, error_kind, http_status, model_match in rows:
         key = served_by if peer else f"{provider_id}|{family}|{served_by}"
         state = out.setdefault(key, {
             "consecutive_failures": 0,
@@ -1808,6 +1817,9 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
             "_ended": False,
         })
         state["sample_count"] += 1
+        if not peer and model_match is not None:
+            field = "model_matches" if model_match else "model_mismatches"
+            state[field] = state.get(field, 0) + 1
         kind = str(error_kind) if error_kind else None
         attributable = (
             kind in _PEER_HEALTH_FAILURE_ERRORS if peer
@@ -1854,8 +1866,8 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
         def read(partition: str, order_prefix: str) -> list[tuple]:
             with _get_pool().connection() as conn:
                 cur = conn.execute(
-                    "SELECT model_family,served_by,ts,ok,error_kind,http_status"
-                    " FROM (SELECT id,model_family,served_by,ts,ok,error_kind,http_status,"
+                    "SELECT model_family,served_by,ts,ok,error_kind,http_status,model_match"
+                    " FROM (SELECT id,model_family,served_by,ts,ok,error_kind,http_status,model_match,"
                     f" row_number() OVER (PARTITION BY {partition} ORDER BY ts DESC,id DESC) AS rn"
                     " FROM route_observations WHERE provider_id=%s AND ts >= %s) recent"
                     " WHERE rn <= %s"

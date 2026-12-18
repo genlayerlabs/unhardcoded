@@ -527,3 +527,24 @@ def test_family_health_work_per_offer_ignores_unrelated_history():
     counts = {n: _touched_for_fixed_offers(n) for n in (0, 64, 128, 1024)}
     assert len(set(counts.values())) == 1, counts
     assert counts[0] <= 2 * 7
+
+def test_wrong_model_excluded_even_when_free_and_successful():
+    from llm_router_host import _fold_route_outcome
+
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    source = AntSeedSource(CATALOG)
+    offer = source.offers_sync("antseed")[0]
+    assert offer["peer_id"] == "cheap"
+    request = {"provider_id": "antseed", "offer": offer}
+    for _ in range(2):
+        assert "cheap" in {o["peer_id"] for o in source.offers_sync("antseed")}
+        _fold_route_outcome(request, {"ok": True, "response": {
+            "raw_model": "openai/gpt-4o-mini", "text": "A well-formed answer."}})
+
+    fresh = AntSeedSource(CATALOG)
+    assert [o["peer_id"] for o in fresh.offers_sync("antseed")] == ["other"]
+    book = {r["seller"]: r["model_verification"]["antseed"] for r in fresh.market_book()["rows"]}
+    assert book["cheap"] == {"trust": 0, "matches": 0, "mismatches": 2}
+    assert book["other"] == {"trust": None, "matches": 0, "mismatches": 0}
+    _seed_market([_peer("cheap", 0, service="another-model")])
+    assert any(o["model_family"] == "another-model" for o in fresh.offers_sync("antseed"))

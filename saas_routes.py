@@ -376,16 +376,15 @@ def install(app, scoped, handle_chat, chat_request):
         # The bounded request-local VM cannot retain stale tenant secrets/health.
         try:
             env, connections_config, managed, refs = await cp.tenant_connections(
-                tenant_id, credential_names(scoped.base.catalog()), **scope)
+                tenant_id, credential_names(scoped.base.catalog()), require_fresh=own_keys_only, **scope)
             if own_keys_only:
                 managed = ()
             child = await asyncio.to_thread(
                 scoped.base.for_tenant, tenant_id, env, managed, connections_config,
                 connection_refs=refs, **scope)
             child.max_output_tokens = int(output_cap) if output_cap else None
-        except (cp.RouteUnavailable, ManagedProviderUnavailable):
-            # The shared scope is already exhausted, so withheld credentials leave the refusal it earned.
-            if own_keys_only:
+        except (cp.RouteUnavailable, ManagedProviderUnavailable) as exc:
+            if own_keys_only and isinstance(exc, cp.CredentialsWithheld):
                 return no_own_credential()
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
         if own_keys_only and not child._tenant_allowed:
