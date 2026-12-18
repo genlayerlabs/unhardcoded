@@ -49,9 +49,15 @@ function createGateway({ token, snapshot, proxyPort = 8377 }) {
       response.on('error', () => res.destroy());
       response.pipe(res);
     });
+    // The router reads buyer_unavailable as "no seller was reached".
+    let connected = false;
+    upstream.on('socket', socket => {
+      if (socket.connecting) socket.once('connect', () => { connected = true; });
+      else connected = true;
+    });
     upstream.on('timeout', () => upstream.destroy());
     upstream.on('error', () => {
-      if (!res.headersSent) send(502, { error: 'buyer_unavailable' });
+      if (!res.headersSent) send(502, { error: connected ? 'buyer_failed' : 'buyer_unavailable' });
       else res.destroy();
     });
     res.on('close', () => upstream.destroy());

@@ -304,9 +304,11 @@ CALLS = {"chat": _SHAPES["chat"], "chat_stream": _SHAPES["chat_stream"], "respon
 def test_an_answer_without_usage_is_estimated(monkeypatch, client, shape):
     _put_shared(client, 0, "1", int(time.time()) + 60)
     path, body = CALLS[shape]
+    monkeypatch.setattr(shim, "_openrouter_reference_usd", lambda result: Decimal(1))
     served(monkeypatch, {"text": WORD}, path=path, **body)
     row = exported(client, monkeypatch)
     assert (row["cost_basis"], row["credential_origin"]) == ("estimated_usage", "managed")
+    assert row["openrouter_reference_usd_exact"] is None
     # 100 output tokens, the input, and the fixed prefix of a compaction.
     assert Decimal("0.0016") < committed(client) < Decimal("0.0025")
     assert cloud_debit(row) == committed(client)

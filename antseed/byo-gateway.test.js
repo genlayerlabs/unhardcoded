@@ -33,3 +33,32 @@ test('BYO token permits snapshot/inference, never wallet ops or unpinned traffic
     await Promise.all([new Promise(resolve => gateway.close(resolve)), new Promise(resolve => proxy.close(resolve))]);
   }
 });
+
+test('only a buyer that could not be reached is reported unavailable', async () => {
+  const token = 't'.repeat(40);
+  const buyer = http.createServer(req => req.socket.destroy());
+  await new Promise(resolve => buyer.listen(0, '127.0.0.1', resolve));
+  const reached = buyer.address().port;
+  const closed = http.createServer();
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+  const unreached = closed.address().port;
+  await new Promise(resolve => closed.close(resolve));
+  const errorFrom = async proxyPort => {
+    const gateway = createGateway({ token, proxyPort, snapshot: async () => ({}) });
+    await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
+    try {
+      const r = await fetch('http://127.0.0.1:' + gateway.address().port + '/v1/chat/completions',
+        { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + token, 'x-antseed-pin-peer': 'peer-a' } });
+      assert.equal(r.status, 502);
+      return (await r.json()).error;
+    } finally {
+      await new Promise(resolve => gateway.close(resolve));
+    }
+  };
+  try {
+    assert.equal(await errorFrom(unreached), 'buyer_unavailable');
+    assert.equal(await errorFrom(reached), 'buyer_failed');
+  } finally {
+    await new Promise(resolve => buyer.close(resolve));
+  }
+});

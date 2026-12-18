@@ -2185,6 +2185,16 @@ def _cost_fields(name, value):
     return {name + "_exact": exact, name: float(exact) if exact is not None else None}
 
 
+def _openrouter_reference_usd(result: dict) -> Decimal | None:
+    """What this call would have cost at OpenRouter's current list price."""
+    from sources.openrouter import reference_rates
+    resp = result.get("response") or {}
+    if resp.get("tokens_in") is None or resp.get("tokens_out") is None:
+        return None
+    rates = reference_rates((result.get("chosen") or {}).get("model_family"))
+    return token_cost(resp, rates) if rates is not None else None
+
+
 def _openai_usage(response: dict) -> dict:
     """OpenAI-shape `usage` block from a router response — the single builder
     shared by the unary chat body, the streaming final chunk and /v1/compact.
@@ -2292,6 +2302,11 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         x_router.update(_cost_fields("cost_usd", total))
         if x_router["cost_usd"] is None:
             x_router["cost_basis"] = "unknown_total"
+    if x_router["provider"] != "flow":
+        # Against an unknown or flat-rate cost, the whole reference would read as savings.
+        reference = (_openrouter_reference_usd(result) if result.get("ok", True) and basis != "subscription"
+                     and x_router["cost_usd"] is not None else None)
+        x_router.update(_cost_fields("openrouter_reference_usd", reference))
     if session:
         # #4b: derive the running total from the committed `calls` and add THIS
         # in-flight call (not yet in the ledger). Owner is derived from the

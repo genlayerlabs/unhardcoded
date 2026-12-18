@@ -23,10 +23,16 @@ function createPublicProxy({ token, proxyPort = 8377 }) {
       response.on('error', () => res.destroy());
       response.pipe(res);
     });
+    // The router reads buyer_unavailable as "no seller was reached".
+    let connected = false;
+    upstream.on('socket', socket => {
+      if (socket.connecting) socket.once('connect', () => { connected = true; });
+      else connected = true;
+    });
     upstream.on('error', () => {
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'buyer_unavailable' }));
+        res.end(JSON.stringify({ error: connected ? 'buyer_failed' : 'buyer_unavailable' }));
       } else res.destroy();
     });
     res.on('close', () => upstream.destroy());

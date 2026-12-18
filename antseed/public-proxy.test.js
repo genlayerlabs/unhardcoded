@@ -43,3 +43,32 @@ test('entrypoint uses the authenticated forwarder whenever a proxy token is conf
   const src = fs.readFileSync(__dirname + '/entrypoint.sh', 'utf8');
   assert.match(src, /if \[ -n "\$\{ANTSEED_PROXY_TOKEN:-\}" \]; then\n\s+node "\$LIB\/public-proxy\.js" &\nelse/);
 });
+
+test('only a buyer that could not be reached is reported unavailable', async () => {
+  const token = 'p'.repeat(40);
+  const buyer = http.createServer(req => req.socket.destroy());
+  await new Promise(resolve => buyer.listen(0, '127.0.0.1', resolve));
+  const reached = buyer.address().port;
+  const closed = http.createServer();
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+  const unreached = closed.address().port;
+  await new Promise(resolve => closed.close(resolve));
+  const errorFrom = async proxyPort => {
+    const proxy = createPublicProxy({ token, proxyPort });
+    await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    try {
+      const r = await fetch('http://127.0.0.1:' + proxy.address().port + '/v1/chat/completions',
+        { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + token } });
+      assert.equal(r.status, 502);
+      return (await r.json()).error;
+    } finally {
+      await new Promise(resolve => proxy.close(resolve));
+    }
+  };
+  try {
+    assert.equal(await errorFrom(unreached), 'buyer_unavailable');
+    assert.equal(await errorFrom(reached), 'buyer_failed');
+  } finally {
+    await new Promise(resolve => buyer.close(resolve));
+  }
+});

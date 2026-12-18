@@ -1861,7 +1861,8 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
                 return list(cur.fetchall())
 
         route_rows = read("model_family,served_by", "served_by,model_family")
-        peer_rows = read("served_by", "served_by")
+        # Attempts that never reached a seller are recorded against the provider itself.
+        peer_rows = [row for row in read("served_by", "served_by") if row[1] != provider_id]
         return {
             "routes": _fold_health_rows(route_rows, provider_id, peer=False),
             "peers": _fold_health_rows(peer_rows, provider_id, peer=True),
@@ -2392,7 +2393,8 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
 EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
 ENDPOINT_COST_FIELDS = ("admission_cost_usd", "cost_difference_usd")
 USAGE_COST_DETAIL_FIELDS = ("credential_origin", "connection_ref", "decision_provider", "decision_cost_usd",
-                            "decision_cost_basis", "decision_credential_origin")
+                            "decision_cost_basis", "decision_credential_origin",
+                            "openrouter_reference_usd", "openrouter_reference_usd_exact")
 
 
 _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "provider",

@@ -141,7 +141,7 @@ _VENDOR_IDS = frozenset(_VENDOR_PREFIXES.values())
 # `o3` is structurally indistinguishable from `v4`. Refusing costs a raw-name
 # offer the operator can re-bind with one `service_aliases` entry; admitting
 # costs a silently wrong model. The `service_aliases` bridge is the sanctioned
-# escape hatch, exactly as for the letter/digit boundary `_canon_service` leaves
+# escape hatch, exactly as for the letter/digit boundary `canon_service` leaves
 # alone.
 _VERSIONISH_HEAD = re.compile(r"^[a-z]{0,2}[0-9]+$")
 
@@ -164,7 +164,7 @@ _VARIANT_SUFFIXES = (
 _VARIANT_PREFIXES = (("e2ee-", "e2ee"),)
 
 
-def _canon_service(name: str) -> str:
+def canon_service(name: str) -> str:
     """Canonical key for a model name: lowercase, with every run of non-alphanumerics
     folded to a single `-`. The same shape as sources/bedrock.py's `_norm`, so
     `Anthropic/Claude-Opus-4.8`, `anthropic:claude_opus_4.8` and
@@ -186,7 +186,7 @@ def _squash(name: str) -> str:
     """Every separator REMOVED (`gemma4-31b` and `gemma-4-31b` -> `gemma431b`).
     Strictly an advisory key for the `near_miss` curation hint — never for binding,
     because it also collapses `gpt55` onto `gpt-5.5`, which is the merge
-    `_canon_service` exists to prevent."""
+    `canon_service` exists to prevent."""
     return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
 
 
@@ -202,7 +202,7 @@ def _split_vendor(canon: str) -> tuple[str | None, str]:
 def _split_variant(name: str) -> tuple[str, str | None]:
     """(base, variant) for a wire name carrying a serving-mode marker, else
     (name, None). Runs on the RAW lowercased name so `:web` is still visible —
-    `_canon_service` would have folded the colon into a dash.
+    `canon_service` would have folded the colon into a dash.
 
     At most ONE marker is taken off, suffix first. A peer stacking two
     (`e2ee-glm-5.1:web`) therefore yields the base `e2ee-glm-5.1`, which is not a
@@ -445,7 +445,7 @@ class AntSeedSource:
         + `_stats` `vendor_unknown`) rather than a silently ineffective line."""
         raw = (self._models.get(fam) or {}).get("vendor")
         if raw:
-            key = _canon_service(raw)
+            key = canon_service(raw)
             vendor = _VENDOR_PREFIXES.get(key) or (key if key in _VENDOR_IDS else None)
             if vendor is None:
                 self._unknown_vendors.add(f"{fam}={raw}")
@@ -499,7 +499,7 @@ class AntSeedSource:
         vendors: dict[str, str] = {}
         self._unknown_vendors: set[str] = set()
         for fam in sorted(self._models):
-            canon = _canon_service(fam)
+            canon = canon_service(fam)
             exact_claims.setdefault(canon, set()).add(fam)
             fam_vendor = self._family_vendor(fam, canon)
             if fam_vendor is not None:
@@ -544,7 +544,7 @@ class AntSeedSource:
         if name in self._models:
             return name
         exact, bare, vendors = self._canon_models()
-        canon = _canon_service(name)
+        canon = canon_service(name)
         family = exact.get(canon)
         if family is not None:
             return family
@@ -638,7 +638,7 @@ class AntSeedSource:
             ctx = (offer.get("capabilities") or {}).get("context")
             meta = {"context": ctx, "traits": offer.get("traits") or {}}
             for name in (offer.get("model_family"), offer.get("wire_model_id")):
-                key = _canon_service(name) if name else ""
+                key = canon_service(name) if name else ""
                 if key and key not in index:
                     index[key] = meta
         self._trait_index_cache = (offers, index)
@@ -687,7 +687,7 @@ class AntSeedSource:
                     "quality_hint": (None if row.get("variant")
                                      else model.get("static_quality_hint")),
                     "traits": None}
-        meta = self._trait_index().get(_canon_service(row["service"]))
+        meta = self._trait_index().get(canon_service(row["service"]))
         if meta is None:
             return {"capabilities": {}, "quality_hint": None, "traits": None}
         caps = {"context": int(meta["context"])} if meta["context"] else {}

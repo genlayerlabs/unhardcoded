@@ -451,9 +451,10 @@ end
         live = self.dump_state()
         state["ema_metrics"] = {key: value for key, value in (live.get("ema_metrics") or {}).items()
                                 if not key.startswith('__credits|') or key.split('|', 1)[1] in managed}
+        # A seller's breaker names its provider.
         for slot in ('circuit_breakers', 'disabled_providers'):
-            state.setdefault(slot, {}).update({pid: value for pid, value in (live.get(slot) or {}).items()
-                                              if pid in managed})
+            state.setdefault(slot, {}).update({key: value for key, value in (live.get(slot) or {}).items()
+                                              if (isinstance(value, dict) and value.get('provider_id') or key) in managed})
         child.restore_state(state)
         return child
 
@@ -978,6 +979,9 @@ end
             result = await call_override(request)
         else:
             result = await self.call_configured_provider(request)
+        if result.get("output_sent") and "seller_unreached" in result:
+            # The caller got output, so a seller was reached.
+            result = {key: value for key, value in result.items() if key != "seller_unreached"}
         self._observe_provider_outcome(request, result)
         # Record the outcome here (not in the hook) so the streaming/override path —
         # all of opencode's traffic, and every flow node — writes a route
@@ -1266,7 +1270,12 @@ def _fold_route_outcome(request: dict, result: dict,
     pid = request.get("provider_id")
     if not fam or not pid:
         return
-    peer_id = request.get("peer_id") or offer.get("peer_id")
+    # An attempt that never reached its seller is evidence against the provider,
+    # except a rate limit: our own in-flight cap held it back, which says nothing
+    # about anyone. The engine's failure_breaker_key (core/llm_policy.lua) mirrors this.
+    if result.get("seller_unreached") and result.get("error_kind") == "rate_limit":
+        return
+    peer_id = None if result.get("seller_unreached") else request.get("peer_id") or offer.get("peer_id")
     ok = bool(result.get("ok"))
     # One route identity for reliability, latency and the call count: the peer for
     # marketplace routes, or the provider itself for partner/gateway routes (no
