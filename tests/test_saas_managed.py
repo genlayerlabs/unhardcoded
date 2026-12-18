@@ -250,6 +250,27 @@ def test_unavailable_managed_provider_leaves_tenant_credentials_usable(scope_cli
     assert connected == ({'custom_cloud'} if 'env' in own else {'bedrock'})
 
 
+@pytest.mark.parametrize('denial', [_FakeResp(403, {'error': 'Providers unavailable without credits.'}),
+                                    httpx.ConnectError('down')])
+@pytest.mark.parametrize('stream', [False, True])
+def test_withheld_credentials_on_an_own_keys_only_call_refuse_as_no_own_credential(
+        managed_host, scope_client, monkeypatch, denial, stream):
+    client, headers, _, _ = scope_client
+    calls = []
+
+    async def provider(request):
+        calls.append(request['provider_id'])
+        return {'ok': True, 'latency_ms': 1, 'response': {'text': 'done', 'tokens_in': 1, 'tokens_out': 1}}
+
+    managed_host.set_async_call_hook(provider)
+    fake = _install(monkeypatch, [denial])
+    response = client.post(cp.OWN_KEYS_PREFIX + '/v1/chat/completions', headers=headers, json={
+        'model': 'route:own', 'stream': stream, 'messages': [{'role': 'user', 'content': 'Hi'}]})
+    assert response.status_code == 402, response.text
+    assert response.headers[cp.OWN_KEYS_UNAVAILABLE_HEADER] == '1'
+    assert len(fake.calls) == 1 and calls == []
+
+
 def test_unavailable_managed_provider_is_rejected_without_usable_tenant_credentials(managed_host, monkeypatch):
     monkeypatch.setenv('SAAS_SHARED_PROVIDERS', '')
     with pytest.raises(ManagedProviderUnavailable):
