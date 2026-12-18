@@ -250,12 +250,18 @@ def test_unavailable_managed_provider_leaves_tenant_credentials_usable(scope_cli
     assert connected == ({'custom_cloud'} if 'env' in own else {'bedrock'})
 
 
-@pytest.mark.parametrize('denial', [_FakeResp(403, {'error': 'Providers unavailable without credits.'}),
-                                    httpx.ConnectError('down')])
+@pytest.mark.parametrize('failure, expected_status', [
+    (_FakeResp(403, {'error': 'Providers unavailable without credits.'}), 402),
+    (_FakeResp(500, {}), 503),
+    (_FakeResp(503, {}), 503),
+    (httpx.ConnectError('down'), 503),
+])
 @pytest.mark.parametrize('stream', [False, True])
-def test_withheld_credentials_on_an_own_keys_only_call_refuse_as_no_own_credential(
-        managed_host, scope_client, monkeypatch, denial, stream):
-    client, headers, _, _ = scope_client
+@pytest.mark.parametrize('scoped', [False, True])
+def test_own_keys_only_distinguishes_withheld_credentials_from_outages(
+        managed_host, scope_client, monkeypatch, failure, expected_status, stream, scoped):
+    client, scope_headers, tenant_headers, _ = scope_client
+    headers = scope_headers if scoped else tenant_headers
     calls = []
 
     async def provider(request):
@@ -263,11 +269,16 @@ def test_withheld_credentials_on_an_own_keys_only_call_refuse_as_no_own_credenti
         return {'ok': True, 'latency_ms': 1, 'response': {'text': 'done', 'tokens_in': 1, 'tokens_out': 1}}
 
     managed_host.set_async_call_hook(provider)
-    fake = _install(monkeypatch, [denial])
+    fake = _install(monkeypatch, [failure])
     response = client.post(cp.OWN_KEYS_PREFIX + '/v1/chat/completions', headers=headers, json={
         'model': 'route:own', 'stream': stream, 'messages': [{'role': 'user', 'content': 'Hi'}]})
-    assert response.status_code == 402, response.text
-    assert response.headers[cp.OWN_KEYS_UNAVAILABLE_HEADER] == '1'
+    assert response.status_code == expected_status, response.text
+    if expected_status == 402:
+        assert response.headers[cp.OWN_KEYS_UNAVAILABLE_HEADER] == '1'
+        assert response.json()['error']['code'] == 'own_keys_unavailable'
+    else:
+        assert cp.OWN_KEYS_UNAVAILABLE_HEADER not in response.headers
+        assert response.json()['error']['message'] == 'Scoped credentials unavailable'
     assert len(fake.calls) == 1 and calls == []
 
 
