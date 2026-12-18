@@ -401,6 +401,133 @@ def test_seller_stake_from_local_and_byo_snapshots():
         }
 
 
+# ---- a seller's record follows it across the variants of a family ----------
+
+VCATALOG = {**CATALOG, "models": {**CATALOG["models"],
+                                  "glm-5.1": {"capabilities": {"context": 32000}}}}
+
+
+
+def test_failure_under_a_family_cools_the_seller_under_its_variant(tmp_path):
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1-fast"),
+                  _peer("other", 9.0, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "renamer", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    source = AntSeedSource(VCATALOG)
+    offers = source.offers_sync("antseed")
+    assert [o["peer_id"] for o in offers] == ["other"]
+    assert source.snapshot_stats()["cooling_down"] == 1
+
+
+def test_failure_under_a_variant_cools_the_seller_under_its_family(tmp_path):
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1"),
+                  _peer("other", 9.0, service="glm-5.1")])
+    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+def test_a_seller_proven_under_its_variant_is_not_punished_for_a_sibling(tmp_path):
+    now = int(time.time() * 1000)
+    _seed_market([_peer("good", 0.01, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "good", ok=False, ts=now - 2000,
+                   error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "glm-5.1@fast", "good", ok=True, ts=now - 1000)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["good"]
+
+
+def test_another_sellers_failures_and_other_families_do_not_spill(tmp_path):
+    _seed_market([_peer("clean", 0.01, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "someone-else", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "qwen3-235b-a22b", "clean", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["clean"]
+
+
+def test_a_newer_shorter_sibling_failure_does_not_end_an_active_cooldown(tmp_path):
+    now = int(time.time() * 1000)
+    # two failures on the family leave a doubled cooldown with time to run; a
+    # single, newer failure on the variant has a shorter one that ends sooner
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1"),
+                  _peer("other", 9.0, service="glm-5.1")])
+    # base failures 75 and 40 min ago: a 60 min cooldown, 25 min left. The sibling
+    # failure 35 min ago has only a 30 min cooldown, which is over; the older
+    # revision let that newer failure replace the base's and readmit the seller.
+    for ts in (now - 75 * 60_000, now - 40 * 60_000):
+        seed_route_obs("antseed", "glm-5.1", "renamer", ok=False, ts=ts,
+                       error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False, ts=now - 35 * 60_000,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+@pytest.mark.parametrize("failure_first", [True, False])
+def test_an_unadvertised_sibling_404_does_not_hide_a_proven_route(
+        tmp_path, failure_first):
+    now = int(time.time() * 1000)
+    _seed_market([_peer("proven", 0.01, service="glm-5.1-fast")])
+    fail = dict(ok=False, error_kind="model_unavailable", http_status=404)
+    if failure_first:
+        seed_route_obs("antseed", "glm-5.1@web", "proven", ts=now - 5000, **fail)
+    seed_route_obs("antseed", "glm-5.1@fast", "proven", ok=True, n=3, ts=now - 3000)
+    if not failure_first:
+        seed_route_obs("antseed", "glm-5.1@web", "proven", ts=now - 1000, **fail)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["proven"]
+
+
+def test_an_unproven_rename_still_inherits_the_sibling_failure(tmp_path):
+    _seed_market([_peer("new", 0.01, service="glm-5.1-fast"),
+                  _peer("other", 9.0, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1@web", "new", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+class _CountingHealth(dict):
+    """route_health that counts every way a lookup could touch its entries."""
+    touched = 0
+
+    def get(self, key, default=None):
+        type(self).touched += 1
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        type(self).touched += 1
+        return super().__getitem__(key)
+
+    def __iter__(self):
+        type(self).touched += len(self)
+        return super().__iter__()
+
+    items = values = keys = lambda self: (_ for _ in ()).throw(
+        AssertionError("lookup must not scan the provider's health"))
+
+
+def _touched_for_fixed_offers(unrelated_routes):
+    from sources.antseed import _shared_family_health
+    failing = dict(consecutive_failures=1, last_failure_at=1_000,
+                   latest_error_kind="timeout")
+    health = _CountingHealth({"antseed|glm-5.1@web|seller": dict(failing)})
+    for i in range(unrelated_routes):
+        health[f"antseed|other-{i}|peer{i}"] = dict(failing)
+    _CountingHealth.touched = 0
+    for fam in ("glm-5.1", "glm-5.1@fast"):
+        _shared_family_health(health, "antseed", fam, "seller")
+    return _CountingHealth.touched
+
+
+def test_family_health_work_per_offer_ignores_unrelated_history():
+    counts = {n: _touched_for_fixed_offers(n) for n in (0, 64, 128, 1024)}
+    assert len(set(counts.values())) == 1, counts
+    assert counts[0] <= 2 * 7
+
 def test_wrong_model_excluded_even_when_free_and_successful():
     from llm_router_host import _fold_route_outcome
 
