@@ -198,7 +198,10 @@ async def prepare(host):
             host._connection_errors[name] = 'Could not discover models. Check your connection, permissions and funding.'
 
     tasks = []
-    if configs.get(tenant_endpoints.GROUP):
+    endpoints = configs.get(tenant_endpoints.GROUP)
+    if endpoints and (error := tenant_endpoints.group_error(host._env, endpoints)):
+        host._connection_errors[tenant_endpoints.GROUP] = error
+    elif endpoints:
         catalog = host.catalog()
         for pid in host._endpoint_snapshots:
             tasks.append(tenant_endpoints.prepare(host, catalog, pid, catalog["providers"][pid]))

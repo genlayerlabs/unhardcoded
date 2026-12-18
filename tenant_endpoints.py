@@ -12,10 +12,28 @@ import httpx
 import byo_http
 
 GROUP = "openai_compatible"
+MAX_SNAPSHOTS = 128
 MAX_ENDPOINTS = 8
 MAX_MODELS = 512
 TTL = 300
 RETRY = 30
+
+
+class ListingLimitError(ValueError):
+    """Only locally defined, credential-free messages may reach callers."""
+
+
+def group_error(env, endpoints):
+    if not isinstance(endpoints, dict):
+        return "Expected a map of named OpenAI-compatible endpoints."
+    if len(endpoints) > MAX_ENDPOINTS:
+        return f"Configure at most {MAX_ENDPOINTS} OpenAI-compatible endpoints per scope."
+    try:
+        tenant = int(env.get("SAAS_TENANT_SCOPE", "").partition(":")[0])
+    except ValueError:
+        tenant = 0
+    if tenant <= 0:
+        return "A positive numeric tenant ID is required for named endpoints."
 
 
 def provider_id(tenant_id, name):
@@ -25,7 +43,7 @@ def provider_id(tenant_id, name):
 
 def configure(catalog, env, connections):
     endpoints = connections.get(GROUP)
-    if not isinstance(endpoints, dict) or len(endpoints) > MAX_ENDPOINTS:
+    if not endpoints or group_error(env, endpoints):
         return set()
     providers = catalog["providers"]
     tenant = env["SAAS_TENANT_SCOPE"].split(":")[0]
@@ -65,6 +83,7 @@ class Snapshot:
     denied: set = field(default_factory=set)
     pricing: tuple = ()
     refresh: float = 0
+    limit_error: str | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def permits(self, model):
@@ -80,7 +99,7 @@ def snapshot(env, pid, config):
     key = env["SAAS_TENANT_SCOPE"], pid, config["base_url"].rstrip("/"), digest
     if key not in _cache:
         _cache[key] = Snapshot()
-        if len(_cache) > 128:
+        if len(_cache) > MAX_SNAPSHOTS:
             _cache.popitem(last=False)
     _cache.move_to_end(key)
     return _cache[key]
@@ -100,12 +119,14 @@ async def models(provider, env):
             async for chunk in response.aiter_bytes(chunk_size=65536):
                 body.extend(chunk)
                 if len(body) > 4 * 1024 * 1024:
-                    raise ValueError("Oversized model listing")
+                    raise ListingLimitError("The endpoint model listing exceeds the 4 MiB limit.")
     data = json.loads(body)
     # Together returns a top-level array. OpenAI wraps its rows in data.
     rows = data.get("data") if isinstance(data, dict) else data
-    if not isinstance(rows, list) or len(rows) > MAX_MODELS:
+    if not isinstance(rows, list):
         raise ValueError("Invalid model listing")
+    if len(rows) > MAX_MODELS:
+        raise ListingLimitError(f"The endpoint model listing exceeds the {MAX_MODELS}-row limit.")
     if rows and not any(isinstance(r, dict) and isinstance(r.get("id"), str) for r in rows):
         raise ValueError("Malformed model listing")
     return [r for r in rows if isinstance(r, dict) and r.get("type") in (None, "chat")
@@ -212,15 +233,20 @@ async def prepare(host, catalog, pid, provider):
         if pricing != state.pricing:
             state.pricing, state.offers, state.refresh = pricing, [], 0
         if time.monotonic() >= state.refresh:
+            state.limit_error = None
             try:
                 state.offers = await asyncio.wait_for(
                     discover(provider, host._env, config, catalog, state.offers), 15)
                 state.refresh = time.monotonic() + TTL
             except Exception as exc:
+                if isinstance(exc, ListingLimitError):
+                    state.limit_error = str(exc)
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
                     state.offers = []
                 state.refresh = time.monotonic() + RETRY
         host._tenant_offers[pid] = [o for o in state.offers if state.permits(o["wire_model_id"])]
         host.invalidate_discovery(pid)
-        if not host._tenant_offers[pid]:
+        if state.limit_error:
+            host._connection_errors[pid] = state.limit_error
+        elif not host._tenant_offers[pid]:
             host._connection_errors[pid] = "No eligible priced models. Check this endpoint and its key."

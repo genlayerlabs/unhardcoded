@@ -221,17 +221,18 @@ async def _buyer_probe(env, catalog):
             "reason": reason, "message": message}
 
 
-async def _endpoint_probe(provider, env, config):
+async def _endpoint_probe(provider, env, config, catalog):
     try:
-        rows = await tenant_endpoints.models(provider, env)
+        # Check the current listing with the same rate and family rules as routing.
+        offers = await tenant_endpoints.discover(provider, env, config, catalog, previous=[])
     except httpx.HTTPStatusError as exc:
         raise _provider_failure(exc.response.status_code, None) from None
     state = tenant_endpoints.snapshot(env, provider["discovery_id"], config)
-    rows = [r for r in rows if state.permits(r["id"])]
-    if not rows:
-        raise ProbeFailure("unknown")
-    # Listing can be public. Validate one cheap model only on explicit checks.
-    model = min(rows, key=lambda row: sum(tenant_endpoints.together(row) or (float("inf"),)))["id"]
+    eligible = [o for o in offers if state.permits(o["wire_model_id"])]
+    if not eligible:
+        return {"model_count": 0, "reason": "unknown", "message": "No eligible priced models to check."}
+    cheapest = min(eligible, key=lambda o: o["price_in_usd_per_mtok"] + o["price_out_usd_per_mtok"])
+    model = cheapest["wire_model_id"]
     body = {"model": model, "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}
     headers = {"Authorization": "Bearer " + env[provider["auth_env"]]}
     async with byo_http.buyer_client() as client:
@@ -241,7 +242,7 @@ async def _endpoint_probe(provider, env, config):
     _check_document(status, data)
     if not isinstance(data.get("choices"), list) or not data["choices"]:
         raise ProbeFailure("unknown")
-    return {"model_count": len(rows)}
+    return {"model_count": len(eligible)}
 
 
 async def _probe(host, tenant_id, provider_id, scope):
@@ -271,12 +272,14 @@ async def _probe(host, tenant_id, provider_id, scope):
     env, allowed, _ = host.tenant_provider_config(
         catalog, tenant_id, env, managed, connections, **scope,
     )
+    if dynamic and (error := tenant_endpoints.group_error(env, connections.get(tenant_endpoints.GROUP, {}))):
+        return {"model_count": 0, "reason": "unknown", "message": error}
     if provider_id not in allowed:
         raise ProbeFailure("bad_credential")
     if dynamic:
         provider = catalog["providers"][provider_id]
         config = connections[tenant_endpoints.GROUP][provider["endpoint_name"]]
-        return await _endpoint_probe(provider, env, config)
+        return await _endpoint_probe(provider, env, config, catalog)
     if provider.get("api_kind") == "bedrock":
         return {"model_count": await asyncio.to_thread(_bedrock_probe, env)}
     if provider_id == "antseed":
@@ -321,6 +324,8 @@ def install(app, host):
             try:
                 async with asyncio.timeout(TIMEOUT):
                     result.update(await _probe(host, int(tenant_id), provider_id, scope))
+            except tenant_endpoints.ListingLimitError as exc:
+                result.update(reason="unknown", message=str(exc))
             except ProbeFailure as exc:
                 result.update(reason=exc.reason, message=exc.message)
             except (httpx.RequestError, TimeoutError, cp.RouteUnavailable, ManagedProviderUnavailable):

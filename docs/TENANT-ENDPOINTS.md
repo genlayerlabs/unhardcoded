@@ -26,14 +26,34 @@ policy targets. Renaming creates a new identity. Pass the opaque usage
 reference in `connection_refs["provider:" + provider_id]`. A saved connection
 probe should return only the named entry for that identity.
 
+## Discovery and checks
+
 The router appends `/models` and `/chat/completions` to the public HTTPS
-base URL. An explicit connection check makes one chat request with a
-one-token output limit. Ordinary discovery only reads the list. Each replica
-caches up to 128 snapshots keyed by scope, provider ID, URL and token digest.
-A listing may contain up to 512 rows and 4 MiB. The refresh interval is five
-minutes, with a 30-second delay after failure. Model-specific 403 and 404
-responses suppress that wire ID across refreshes for the same key. A cold
-replica, cache eviction or restart can cause another attempt.
+base URL. Ordinary discovery only reads the list. An explicit check uses
+fresh discovery and the configured pricing source. It sends one chat request
+with a one-token output limit to the eligible model with the lowest sum of
+input and output rates. If no priced, permitted model remains, the check
+reports zero eligible models and skips generation.
+
+The catalog's `connection_errors` reports a group error under
+`openai_compatible` if the scope has more than eight named endpoints or
+an invalid tenant ID. This disables the group for that scope. A listing
+over 512 rows or 4 MiB is rejected in full and the error appears under the
+provider ID. A previously good snapshot stays available during this error.
+
+Each replica keeps up to 128 snapshots keyed by scope, provider
+ID, URL and token digest. It evicts the least recently used entry first.
+Discovery runs on the request path. On a miss,
+after five minutes, or after a 30-second failure retry delay, callers for
+the same cached identity wait together for a refresh with a 15-second
+deadline. They do not receive stale offers while the refresh is running.
+
+Round-robin traffic across more than 128 identities on a replica can evict
+each snapshot before reuse, causing a `/models` request on every visit.
+OpenRouter pricing also consults the shared reference snapshot, which has
+its own refresh interval. Model-specific 403 and 404 responses suppress the
+wire ID across refreshes for that key. Eviction removes both the rates and
+the denial set. A cold replica or restart can also retry a denied model.
 
 ## Rates and usage
 

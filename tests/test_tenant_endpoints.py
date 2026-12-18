@@ -214,3 +214,48 @@ def test_discovery_lru_is_bounded():
         endpoints.snapshot(env, PID, {**CONFIG, "token": str(i)})
     assert len(endpoints._cache) == 128
     assert endpoints.snapshot(env, PID, CONFIG) is not first
+
+
+@pytest.mark.asyncio
+async def test_invalid_scope_and_endpoint_limit_fail_closed(base, service):
+    invalid = child(base, tenant="invalid")
+    await prepare(invalid)
+    assert "tenant ID" in invalid._connection_errors[endpoints.GROUP]
+    configs = {str(i): CONFIG for i in range(endpoints.MAX_ENDPOINTS + 1)}
+    over = base.for_tenant(7, {}, connections={endpoints.GROUP: configs})
+    await prepare(over)
+    assert "at most 8" in over._connection_errors[endpoints.GROUP]
+    assert not invalid._tenant_allowed and not over._tenant_allowed
+    assert service["calls"] == []
+    configs.pop("0")
+    assert len(base.for_tenant(7, {}, connections={endpoints.GROUP: configs})._tenant_allowed) == 8
+
+
+@pytest.mark.asyncio
+async def test_oversized_listing_reports_limit_through_retry_window(base, service):
+    service["rows"] = [MODEL] * (endpoints.MAX_MODELS + 1)
+    for _ in range(2):
+        host = child(base)
+        await prepare(host)
+        assert not choices(host)
+        assert "512-row limit" in host._connection_errors[PID]
+    assert len(service["calls"]) == 1
+    service["rows"] = [MODEL]
+    host._endpoint_snapshots[PID].refresh = 0
+    await prepare(host)
+    assert choices(host) and not host._connection_errors
+
+
+@pytest.mark.asyncio
+async def test_probe_uses_eligible_models_and_scaled_reference_rates(base, service, monkeypatch):
+    config = {**CONFIG, "pricing": "openrouter", "multiplier": 3}
+    monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": config}})))
+    monkeypatch.setattr(endpoints, "reference_prices", AsyncMock(return_value={"model-v1": ("model-v1", 1, 1)}))
+    service["rows"] = [{"id": "unpriced"}, MODEL, {"id": "other", "pricing": {"input": 2, "output": 3.5}}]
+    result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
+    assert result == {"model_count": 2}
+    assert service["calls"][-1][2]["model"] == "other"
+    service["rows"] = [{"id": "unpriced"}]
+    result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
+    assert result["model_count"] == 0 and result["reason"] == "unknown"
+    assert len(service["calls"]) == 3  # No second chat request.
