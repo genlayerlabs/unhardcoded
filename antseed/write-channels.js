@@ -28,7 +28,7 @@ const UPSERT_SELLER_CHANNEL = `INSERT INTO seller_channels
 // does not carry it: it is only on the chain. Read it once per channel, for the
 // channels the store has no reserve for, and at most this many per poll.
 const KNOWN_RESERVES = `SELECT DISTINCT ON (channel_id) channel_id, reserve_micro_usdc
-  FROM seller_channels WHERE channel_id = ANY($1) AND reserve_micro_usdc IS NOT NULL`;
+  FROM seller_channels WHERE channel_id = ANY($1) AND reserve_micro_usdc > 0`;
 const MAX_CHAIN_READS = 20;
 const CHAIN_READ_TIMEOUT_MS = 5000;
 
@@ -62,9 +62,10 @@ async function chainReserveReader() {
 
 // The reserves of the active channels: from the store when it has them, else from
 // the chain. A channel whose reserve cannot be read stays without one, and the
-// router does not trust it.
+// router does not trust it. The buyer saves a channel before it reserves anything, so
+// a deposit of zero is not yet confirmed: it is read again at the next poll.
 async function activeReserves(dump, known, readReserve) {
-  const reserves = new Map(known);
+  const reserves = new Map([...known].filter(([, reserve]) => BigInt(reserve) > 0n));
   const missing = dump.filter(c => c.status === 'active' && !reserves.has(c.sessionId))
     .slice(0, MAX_CHAIN_READS);
   if (!missing.length) return reserves;
@@ -72,7 +73,10 @@ async function activeReserves(dump, known, readReserve) {
   try { read = readReserve ?? await chainReserveReader(); }
   catch (e) { process.stderr.write(`write-channels: no chain client: ${e.message}\n`); return reserves; }
   for (const c of missing) {
-    try { reserves.set(c.sessionId, await read(c.sessionId)); }
+    try {
+      const reserve = await read(c.sessionId);
+      if (BigInt(reserve) > 0n) reserves.set(c.sessionId, reserve);
+    }
     catch (e) { process.stderr.write(`write-channels: reserve of ${c.sessionId}: ${e.message}\n`); }
   }
   return reserves;

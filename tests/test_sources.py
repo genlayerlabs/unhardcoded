@@ -1694,16 +1694,41 @@ def test_a_channel_counts_only_for_the_buyer_proxy_that_owns_it(host_store_clean
     _channel(_OPEN_PEER, 100_000, pid="antseed_cheap")
     _channel(_OTHER_PEER, 100_000, pid="antseed_other")
     args = (antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000)
-    assert set(host_store.funded_channel_peers(*args, "antseed_cheap")) == {_OPEN_PEER}
-    assert set(host_store.funded_channel_peers(*args, "antseed_other")) == {_OTHER_PEER}
-    assert host_store.funded_channel_peers(*args, "antseed") == {}
+    read = host_store.funded_channels(*args, ["antseed_cheap", "antseed_other", "antseed"])
+    assert set(read["antseed_cheap"]) == {_OPEN_PEER}
+    assert set(read["antseed_other"]) == {_OTHER_PEER}
+    assert read["antseed"] == {}
+
+
+def test_a_drained_channel_of_one_buyer_is_not_restored_by_another_buyers_read(tmp_path):
+    import sources.antseed as antseed
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None, "antseed_free": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000, pid="antseed_cheap", channel="0x1")
+    _channel(_OPEN_PEER, 0, pid="antseed_free", channel="0x2")
+    antseed.channel_drained("antseed_cheap", _OPEN_PEER, 900_000)
+    # the other buyer reads 1 000 000 left, more than the drained 900 000: it must not
+    # readmit the first buyer, whose own headroom is unchanged
+    assert s._funded_channel_peers("antseed_free")[_OPEN_PEER][0] == 1_000_000
+    assert s._funded_channel_peers("antseed_cheap") == {}
+    assert ("antseed_cheap", _OPEN_PEER) in antseed._drained
+    assert _OPEN_PEER in s._funded_channel_peers("antseed_free")
+
+
+def test_a_cached_read_does_not_outlive_the_channel_deadline(tmp_path):
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000, deadline_in_s=1)
+    offers = s.offers_sync("antseed_cheap")
+    assert offers and all(o["expires_at_ms"] > time.time() * 1000 for o in offers)
+    time.sleep(1.2)
+    assert s._funded_expire > time.monotonic()          # the 15 s cache still holds the read
+    assert s.offers_sync("antseed_cheap") == []
 
 
 def test_below_the_tourniquet_a_store_error_hides_every_seller(tmp_path, monkeypatch):
     import host_store
     s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
     _channel(_OPEN_PEER, 100_000)
-    monkeypatch.setattr(host_store, "funded_channel_peers", lambda *_a: None)
+    monkeypatch.setattr(host_store, "funded_channels", lambda *_a: None)
     assert s.offers_sync("antseed_cheap") == []
     assert s.snapshot_stats()["suppressed"] is True
 
@@ -1715,7 +1740,7 @@ def test_a_drained_channel_drops_its_seller_until_a_read_shows_more_headroom(tmp
     _channel(_OPEN_PEER, 100_000)
     _channel(_OTHER_PEER, 100_000)
     assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OPEN_PEER, _OTHER_PEER}
-    antseed.channel_drained(_OPEN_PEER, 900_000)
+    antseed.channel_drained("antseed_cheap", _OPEN_PEER, 900_000)
     # immediately, though the 15 s channel cache still holds the old read
     assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OTHER_PEER}
     s._funded_expire = 0
@@ -1724,8 +1749,8 @@ def test_a_drained_channel_drops_its_seller_until_a_read_shows_more_headroom(tmp
     _channel(_OPEN_PEER, 0, channel="0x2", opened_at=2)
     s._funded_expire = 0
     assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OPEN_PEER, _OTHER_PEER}
-    assert host_store.funded_channel_peers(antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000,
-                                           "antseed_cheap")[_OPEN_PEER] == 1_000_000
+    assert host_store.funded_channels(antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000,
+                                      ["antseed_cheap"])["antseed_cheap"][_OPEN_PEER][0] == 1_000_000
 
 
 def test_above_the_tourniquet_channels_change_nothing(tmp_path):
@@ -1743,8 +1768,8 @@ def test_funded_channels_are_read_once_per_tick(tmp_path, monkeypatch):
     _channel(_OPEN_PEER, 100_000)
     _channel(_OTHER_PEER, 100_000)
     reads = []
-    real = host_store.funded_channel_peers
-    monkeypatch.setattr(host_store, "funded_channel_peers", lambda *a, **k: reads.append(1) or real(*a, **k))
+    real = host_store.funded_channels
+    monkeypatch.setattr(host_store, "funded_channels", lambda *a, **k: reads.append(1) or real(*a, **k))
     assert len({o["peer_id"] for o in s.offers_sync("antseed_cheap")}) == 2
     assert len(reads) == 1
 

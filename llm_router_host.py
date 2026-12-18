@@ -1018,7 +1018,8 @@ end
                 or not offer.get("peer_id")):
             return False
         from sources.antseed import channel_drained
-        channel_drained(offer["peer_id"], int(offer.get("channel_headroom_micro_usdc") or 0))
+        channel_drained(request.get("provider_id") or "", offer["peer_id"],
+                        int(offer.get("channel_headroom_micro_usdc") or 0))
         provider = self.config.providers[request["provider_id"]] if request.get("provider_id") else None
         if provider is not None and provider["discovery_id"]:
             self.invalidate_discovery(provider["discovery_id"])

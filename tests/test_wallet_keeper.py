@@ -1165,7 +1165,7 @@ def test_an_armed_tourniquet_with_a_funded_open_channel_is_a_wedge_only_without_
     assert k.ops == []
     # a drained channel is no working capital, whatever it served before
     from sources.antseed import channel_drained
-    channel_drained("peerA", 900_000)
+    channel_drained(PID, "peerA", 900_000)
     assert k._wedged(PID, _knobs(), available=0.23) is True
 
 

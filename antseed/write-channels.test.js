@@ -45,3 +45,14 @@ test('a buyer without channels writes nothing, a non-list is refused', () => {
   assert.deepEqual(channelRows([]), []);
   assert.throws(() => channelRows({ error: 'locked' }));
 });
+
+test('a deposit of zero is not a reserve: the channel is read again at the next poll', async () => {
+  const dump = [{ sessionId: '0xa', status: 'active' }];
+  let deposit = '0';
+  const read = async () => deposit;
+  assert.deepEqual([...await activeReserves(dump, new Map(), read)], []);
+  // a zero the store holds is not known either
+  assert.deepEqual([...await activeReserves(dump, new Map([['0xa', '0']]), read)], []);
+  deposit = '1000000';
+  assert.deepEqual([...await activeReserves(dump, new Map(), read)], [['0xa', '1000000']]);
+});

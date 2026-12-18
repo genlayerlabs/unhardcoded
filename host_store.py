@@ -3613,36 +3613,42 @@ _CHANNEL_MIN_HEADROOM_MICRO_USDC = 2 * _SELLER_ADVANCE_MICRO_USDC
 # Headroom is the channel's own reserve less what is signed. A row without its owner,
 # reserve or deadline (written by an older sidecar) is not trusted.
 _FUNDED_CHANNEL_PEERS_SQL = """
-SELECT peer_id, reserve_micro_usdc - signed_micro_usdc FROM (
-    SELECT DISTINCT ON (peer_id) peer_id, signed_micro_usdc, reserve_micro_usdc, status,
-           updated_at, polled_at, deadline_at FROM (
-        SELECT DISTINCT ON (channel_id) channel_id, peer_id, signed_micro_usdc, reserve_micro_usdc,
-               status, updated_at, opened_at, polled_at, deadline_at
-          FROM seller_channels WHERE buyer_pid = %(pid)s ORDER BY channel_id, updated_at DESC, utc_day DESC
+SELECT buyer_pid, peer_id, reserve_micro_usdc - signed_micro_usdc, deadline_at FROM (
+    SELECT DISTINCT ON (buyer_pid, peer_id) buyer_pid, peer_id, signed_micro_usdc, reserve_micro_usdc,
+           status, updated_at, polled_at, deadline_at FROM (
+        SELECT DISTINCT ON (channel_id) channel_id, buyer_pid, peer_id, signed_micro_usdc,
+               reserve_micro_usdc, status, updated_at, opened_at, polled_at, deadline_at
+          FROM seller_channels WHERE buyer_pid = ANY(%(pids)s::text[])
+         ORDER BY channel_id, updated_at DESC, utc_day DESC
     ) latest
-     ORDER BY peer_id, opened_at DESC NULLS LAST, updated_at DESC
+     ORDER BY buyer_pid, peer_id, opened_at DESC NULLS LAST, updated_at DESC
 ) newest
  WHERE status = 'active' AND updated_at >= %(since)s AND polled_at >= %(polled_since)s
-   AND deadline_at > %(now)s AND reserve_micro_usdc IS NOT NULL
+   AND deadline_at > %(now)s AND reserve_micro_usdc > 0
    AND reserve_micro_usdc - signed_micro_usdc >= %(headroom)s
 """
 
 
-def funded_channel_peers(idle_ms: int, polled_ms: int, buyer_pid: str) -> "dict[str, int] | None":
-    """{peer_id: micro-USDC left} for sellers whose newest payment channel of buyer
-    proxy `buyer_pid`, the one it pays through, is active, has not passed its
-    deadline, changed within `idle_ms`, was written by the sidecar within `polled_ms`
-    and still covers two request advances of its reserve. None on a store error.
-    Each channel counts by its newest row."""
+def funded_channels(idle_ms: int, polled_ms: int,
+                    buyer_pids: "list[str]") -> "dict[str, dict[str, tuple[int, int]]] | None":
+    """{buyer_pid: {peer_id: (micro-USDC left, deadline in epoch ms)}} for the sellers
+    whose newest payment channel of that buyer proxy, the one it pays through, is
+    active, has not passed its deadline, changed within `idle_ms`, was written by the
+    sidecar within `polled_ms` and still covers two request advances of its reserve.
+    One query for all the proxies; None on a store error. Each channel counts by its
+    newest row."""
     now_ms = int(time.time() * 1000)
+    out: "dict[str, dict[str, tuple[int, int]]]" = {pid: {} for pid in buyer_pids}
     try:
         with _get_pool().connection(timeout=0.3) as conn:
             conn.execute("SET LOCAL statement_timeout = '500ms'")
-            return {peer: int(left) for peer, left in conn.execute(_FUNDED_CHANNEL_PEERS_SQL, {
-                "pid": buyer_pid, "headroom": _CHANNEL_MIN_HEADROOM_MICRO_USDC, "now": now_ms,
-                "since": now_ms - idle_ms, "polled_since": now_ms - polled_ms}).fetchall()}
+            for pid, peer, left, deadline in conn.execute(_FUNDED_CHANNEL_PEERS_SQL, {
+                    "pids": list(buyer_pids), "headroom": _CHANNEL_MIN_HEADROOM_MICRO_USDC, "now": now_ms,
+                    "since": now_ms - idle_ms, "polled_since": now_ms - polled_ms}).fetchall():
+                out[pid][peer] = (int(left), int(deadline))
+        return out
     except Exception as exc:  # noqa: BLE001 — a failed read offers no channel
-        _log.warning("host_store funded_channel_peers failed: %s", exc)
+        _log.warning("host_store funded_channels failed: %s", exc)
         return None
 
 
