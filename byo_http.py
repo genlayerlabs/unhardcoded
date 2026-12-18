@@ -59,3 +59,12 @@ def buyer_client():
 def is_byo_buyer(request, env_get):
     return bool(env_get('SAAS_TENANT_SCOPE') and env_get('ANTSEED_BYO_TOKEN')
                 and request.get('provider_id') == 'antseed')
+
+
+def is_endpoint(request):
+    pid = request.get("provider_id") or ""
+    return pid.startswith("byo_") and request.get("auth_env") == pid.upper() + "_TOKEN"
+
+
+def public_egress(request, env_get):
+    return is_endpoint(request) or is_byo_buyer(request, env_get)

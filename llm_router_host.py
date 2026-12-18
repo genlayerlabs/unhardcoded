@@ -441,7 +441,8 @@ end
         child._tenant_managed = managed
         child._tenant_connections = byo
         child._tenant_connection_refs = connection_refs or {}
-        child._tenant_offers = {}
+        child._endpoint_snapshots = {pid: None for pid in allowed if catalog["providers"][pid].get("endpoint_name")}
+        child._tenant_offers = {pid: [] for pid in child._endpoint_snapshots}
         child._mock_responses = self._mock_responses
         child._provider_relays = self._provider_relays
         child.init()
@@ -461,6 +462,8 @@ end
         from provider_connections import auth_env
         if provider_id not in (self._tenant_allowed or ()) or provider_id in self._tenant_managed:
             return None
+        if provider_id in self._endpoint_snapshots:
+            return self._tenant_connection_refs.get(f"provider:{provider_id}")
         provider = (self.catalog().get("providers") or {}).get(provider_id) or {}
         structured = "bedrock" if provider.get("api_kind") == "bedrock" else provider_id
         slot = (f"provider:{structured}" if self._tenant_connections.get(structured)
@@ -820,6 +823,13 @@ end
                     asked = req.get("max_tokens")
                     req["max_tokens"] = (min(asked, self.max_output_tokens) if asked and asked > 0
                                          else self.max_output_tokens)
+                # A retry plan can retain an already ranked, now denied model.
+                snapshot = getattr(self, "_endpoint_snapshots", {}).get(req.get("provider_id"))
+                if snapshot and not snapshot.permits((req.get("offer") or {}).get("wire_model_id")
+                                                     or req.get("served_model_id")):
+                    self._skip_candidate(handle, req, "model_unavailable")
+                    step = self.router.execute_step(handle, None, None)
+                    continue
                 attempt_call = call_override
                 if prepare_call is not None:
                     attempt_call = prepare_call(req)
@@ -894,6 +904,16 @@ end
 
     def _observe_provider_outcome(self, request, result):
         pid = request.get("provider_id")
+        if pid in getattr(self, "_endpoint_snapshots", {}):
+            # Dynamic endpoint identities never enter global funding metrics.
+            state = self._endpoint_snapshots[pid]
+            if state is not None and result.get("http_status") in (403, 404):
+                from tenant_endpoints import deny
+                model = (request.get("offer") or {}).get("wire_model_id") or request.get("served_model_id")
+                deny(state, model)
+                self._tenant_offers[pid] = [o for o in self._tenant_offers[pid] if state.permits(o["wire_model_id"])]
+                self.invalidate_discovery(pid)
+            return
         if not pid or self.config.providers[pid] is None:
             return  # exclude arbitrary per-call candidates from durable labels
         if not result.get("ok") and result.get("error_kind") != "payment_required":
@@ -932,6 +952,9 @@ end
             return req  # per-call extra candidate: no catalog row to pin to
         for key in ("auth_env", "auth", "api_kind", "aws_region", "error_map"):
             req[key] = _to_py(provider[key])
+        if provider.endpoint_name:
+            req["base_url"] = provider.base_url
+            return req
         offer = req.get("offer")
         req["base_url"] = ((offer.get("seller_endpoint") if isinstance(offer, dict) else None)
                            if provider.discovery == "marketplace"

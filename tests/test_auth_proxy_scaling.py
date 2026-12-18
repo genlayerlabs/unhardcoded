@@ -1289,3 +1289,38 @@ def test_fixed_fallback_holds_serialize_across_replicas(host_store_clean):
     assert all(ok for _, ok, _, _ in results)
     assert sorted(held for rejected, _, _, held in results if not rejected) == [fixed, Decimal("0.05")]
     assert Decimal(store.shared_budget_account(7, "team")["committed_usd"]) == Decimal("0.07")
+
+
+@pytest.mark.parametrize("reported", [None, 0, 0.00001])
+def test_endpoint_cost_provenance_survives_queue(host_store_clean, monkeypatch, reported):
+    from shim import _build_x_router
+
+    store = host_store_clean
+    monkeypatch.setattr(store, "_SYNC_WRITES", False)
+    result = {"chosen": {"provider_id": "byo_" + "a" * 32, "price_in": 1, "price_out": 4},
+              "credential_origin": "tenant", "connection_ref": "primary",
+              "response": {"tokens_in": 10, "tokens_out": 2, "cost_reported": reported}}
+    meta = _build_x_router(result)
+    store.insert_call_async({"caller": "endpoint", **meta, "usage_cost_details": auth_proxy._usage_cost_details(meta)})
+    store._write_q.join()
+    row, = store.usage_export(caller="endpoint", now=time.time() + 3600)["rows"]
+    assert row["connection_ref"] == "primary"
+    assert row["admission_cost_usd"] == pytest.approx(0.000018)
+    if reported is None:
+        assert row["cost_basis"] == "computed" and row["cost_usd"] == pytest.approx(0.000018)
+        assert "cost_difference_usd" not in row
+    else:
+        assert row["cost_basis"] == "reported" and row["cost_usd"] == reported
+        assert row["cost_difference_usd"] == pytest.approx(reported - 0.000018)
+
+
+def test_endpoint_counter_cardinality_is_bounded(monkeypatch):
+    stats = auth_proxy._new_stats()
+    monkeypatch.setattr(auth_proxy, "_stats", stats)
+    monkeypatch.setattr(auth_proxy, "_ENDPOINT_STATS_LIMIT", 2)
+    for i in [1, 2, 3, 1]:
+        auth_proxy._record_request(caller="test", provider=f"byo_{i}", model_family=f"model-{i}")
+    assert set(stats["by_provider"]) == {"byo_1", "byo_2"}
+    assert stats["by_provider"]["byo_1"]["requests"] == 2
+    assert len(stats["by_caller_model_family"]["test"]) == 2
+    assert stats["total_requests"] == 4

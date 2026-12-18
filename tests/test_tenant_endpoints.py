@@ -1,0 +1,216 @@
+import asyncio
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+import byo_http
+import connection_check
+import control_plane_client as cp
+from llm_router_host import LLMRouterHost
+from provider_adapters.openai_compatible import make_async_call_provider, stream_openai_compatible
+from provider_connections import connections
+from saas_routes import choices, compile_intent
+import tenant_endpoints as endpoints
+from tenant_providers import prepare
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = {"base_url": "https://gateway.invalid/v1", "token": "test-secret"}
+PID = endpoints.provider_id(7, "A B")
+MODEL = {"id": "vendor/Model_V1", "type": "chat", "context_length": 8192,
+         "pricing": {"input": 1, "output": 4}}
+
+
+@pytest.fixture
+def base():
+    endpoints._cache.clear()
+    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/openrouter_byo.lua", env={})
+    host.init()
+    return host
+
+
+@pytest.fixture
+def service(monkeypatch):
+    state = {"calls": [], "rows": [MODEL], "get": 200, "post": 200}
+
+    async def guarded(self, request):
+        body = json.loads(request.content) if request.method == "POST" else {}
+        state["calls"].append((str(request.url), request.headers["authorization"], body))
+        if request.method == "GET":
+            return httpx.Response(state["get"], json=state["rows"])
+        if body.get("stream"):
+            return httpx.Response(state["post"], text='data: {"choices":[{"delta":{"content":"yes"}}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(state["post"], json={"choices": [{"message": {"content": "yes"}}],
+                                                  "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.00001}})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    return state
+
+
+def child(base, tenant=7, **overrides):
+    return base.for_tenant(tenant, {}, connections={endpoints.GROUP: {"A B": {**CONFIG, **overrides}}})
+
+
+@pytest.mark.asyncio
+async def test_named_endpoints_scope_and_refs(base, service, monkeypatch):
+    other = endpoints.provider_id(7, "A-B")
+    data = {"env": {}, "connections": {endpoints.GROUP: {"A B": CONFIG, "A-B": {
+        "base_url": "https://second.invalid/api", "token": "second-secret"}}, "unknown": {}},
+        "connection_refs": {"provider:" + PID: "first", "provider:" + other: "second"}}
+    monkeypatch.setattr(cp, "enabled", lambda: True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=data))) as client:
+        monkeypatch.setattr(cp, "_get_client", lambda: client)
+        monkeypatch.setattr(cp, "CONTROL_PLANE_URL", "https://control.invalid")
+        env, configs, managed, refs = await cp.tenant_connections(7, set())
+    assert set(configs) == {endpoints.GROUP}
+    host = base.for_tenant(7, env, managed, configs, connection_refs=refs)
+    await prepare(host)
+    assert {r["id"] for r in choices(host)} == {f"{pid}|model-v1" for pid in (PID, other)}
+    assert host.connection_ref(PID) == "first" and host.connection_ref(other) == "second"
+    assert "secret" not in str([host.catalog(), connections(host), choices(host), endpoints._cache])
+    assert PID not in base.catalog()["providers"]
+    assert sorted(service["calls"]) == [
+        ("https://gateway.invalid/v1/models", "Bearer test-secret", {}),
+        ("https://second.invalid/api/models", "Bearer second-secret", {})]
+    await asyncio.gather(prepare(child(base)), prepare(child(base, tenant=8)))
+    assert len(service["calls"]) == 3 and endpoints.provider_id(8, "A B") != PID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 404])
+async def test_inference_denial_until_rotation(base, service, status):
+    host = child(base)
+    await prepare(host)
+    service["post"] = status
+    host.set_async_call_hook(make_async_call_provider(env_get=host._env.get))
+    term = compile_intent({"targets": [PID + "|model-v1"]})
+    result = await host.execute_async({"policy_ir": term, "messages": [{"role": "user", "content": "Hi"}]})
+    assert not result["ok"]
+    assert service["calls"][-1][2]["model"] == MODEL["id"]
+    for tenant, token, visible in [(7, "test-secret", False), (8, "test-secret", True), (7, "rotated", True)]:
+        current = child(base, tenant, token=token)
+        await prepare(current)
+        assert bool(choices(current)) == visible
+
+
+@pytest.mark.asyncio
+async def test_guarded_probe_and_stream_pin_destination(base, service, monkeypatch):
+    monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": CONFIG}})))
+    assert await connection_check._probe(base, 7, PID, {"connection_ref": "x"}) == {"model_count": 1}
+    assert service["calls"][-1][2]["max_tokens"] == 1
+    host = child(base)
+    await prepare(host)
+    req = host._pin_route({"provider_id": PID, "served_model_id": MODEL["id"],
+                           "offer": {"seller_endpoint": "https://wrong.invalid"}})
+    emit = AsyncMock()
+    assert (await stream_openai_compatible(req, emit, env_get=host._env.get))["ok"]
+    emit.assert_awaited_once_with("yes")
+    assert service["calls"][-1][2]["stream_options"] == {"include_usage": True}
+    assert all(url.startswith(CONFIG["base_url"] + "/") and auth == "Bearer test-secret"
+               for url, auth, _ in service["calls"])
+
+
+@pytest.mark.asyncio
+async def test_exact_family_prices_and_last_good(base, service, monkeypatch):
+    service["rows"] = {"data": [MODEL, {"id": "vendor/model-v1-plus"}, {"id": "vendor/other",
+        "pricing": {"input": 2, "output": 3}}, {"id": "bad", "pricing": {"input": -1, "output": 4}}]}
+    monkeypatch.setattr(endpoints, "reference_prices", AsyncMock(return_value={"model-v1": ("model-v1", 2, 6)}))
+    host = child(base, pricing="openrouter", multiplier=1.5)
+    await prepare(host)
+    rows = {r["family"]: (r["price_in"], r["price_out"]) for r in choices(host)}
+    assert rows == {"model-v1": (3, 9), "other": (2, 3)}
+    host._endpoint_snapshots[PID].refresh = 0
+    service["get"] = 503
+    await prepare(host)
+    assert len(choices(host)) == 2
+    assert len(service["calls"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_public_reference_catalog_and_pricing_rotation(base, service, monkeypatch):
+    import tenant_providers
+
+    public = AsyncMock(return_value=({"openrouter_market": [
+        {"model_family": "Model-v1", "price_in_usd_per_mtok": 3, "price_out_usd_per_mtok": 8}]}, []))
+    monkeypatch.setattr(tenant_providers, "_openrouter_catalog", public)
+    for multiplier in [1, 2]:
+        host = child(base, pricing="openrouter", multiplier=multiplier)
+        await prepare(host)
+        row, = choices(host)
+        assert row["family"] == "Model-v1"
+        assert (row["price_in"], row["price_out"]) == (3 * multiplier, 8 * multiplier)
+    assert public.await_count == 2
+    public.side_effect = RuntimeError()
+    host._endpoint_snapshots[PID].refresh = 0
+    await prepare(host)
+    assert choices(host)[0]["price_in"] == 6
+
+
+@pytest.mark.asyncio
+async def test_single_refresh_and_fail_closed_on_revocation(base, service):
+    hosts = [child(base) for _ in range(3)]
+    await asyncio.gather(*(prepare(h) for h in hosts))
+    assert len(service["calls"]) == 1
+    assert all(choices(h) for h in hosts)
+    hosts[0]._endpoint_snapshots[PID].refresh = 0
+    service["get"] = 401
+    await prepare(hosts[0])
+    assert not choices(hosts[0])
+
+
+@pytest.mark.asyncio
+async def test_endpoint_private_origin_is_never_contacted(base):
+    host = child(base, base_url="https://127.0.0.1/v1")
+    await prepare(host)
+    assert not choices(host)
+    assert PID in host._connection_errors
+    assert not child(base, base_url="http://gateway.invalid")._tenant_allowed
+    assert not child(base, base_url="https://gateway.invalid/?key=unsafe")._tenant_allowed
+
+
+@pytest.mark.asyncio
+async def test_real_ranked_rates_and_reported_cost(base, service):
+    from saas_routes import ScopedHost, preview
+    from shim import _build_x_router
+
+    host = child(base)
+    host._tenant_connection_refs = {"provider:" + PID: "first"}
+    host.set_async_call_hook(make_async_call_provider(env_get=host._env.get))
+    await prepare(host)
+    route = preview(host, {"targets": [PID + "|model-v1"]})
+    assert route["ranked"][0]["label"] == "model-v1 · A B"
+    result = await ScopedHost(host).execute_async({
+        "policy_ir": route["policy_ir"], "messages": [{"role": "user", "content": "Hi"}]})
+    assert result["ok"]
+    meta = _build_x_router(result)
+    assert meta["connection_ref"] == "first"
+    assert meta["cost_usd"] == 0.00001
+    assert meta["admission_cost_usd"] == 0.000018
+    assert meta["cost_difference_usd"] == -0.000008
+
+
+@pytest.mark.asyncio
+async def test_denial_applies_to_one_wire_model_across_refresh(base, service, monkeypatch):
+    service["rows"] = [MODEL, {**MODEL, "id": "other", "pricing": {"input": 3, "output": 5}}]
+    service["post"] = 404
+    monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": CONFIG}})))
+    with pytest.raises(connection_check.ProbeFailure):
+        await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
+    assert service["calls"][-1][2]["model"] == MODEL["id"]
+    for _ in range(2):
+        host = child(base)
+        await prepare(host)
+        assert [r["family"] for r in choices(host)] == ["other"]
+        host._endpoint_snapshots[PID].refresh = 0
+
+
+def test_discovery_lru_is_bounded():
+    endpoints._cache.clear()
+    env = {"SAAS_TENANT_SCOPE": "7"}
+    first = endpoints.snapshot(env, PID, CONFIG)
+    for i in range(128):
+        endpoints.snapshot(env, PID, {**CONFIG, "token": str(i)})
+    assert len(endpoints._cache) == 128
+    assert endpoints.snapshot(env, PID, CONFIG) is not first

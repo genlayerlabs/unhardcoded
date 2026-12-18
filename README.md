@@ -62,6 +62,7 @@ docs/PROVIDERS.md      -- per-provider auth + the AntSeed node
 docs/OPENAI-CODEX.md   -- the ChatGPT-subscription provider (unofficial / ToS-risky)
 docs/USAGE_ENDPOINTS.md -- per-key usage stats API endpoints and auth behavior
 docs/REQUEST-ALLOWANCES.md -- optional tenant request allowances
+docs/TENANT-ENDPOINTS.md -- named OpenAI-compatible tenant connections
 live_smoke.py          -- drive real providers end-to-end
 tests/                 -- the full host unit-test suite
 features/              -- BDD user-flow suite (behave); user_flows.json is the spec
