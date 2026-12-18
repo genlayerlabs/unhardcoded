@@ -2579,7 +2579,7 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
                           scope: str, scope_limit: Decimal | None, ceiling: Decimal,
                           reservation_id: str, ttl_s: float, *,
                           flat: bool = False, strict: bool = False, refundable: bool = False,
-                          fallback: Decimal | None = None,
+                          fallback: Decimal | None = None, own_keys: bool = False,
                           scope_caps: Sequence[tuple[str, Decimal]] = ()
                           ) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge the shared scope and every limit in `reserve_subject_budget`,
@@ -2599,6 +2599,11 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
 
     A `refundable` hold is given back if the call is still unsettled when it expires.
 
+    With `own_keys`, a refusal by the shared scope itself still holds the key, group and
+    organization, project and environment limits (not the scope), in the same transaction,
+    for a call served with own credentials: it returns the scope's refusal as before, and
+    a refusal by any of those limits instead.
+
     Returns the refusal (or None), the store status, the scope's committed
     spend, and the amount held for the call."""
     if fallback is not None and not 0 < fallback <= ceiling:
@@ -2609,9 +2614,11 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     def admit():
         return _reserve_budgets(
             tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict,
-            refundable=refundable, fallback=fallback)
+            refundable=refundable, fallback=fallback, own_keys=own_keys)
     rejected, ok, spent, _, held = admit()
     if rejected is not None and refundable and _release_lost_holds(tenant_id, f"s:{scope}"):
+        if own_keys and rejected in (SHARED_ALLOWANCE_EXHAUSTED, f"s:{scope}"):
+            settle_subject_budget(reservation_id, 0)   # drop the limits' holds, to take them again
         rejected, ok, spent, _, held = admit()
     return rejected, ok, spent, held
 
@@ -2665,7 +2672,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
 
 @_wide
 def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
-                     flat=False, strict=False, refundable=False, fallback=None):
+                     flat=False, strict=False, refundable=False, fallback=None, own_keys=False):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2720,9 +2727,11 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     if pending:
                         scope_refusal = (scope_subject, True, Decimal(0), Decimal(0), Decimal(0))
                 if scope_refusal is not None:
-                    # A caller may serve a shared-scope refusal with tenant
-                    # credentials, but never past an organization, project or environment cap.
-                    budgets = [budget for budget in budgets if budget[0][0] in "ope"]
+                    # A caller may serve a shared-scope refusal with tenant credentials, but never
+                    # past an organization, project or environment cap. With `own_keys` it never
+                    # passes the key's or group's limit either, and those holds are taken here.
+                    budgets = [budget for budget in budgets
+                               if budget[0][0] in ("opegk" if own_keys else "ope")]
             if scope_refusal is not None and not budgets:
                 return scope_refusal
             subjects = [subject for subject, _, _ in budgets]
@@ -2739,13 +2748,23 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 return next((subject for subject, limit, _ in budgets if limit is not None and (
                     not limit or spent[subject] + reserved[subject] + amount > Decimal(str(limit)))), None)
             rejected = exhausted_budget()
+            if own_keys and precharge and scope_refusal is None and rejected == scope_subject:
+                # Only the scope's own monthly limit refuses: own keys still pass the others.
+                scope_refusal = (scope_subject, True, spent[scope_subject], reserved[scope_subject], Decimal(0))
+                budgets = [budget for budget in budgets if budget[0] != scope_subject]
+                subjects = [subject for subject, _, _ in budgets]
+                if not budgets:
+                    return scope_refusal
+                rejected = exhausted_budget()
             if rejected is not None and fallback is not None:
                 amount = fallback
                 rejected = exhausted_budget()
             if rejected is not None:
                 return rejected, True, spent[rejected], reserved[rejected], Decimal(0)
-            if scope_refusal is not None:
+            if scope_refusal is not None and not (own_keys and budgets):
                 return scope_refusal
+            # Held without the shared scope when it refused and own keys serve the call.
+            precharge = precharge and scope_refusal is None
 
             if precharge:
                 conn.execute(
@@ -2763,8 +2782,10 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 " FROM held WHERE u.tenant_id=%s AND u.subject=held.subject AND u.period=%s",
                 ([reservation_id for _, _, reservation_id in budgets], subjects,
                  [reserved[s] + (0 if precharge else amount) for s in subjects],
-                 tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable, precharge,
+                 tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable and precharge, precharge,
                  amount if precharge else 0, tenant_id, period))
+        if scope_refusal is not None:
+            return scope_refusal
         last = subjects[-1]
         return None, True, spent[last], reserved[last] + (0 if precharge else amount), amount
     except Exception as exc:  # noqa: BLE001

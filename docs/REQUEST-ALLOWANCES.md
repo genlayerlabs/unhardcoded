@@ -77,10 +77,30 @@ The exact shared charge is in `admission_charge_usd`.
 | Settlement | Request slots consumed | Shared charge |
 | --- | ---: | --- |
 | `request_allowance` | 1 | Zero |
-| `tenant_fallback` | 0 | Fixed amount |
+| `tenant_fallback` | 0 | The fixed amount, plus what failed managed attempts cost, never above the hold |
+| `tenant_fallback`, after a failed managed attempt with a slot available | 0 | What the failed managed attempts cost, never above the hold. The slot is kept |
 | `managed` | 0 | Winning inference cost only |
 | `unmeasured` | 0 | Zero, managed inference cost unavailable |
 | `none` | 0 | Zero, no successful serving provider identified |
+
+A managed attempt that fails at a cost is therefore never lost when an own
+key then serves the call: it is settled as `tenant_fallback`, and the charge
+in `admission_charge_usd` never exceeds `admission_hold_usd`. Without
+`tenant_fallback_usd`, a call that an own key serves after such an attempt
+is exported the same way; one that no managed attempt preceded has no
+`settlement` and a zero shared charge.
+
+When the shared scope has nothing left (or cannot afford the hold), the
+ingress still serves the call with the scope's own credentials: it sends
+`x-unhardcoded-own-keys-only: 1` on the path prefixed with
+`/_internal/own-keys-only`, and the router drops every managed provider from
+that request. Routers that predate the prefix answer 404, which the ingress
+treats as "no own key can serve", so a mixed-version rollout never dispatches
+a managed provider for an empty scope. The key's, the group's and the
+organization, project and environment monthly limits are held atomically
+before dispatch, and the call's actual spend is booked against them, never
+against the shared scope. A scope without an own credential that can
+serve the call is refused with the usual budget error.
 
 The original cost fields still describe usage. A decision can appear before
 the asynchronous settlement completes. Omit `tenant_fallback_usd` to keep

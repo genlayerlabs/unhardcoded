@@ -673,8 +673,8 @@ async def _stream_openai_compatible_impl(
         return err
     url, body, headers, timeout = prep
     body["stream"] = True
-    if is_endpoint(request):
-        body["stream_options"] = {"include_usage": True}
+    # Without this, many providers never report the tokens of a stream.
+    body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
     rules = (provider_rules or {}).get(request.get("provider_id")) or {}
 
     t0 = time.monotonic()
@@ -699,6 +699,7 @@ async def _stream_openai_compatible_impl(
     reasoning_details: list[dict] = []
     tool_calls_acc: dict[int, dict] = {}
     finish_reason = None
+    stream_error = None
     usage: dict = {}
     raw_model = None
     saw_output = False
@@ -754,6 +755,11 @@ async def _stream_openai_compatible_impl(
                         chunk = json.loads(data)
                     except ValueError:
                         continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):
+                        stream_error = chunk["error"]
+                        break
                     _timing.observe_chunk(chunk)
                     if raw_model is None:
                         raw_model = chunk.get("model")
@@ -761,6 +767,9 @@ async def _stream_openai_compatible_impl(
                         usage = chunk["usage"]
                     for choice in chunk.get("choices") or []:
                         delta = choice.get("delta") or {}
+                        if choice.get("error") or choice.get("finish_reason") == "error":
+                            stream_error = choice.get("error") or "stream finished with an error"
+                            break
                         if choice.get("finish_reason"):
                             finish_reason = choice["finish_reason"]
                         for key in ("reasoning", "reasoning_content"):
@@ -789,6 +798,8 @@ async def _stream_openai_compatible_impl(
                                 acc["function"]["name"] = fn["name"]
                             if fn.get("arguments"):
                                 acc["function"]["arguments"] += fn["arguments"]
+                    if stream_error is not None:
+                        break
         except ResponseTooLarge as exc:
             return _err("stream_interrupted" if emitted else "bad_response", 200, _latency(), str(exc))
         except Exception as exc:  # noqa: BLE001 — classified below
@@ -798,6 +809,23 @@ async def _stream_openai_compatible_impl(
                             f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
             result = _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
             return _mark_seller_unreached(result, request) if _connect_failed(exc) else result
+
+        if stream_error is not None or finish_reason is None:
+            # A stream that carries an error, or ends without saying why, is not a
+            # complete answer: it must neither pass as a success nor feed the
+            # provider's success rate as one.
+            detail = (stream_error.get("message") if isinstance(stream_error, dict) else stream_error
+                      ) if stream_error is not None else "stream ended without a finish reason"
+            if emitted or saw_output:
+                return _err("stream_interrupted", 200, _latency(),
+                            f"{detail} (partial: {''.join(text_parts)[:200]!r})")
+            if stream_error is None:
+                return _err("bad_response", 200, _latency(), str(detail))
+            code = stream_error.get("code") if isinstance(stream_error, dict) else None
+            status = int(code) if isinstance(code, (int, str)) and str(code).isdigit() else 200
+            kind = classify_provider_error(
+                status, json.dumps(stream_error), request.get("error_map") or rules.get("error_map"))
+            return _err("server_error" if kind == "unknown" else kind, status, _latency(), str(detail)[:500])
 
         tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)] or None
         text = "".join(text_parts)

@@ -125,8 +125,9 @@ def test_antseed_buyer_offers_funding_and_wire_are_tenant_scoped(base, monkeypat
         import json
         if json.loads(request.content).get('stream'):
             chunk = json.dumps({'choices': [{'delta': {'content': token}}]})
+            last = json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})
             return httpx.Response(200, headers={'content-type':'text/event-stream'},
-                                  content=f'data: {chunk}\n\ndata: [DONE]\n\n')
+                                  content=f'data: {chunk}\n\ndata: {last}\n\ndata: [DONE]\n\n')
         return httpx.Response(200, json={'choices': [{'message': {'content': token}}]})
     monkeypatch.setattr(byo_http, 'buyer_client', lambda: httpx.AsyncClient(transport=httpx.MockTransport(network)))
     async def run():

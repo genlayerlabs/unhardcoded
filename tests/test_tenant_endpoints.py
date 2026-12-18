@@ -41,7 +41,8 @@ def service(monkeypatch):
         if request.method == "GET":
             return httpx.Response(state["get"], json=state["rows"])
         if body.get("stream"):
-            return httpx.Response(state["post"], text='data: {"choices":[{"delta":{"content":"yes"}}]}\n\ndata: [DONE]\n\n')
+            return httpx.Response(state["post"], text='data: {"choices":[{"delta":{"content":"yes"}}]}\n\n'
+                                'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
         return httpx.Response(state["post"], json={"choices": [{"message": {"content": "yes"}}],
                                                   "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.00001}})
 

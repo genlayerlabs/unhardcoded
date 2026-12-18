@@ -69,13 +69,14 @@ class JevDecisionProvider:
         bound = allowance.prepare_decision(self.transport, ENDPOINTS[self.transport], self.model, body)
         if bound is None:
             raise DecisionError(allowance.denial, cost_usd=0)
-        allowance.dispatch(bound)
+        # The decision is paid with the tenant's own key: it takes up the bound, never the scope's money.
+        allowance.dispatch(bound, charged=False)
         try:
             result = await self._run(client, body, request, deadline, started)
         except DecisionError as exc:
-            allowance.reconcile(exc.cost_usd, bound)
+            allowance.reconcile(exc.cost_usd, bound, charged=False)
             raise
-        allowance.reconcile(result.cost_usd, bound)
+        allowance.reconcile(result.cost_usd, bound, charged=False)
         return result
 
     async def _run(self, client, body, request, deadline, started):

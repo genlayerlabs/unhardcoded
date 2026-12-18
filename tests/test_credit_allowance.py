@@ -95,7 +95,10 @@ def test_an_expired_allowance_refuses_when_required(monkeypatch, client, require
     upstream = _saas(monkeypatch, limits={"shared_allowance": {**CREDIT, "require_allowance": required}})
     _put_shared(client, 0, "1", None if expires_in is None else int(time.time()) + expires_in)
     assert _post(client).status_code == status
-    assert len(upstream.requests) == (status == 200)
+    assert len(upstream.dispatched) == (status == 200)
+    # A refusal still asks the router to serve the call with own keys only, never managed ones.
+    assert all(r["url"].startswith("http") and cpc.OWN_KEYS_ONLY_HEADER in r["headers"]
+               for r in upstream.requests if r not in upstream.dispatched)
 
 
 class _Events(_StreamResp):
@@ -322,7 +325,8 @@ def test_refused_credits_take_nothing_from_the_caps(monkeypatch, client, allowan
     _put_shared(client, 0, allowance, int(time.time()) + expires_in)
     assert _post(client).json()["error"]["code"] == "shared_allowance_exhausted"
     assert_settled(client, "0", "0")
-    assert up.requests == []
+    assert up.dispatched == []
+    assert [cpc.OWN_KEYS_ONLY_HEADER in r["headers"] for r in up.requests] == [True]
 
 
 @pytest.mark.parametrize("refusal,status", [("capacity", 503), ("slots", 429)])

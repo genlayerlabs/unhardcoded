@@ -139,14 +139,17 @@ class Allowance:
             return None
         return limit.max_cost_usd
 
-    def dispatch(self, bound):
+    def dispatch(self, bound, *, charged=True):
+        """Spend `bound` of the execution envelope. Only what the router's own providers charge is
+        `charge`: a leg paid with the tenant's own key counts against the bound, not the scope."""
         with localcontext() as context:
             context.prec = 32
             self.remaining -= bound
-            self.charge += bound
+            if charged:
+                self.charge += bound
         self.dispatched = True
 
-    def reconcile(self, reported, bound):
+    def reconcile(self, reported, bound, *, charged=True):
         try:
             actual = amount(reported, reported=True)
         except ValueError:
@@ -156,4 +159,5 @@ class Allowance:
             self.violated = True
         with localcontext() as context:
             context.prec = 32
-            self.charge += actual - bound
+            if charged:
+                self.charge += actual - bound

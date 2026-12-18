@@ -1291,6 +1291,40 @@ def test_fixed_fallback_holds_serialize_across_replicas(host_store_clean):
     assert Decimal(store.shared_budget_account(7, "team")["committed_usd"]) == Decimal("0.07")
 
 
+def test_concurrent_settlements_against_one_shared_hold(host_store_clean):
+    """Calls served by managed providers and by own keys settle against one allowance at once:
+    only the managed ones are charged to it, every hold is returned, a repeated settlement books nothing."""
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+
+    store = host_store_clean
+    store.shared_budget_account(81, "common", change=(0, Decimal("1"), Decimal(0), None))
+    held = Decimal("0.05")
+    period = time.strftime("%Y-%m", time.gmtime())
+
+    def call(i):
+        reservation = f"call-{i}"
+        rejected, ok, *_ = store.reserve_scoped_budget(
+            81, "k:1", None, None, "common", None, held, reservation, 900, flat=True, strict=True, refundable=True)
+        assert (rejected, ok) == (None, True)
+        managed = i % 2 == 0
+        cost = Decimal("0.03")
+        first = store.settle_subject_budget(reservation, cost, (81, period, ["k:1"]),
+                                            scope_cost_usd=cost if managed else Decimal(0))
+        again = store.settle_subject_budget(reservation, cost, (81, period, ["k:1"]),
+                                            scope_cost_usd=cost if managed else Decimal(0))
+        return first, again
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(call, range(40)))
+    assert all(first == (True, True) and again == (False, True) for first, again in outcomes)
+    account = store.shared_budget_account(81, "common")
+    assert Decimal(account["committed_usd"]) == Decimal("0.03") * 20
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT count(*) FROM subject_budget_reservations WHERE NOT released").fetchone()[0] == 0
+    assert store.subject_budgets(81, period, ["k:1"])[0]["spent_usd"] == pytest.approx(0.03 * 40)
+
+
 @pytest.mark.parametrize("reported", [None, 0, 0.00001])
 def test_endpoint_cost_provenance_survives_queue(host_store_clean, monkeypatch, reported):
     from shim import _build_x_router
@@ -1324,3 +1358,43 @@ def test_endpoint_counter_cardinality_is_bounded(monkeypatch):
     assert stats["by_provider"]["byo_1"]["requests"] == 2
     assert len(stats["by_caller_model_family"]["test"]) == 2
     assert stats["total_requests"] == 4
+
+
+def test_an_empty_scope_admits_an_own_key_call_in_one_transaction(host_store_clean, monkeypatch):
+    """The key, group and monthly limits are held by the same admission that found the scope empty."""
+    import time as _time
+    from decimal import Decimal
+    from fastapi.testclient import TestClient
+
+    from tests.test_credit_allowance import CREDIT, CAPS, OWN_KEY, _nested, _post, _put_shared, _Upstream, reply
+    import auth_proxy
+
+    up = _nested(monkeypatch, CAPS, monthly_budget_usd=Decimal("5"), shared_allowance=CREDIT,
+                 upstream=_Upstream(reply(**OWN_KEY), own_keys=True))
+    _put_shared(TestClient(auth_proxy.app), 0, "0", int(_time.time()) + 60)
+    calls = []
+    real_reserve = host_store_clean._reserve_budgets
+    monkeypatch.setattr(host_store_clean, "_reserve_budgets",
+                        lambda *a, **k: calls.append(k.get("precharge")) or real_reserve(*a, **k))
+    monkeypatch.setattr(host_store_clean, "reserve_subject_budget",
+                        lambda *a, **k: calls.append("second") or pytest.fail("a second admission"))
+    assert _post(TestClient(auth_proxy.app)).status_code == 200
+    assert calls == [True]
+    assert len(up.dispatched) == 1
+    auth_proxy.drain_settles()
+    held = host_store_clean.subject_budgets(5, _time.strftime("%Y-%m", _time.gmtime()), ["g:7", "o:5", "p:4", "e:9"])
+    assert [Decimal(str(row["reserved_usd"])) for row in held] == [Decimal(0)] * 4   # all settled
+
+
+def test_the_scopes_monthly_limit_alone_does_not_hide_the_other_limits(host_store_clean):
+    from decimal import Decimal
+
+    store = host_store_clean
+    store.shared_budget_account(81, "common", change=(0, Decimal("1"), Decimal(0), None))
+    args = (81, "g:1", None, Decimal("0"), "common", Decimal("0.01"), Decimal("0.05"))
+    assert store.reserve_scoped_budget(*args, "refused", 900, own_keys=True)[:2] == ("g:1", True)
+    ok = (81, "g:1", None, Decimal("1"), "common", Decimal("0.01"), Decimal("0.05"))
+    assert store.reserve_scoped_budget(*ok, "held", 900, own_keys=True)[:2] == ("s:common", True)
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT count(*) FROM subject_budget_reservations WHERE id='held'").fetchone()[0] == 1
+    assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == 0

@@ -382,6 +382,7 @@ end
         unavailable = requested - managed
         scoped_env = dict(env)
         scoped_env.pop(_PROVIDER_FACT_MAX_AGE_ENV, None)
+        scoped_env.pop('SAAS_MANAGED_AWS', None)  # only the router decides this
         if _PROVIDER_FACT_MAX_AGE_ENV in self._env:
             scoped_env[_PROVIDER_FACT_MAX_AGE_ENV] = self._env[_PROVIDER_FACT_MAX_AGE_ENV]
         scoped_env['SAAS_TENANT_SCOPE'] = str(tenant_id)
@@ -407,6 +408,13 @@ end
         byo_ids = configure(catalog, scoped_env, byo)
         allowed.update(byo_ids)
         managed.difference_update(byo_ids)
+        providers = catalog.get('providers') or {}
+        if any((providers.get(pid) or {}).get('api_kind') == 'bedrock' for pid in managed):
+            # A shared Bedrock provider is called with the operator's AWS credentials,
+            # which are neither in the tenant's environment nor in its connections.
+            scoped_env['SAAS_MANAGED_AWS'] = '1'
+            if self._env.get('BEDROCK_REGION'):
+                scoped_env['BEDROCK_REGION'] = self._env['BEDROCK_REGION']
         if project_id is not None and unavailable and allowed == managed:
             raise ManagedProviderUnavailable("Scoped provider grant unavailable.")
         return scoped_env, allowed, managed
