@@ -90,6 +90,12 @@ class ScopedHost:
         return result
 
 
+def _provider_label(host, pid):
+    if pid in getattr(host, "_endpoint_snapshots", {}):
+        return host.config.providers[pid].endpoint_name
+    return label(pid)
+
+
 def choices(host):
     """Read candidate identities from the engine, never a second catalog."""
     term = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]],
@@ -103,7 +109,7 @@ def choices(host):
             continue
         key = f"{pid}|{family}"
         out[key] = {"id": key, "provider": pid, "family": family,
-                    "label": f"{family} · {label(pid)}",
+                    "label": f"{family} · {_provider_label(host, pid)}",
                     "tools": bool((c.get("capabilities") or {}).get("supports_tools")),
                     "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
                     "price_out": finite(c.get("raw_price_out", c.get("price_out")))}
@@ -113,7 +119,7 @@ def choices(host):
     for key, row in list(out.items()):
         if row["provider"] == "openrouter_market" and f"openrouter|{row['family']}" in out:
             del out[key]
-    return sorted(out.values(), key=lambda c: (label(c["provider"]), c["family"]))
+    return sorted(out.values(), key=lambda c: (_provider_label(host, c["provider"]), c["family"]))
 
 
 def finite(value):
@@ -263,7 +269,7 @@ def preview(host, intent):
         c = r["candidate"]
         rows.append({"id": f"{c['provider_id']}|{c['model_family']}",
                      "provider": c["provider_id"], "family": c["model_family"],
-                     "label": f"{c['model_family']} · {label(c['provider_id'])}",
+                     "label": f"{c['model_family']} · {_provider_label(host, c['provider_id'])}",
                      "price_in": finite(c.get("raw_price_in", c.get("price_in"))),
                      "price_out": finite(c.get("raw_price_out", c.get("price_out")))})
         offer = c.get("offer") or {}
@@ -292,7 +298,7 @@ def preview(host, intent):
         else:
             explanation = "Does not meet the mandatory requirements."
         pid, _, family = target.partition("|")
-        exclusions.append({"id": target, "label": f"{family} · {label(pid)}", "reason": explanation})
+        exclusions.append({"id": target, "label": f"{family} · {_provider_label(host, pid)}", "reason": explanation})
     warnings = []
     if len(rows) == 1:
         warnings.append("Only one model qualifies. There is no fallback if it fails.")
@@ -309,7 +315,7 @@ def preview(host, intent):
         task_policies[preference] = {'policy_ir': variant['policy_ir'], 'policy_id': variant['policy_id']}
         candidates, _ = host.rank({'policy_ir': variant['policy_ir']})
         task_previews.append({'preference': preference, 'eligible': len(candidates),
-            'first': (label(candidates[0]['candidate']['provider_id']) + ' · ' + candidates[0]['candidate']['model_family']) if candidates else None})
+            'first': (_provider_label(host, candidates[0]['candidate']['provider_id']) + ' · ' + candidates[0]['candidate']['model_family']) if candidates else None})
     return {**normalized, "ranked": rows, "excluded": exclusions, "warnings": warnings, 'task_previews': task_previews,
             "execution": {**timeouts, "task_policies": task_policies}}
 

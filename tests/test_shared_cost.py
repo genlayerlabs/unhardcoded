@@ -100,8 +100,9 @@ def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision_bound,peer,ceiling,expected_calls,expected_status,expected_charge", [
-    (".01", "peer-one", ".06", ["decision", "market", "fallback"], 200, ".05"),
-    (".01", "peer-one", ".05", ["decision", "market"], 402, ".03"),
+    (".01", "peer-one", ".06", ["decision", "market", "fallback"], 200, ".04"),
+    (".01", "peer-one", ".05", ["decision", "market"], 402, ".02"),
+    (".01", "other-peer", ".06", ["decision", "fallback"], 200, ".02"),
     (None, "peer-one", ".05", ["market", "fallback"], 200, ".04"),
     (None, "other-peer", ".05", ["fallback"], 200, ".02"),
 ])
@@ -155,7 +156,7 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     published["execution"]["automatic_mode"] = "active"
     monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=published))
     monkeypatch.setattr(auth_proxy, "_caller_auth_async", AsyncMock(return_value={
-        "ok": True, "tenant_id": 42, "caller": "team", "meta": {},
+        "ok": True, "tenant_id": 42, "caller": "team", "digest": "a" * 64, "meta": {},
     }))
 
     limits = [
@@ -238,6 +239,19 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     scope = host_store_clean.subject_budgets(42, month, ["s:team"])[0]
     assert scope["spent_usd"] == pytest.approx(float(Decimal(expected_charge) * 2))
     assert scope["reserved_usd"] == 0
+    if "decision" in expected_calls and expected_status == 200:
+        # The decision was paid with the tenant's own key: the scope never pays it, and each leg is
+        # counted once in the key's monthly spend.
+        key = host_store_clean.subject_budgets(42, month, ["k:1"])[0]
+        assert key["spent_usd"] == pytest.approx(float(Decimal(expected_charge) * 2 + Decimal(".01") * 2))
+        if "market" not in expected_calls:
+            # No failed attempt: what the downstream debit takes (the winning inference) is what
+            # the scope was charged.
+            monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+            rows = [row for row in host_store_clean.usage_export("team", now=time.time() + 3600)["rows"]
+                    if row["status"] == 200]
+            assert [row["decision_credential_origin"] for row in rows] == ["tenant"] * 2
+            assert sum(Decimal(str(row["winning_inference_cost_usd"])) for row in rows) == Decimal(expected_charge) * 2
 
 
 @pytest.mark.asyncio
@@ -329,3 +343,13 @@ async def test_origin_settlement_across_ingress_and_router(host_store_clean, mon
         ("none", 0), ("none", 0), ("managed", Decimal(".025")),
         ("request_allowance", 0), ("tenant_fallback", Decimal(".02"))]
     assert store.usage_export("team", after_id=rows[-2]["id"], now=now + 3600)["rows"] == rows[-1:]
+
+
+def test_a_leg_paid_with_the_tenants_key_uses_the_bound_but_is_not_charged():
+    allowance = shared_cost.Allowance(Decimal(".05"), {}, 5)
+    allowance.dispatch(Decimal(".02"), charged=False)
+    allowance.reconcile(".01", Decimal(".02"), charged=False)
+    allowance.dispatch(Decimal(".02"))
+    allowance.reconcile(".02", Decimal(".02"))
+    assert allowance.charge == Decimal(".02")      # what the router's own providers charged
+    assert allowance.remaining == Decimal(".01")   # both legs still count against the bound

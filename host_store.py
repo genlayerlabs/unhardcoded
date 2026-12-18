@@ -1861,7 +1861,8 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
                 return list(cur.fetchall())
 
         route_rows = read("model_family,served_by", "served_by,model_family")
-        peer_rows = read("served_by", "served_by")
+        # Attempts that never reached a seller are recorded against the provider itself.
+        peer_rows = [row for row in read("served_by", "served_by") if row[1] != provider_id]
         return {
             "routes": _fold_health_rows(route_rows, provider_id, peer=False),
             "peers": _fold_health_rows(peer_rows, provider_id, peer=True),
@@ -2390,8 +2391,10 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
 
 
 EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
+ENDPOINT_COST_FIELDS = ("admission_cost_usd", "cost_difference_usd")
 USAGE_COST_DETAIL_FIELDS = ("credential_origin", "connection_ref", "decision_provider", "decision_cost_usd",
-                            "decision_cost_basis", "decision_credential_origin")
+                            "decision_cost_basis", "decision_credential_origin",
+                            "openrouter_reference_usd", "openrouter_reference_usd_exact")
 
 
 _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "provider",
@@ -2441,6 +2444,7 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
                      **({"admission_charge_usd": row[-2]} if row[-2] is not None else {})}
                     if row[-4] is not None else {}),
                  **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS},
+                 **{field: row[-1][field] for field in ENDPOINT_COST_FIELDS if field in (row[-1] or {})},
                  **({"settlement": row[-1]["settlement"]} if "settlement" in (row[-1] or {}) else {})}
                 for row in rows
             ],
@@ -2572,7 +2576,7 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
                           scope: str, scope_limit: Decimal | None, ceiling: Decimal,
                           reservation_id: str, ttl_s: float, *,
                           flat: bool = False, strict: bool = False, refundable: bool = False,
-                          fallback: Decimal | None = None,
+                          fallback: Decimal | None = None, own_keys: bool = False,
                           scope_caps: Sequence[tuple[str, Decimal]] = ()
                           ) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge the shared scope and every limit in `reserve_subject_budget`,
@@ -2592,6 +2596,11 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
 
     A `refundable` hold is given back if the call is still unsettled when it expires.
 
+    With `own_keys`, a refusal by the shared scope itself still holds the key, group and
+    organization, project and environment limits (not the scope), in the same transaction,
+    for a call served with own credentials: it returns the scope's refusal as before, and
+    a refusal by any of those limits instead.
+
     Returns the refusal (or None), the store status, the scope's committed
     spend, and the amount held for the call."""
     if fallback is not None and not 0 < fallback <= ceiling:
@@ -2602,9 +2611,11 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     def admit():
         return _reserve_budgets(
             tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict,
-            refundable=refundable, fallback=fallback)
+            refundable=refundable, fallback=fallback, own_keys=own_keys)
     rejected, ok, spent, _, held = admit()
     if rejected is not None and refundable and _release_lost_holds(tenant_id, f"s:{scope}"):
+        if own_keys and rejected in (SHARED_ALLOWANCE_EXHAUSTED, f"s:{scope}"):
+            settle_subject_budget(reservation_id, 0)   # drop the limits' holds, to take them again
         rejected, ok, spent, _, held = admit()
     return rejected, ok, spent, held
 
@@ -2658,7 +2669,7 @@ def shared_budget_account(tenant_id, scope, *, change=None):
 
 @_wide
 def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
-                     flat=False, strict=False, refundable=False, fallback=None):
+                     flat=False, strict=False, refundable=False, fallback=None, own_keys=False):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2713,9 +2724,11 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     if pending:
                         scope_refusal = (scope_subject, True, Decimal(0), Decimal(0), Decimal(0))
                 if scope_refusal is not None:
-                    # A caller may serve a shared-scope refusal with tenant
-                    # credentials, but never past an organization, project or environment cap.
-                    budgets = [budget for budget in budgets if budget[0][0] in "ope"]
+                    # A caller may serve a shared-scope refusal with tenant credentials, but never
+                    # past an organization, project or environment cap. With `own_keys` it never
+                    # passes the key's or group's limit either, and those holds are taken here.
+                    budgets = [budget for budget in budgets
+                               if budget[0][0] in ("opegk" if own_keys else "ope")]
             if scope_refusal is not None and not budgets:
                 return scope_refusal
             subjects = [subject for subject, _, _ in budgets]
@@ -2732,13 +2745,23 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 return next((subject for subject, limit, _ in budgets if limit is not None and (
                     not limit or spent[subject] + reserved[subject] + amount > Decimal(str(limit)))), None)
             rejected = exhausted_budget()
+            if own_keys and precharge and scope_refusal is None and rejected == scope_subject:
+                # Only the scope's own monthly limit refuses: own keys still pass the others.
+                scope_refusal = (scope_subject, True, spent[scope_subject], reserved[scope_subject], Decimal(0))
+                budgets = [budget for budget in budgets if budget[0] != scope_subject]
+                subjects = [subject for subject, _, _ in budgets]
+                if not budgets:
+                    return scope_refusal
+                rejected = exhausted_budget()
             if rejected is not None and fallback is not None:
                 amount = fallback
                 rejected = exhausted_budget()
             if rejected is not None:
                 return rejected, True, spent[rejected], reserved[rejected], Decimal(0)
-            if scope_refusal is not None:
+            if scope_refusal is not None and not (own_keys and budgets):
                 return scope_refusal
+            # Held without the shared scope when it refused and own keys serve the call.
+            precharge = precharge and scope_refusal is None
 
             if precharge:
                 conn.execute(
@@ -2756,8 +2779,10 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                 " FROM held WHERE u.tenant_id=%s AND u.subject=held.subject AND u.period=%s",
                 ([reservation_id for _, _, reservation_id in budgets], subjects,
                  [reserved[s] + (0 if precharge else amount) for s in subjects],
-                 tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable, precharge,
+                 tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable and precharge, precharge,
                  amount if precharge else 0, tenant_id, period))
+        if scope_refusal is not None:
+            return scope_refusal
         last = subjects[-1]
         return None, True, spent[last], reserved[last] + (0 if precharge else amount), amount
     except Exception as exc:  # noqa: BLE001

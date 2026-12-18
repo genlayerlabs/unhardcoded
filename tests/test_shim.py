@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -698,6 +699,41 @@ def test_x_router_records_applied_base_token_rates(chosen, response, subscriptio
     xr = _build_x_router({"chosen": {"provider_id": "p", **chosen}, "response": response},
                          subscriptions)
     assert (xr.get("input_usd_per_million"), xr.get("output_usd_per_million")) == expected
+
+
+REFERENCE_USAGE = {"tokens_in": 1000, "tokens_cached": 200, "tokens_out": 500}
+
+
+@pytest.mark.parametrize(("result", "expected"), [
+    # cache reads billed like computed costs: (800 + 200*0.1) * 0.1 + 500 * 0.4
+    ({"chosen": {"provider_id": "antseed", "model_family": "deepseek-v4-1-flash", "price_in": 1.0},
+      "response": REFERENCE_USAGE}, "0.000282000000"),
+    # a call OpenRouter itself served is priced at the same list price
+    ({"chosen": {"provider_id": "openrouter_market", "model_family": "deepseek-v4.1-flash"},
+      "response": {**REFERENCE_USAGE, "cost_reported": 0.0002}}, "0.000282000000"),
+    ({"chosen": {"provider_id": "antseed", "model_family": "deepseek-v4", "price_in": 1.0},
+      "response": REFERENCE_USAGE}, None),
+    ({"chosen": {"provider_id": "antseed", "model_family": "deepseek-v4-1-flash", "price_in": 1.0},
+      "response": {"tokens_in": 1000}}, None),
+    # unknown own cost: no reference, or all of it would read as savings
+    ({"chosen": {"provider_id": "antseed", "model_family": "deepseek-v4-1-flash"},
+      "response": REFERENCE_USAGE}, None),
+    ({"chosen": {"provider_id": "antseed", "model_family": "deepseek-v4-1-flash", "price_in": 1.0},
+      "response": REFERENCE_USAGE, "trace": {"automatic": {"cost_usd": None}}}, None),
+    ({"chosen": {"provider_id": "codex", "model_family": "deepseek-v4-1-flash"},
+      "response": REFERENCE_USAGE}, None),
+    ({"ok": False, "chosen": {"provider_id": "antseed", "model_family": "deepseek-v4-1-flash", "price_in": 1.0},
+      "response": REFERENCE_USAGE}, None),
+])
+def test_x_router_prices_the_call_at_openrouter_list_price(monkeypatch, result, expected):
+    import sources.openrouter as openrouter
+    from shim import _build_x_router
+
+    monkeypatch.setattr(openrouter, "_reference_rates",
+                        {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))})
+    xr = _build_x_router(result, frozenset({"codex"}))
+    assert xr["openrouter_reference_usd_exact"] == expected
+    assert xr["openrouter_reference_usd"] == (float(expected) if expected else None)
 
 
 def test_x_router_carries_executed_cost(client, host):

@@ -4509,7 +4509,7 @@ async def proxy(path: str, request: Request) -> Response:
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
                 strict=shared_budget.get("require_allowance", False),
-                fallback=tenant_fallback, scope_caps=scope_caps)
+                fallback=tenant_fallback, own_keys=tenant_fallback is None, scope_caps=scope_caps)
             admission_scope = scope
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
@@ -4519,7 +4519,7 @@ async def proxy(path: str, request: Request) -> Response:
                 None, budget_limit, shared_allowance["scope"], None, amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True,
                 strict=shared_allowance.get("require_allowance", False), refundable=ledger_settled,
-                scope_caps=scope_caps)
+                own_keys=True, scope_caps=scope_caps)
             admission_scope = shared_allowance["scope"]
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
@@ -4559,31 +4559,10 @@ async def proxy(path: str, request: Request) -> Response:
                 # Nothing is left to pay a managed provider with, but the scope's own
                 # credentials cost it nothing: serve the call with those alone.
                 # The organization, project and environment limits were checked above.
-                # Their cost still counts against the key and the monthly caps, which the shared
-                # refusal did not check: hold it there, atomically, before anything is dispatched.
+                # The store, in the admission transaction, refused no key, group or monthly limit and
+                # held them for the call: with none to hold there is no reservation.
                 if budget_limit is None and not scope_caps:
-                    kept, store_ok, spent_usd = None, True, Decimal(0)   # nothing limits the call
                     reservation = None
-                else:
-                    kept, store_ok, spent_usd, _reserved = await _admit(
-                        host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
-                        budget_period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
-                        scope_caps=scope_caps)
-                if not store_ok:
-                    _metric_store_error("key_budget")
-                    _record_reject(reason="key_budget_unavailable", path="/" + path,
-                                   caller=caller, status=503, route=requested_route)
-                    return JSONResponse(status_code=503, content={"error": {
-                        "message": "key budget state is temporarily unavailable",
-                        "type": "server_error", "code": "key_budget_unavailable"}})
-                if kept is not None:
-                    kind = _LEVEL_BY_PREFIX.get(kept[:2]) or "key"
-                    code = f"{kind}_budget_exhausted"
-                    _record_reject(reason=code, path="/" + path, caller=caller, status=402,
-                                   route=requested_route, tenant_id=tenant_id, subject=subject, refusal_code=code)
-                    return JSONResponse(status_code=402, content={"error": {
-                        "message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
-                        "budget_usd": float(budget_limits.get(kept) or 0), "spent_usd": round(float(spent_usd), 6)}})
                 own_only, refusal = True, (code, error)
             else:
                 _record_reject(reason=code, path="/" + path,
@@ -4697,6 +4676,9 @@ async def proxy(path: str, request: Request) -> Response:
         nonlocal cost_usd, cost_basis, winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
         estimate = _stream_estimate(payload, output_bytes, price)
         usage_cost_details = {**(credential or {}), **(usage_cost_details or {})}
+        # Savings are only meaningful against a known cost.
+        usage_cost_details.pop("openrouter_reference_usd", None)
+        usage_cost_details.pop("openrouter_reference_usd_exact", None)
         winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), basis
         cost_usd = float(estimate + (decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0))
         cost_basis = basis
@@ -4811,7 +4793,14 @@ async def proxy(path: str, request: Request) -> Response:
                     spent = shared_charge
                     if (tenant_fallback is None and upstream_started and settled_cost is not None
                             and (usage_cost_details or {}).get("credential_origin") == "tenant"):
+                        # The call's total holds its decision leg and its winning attempt; the managed
+                        # attempts that failed come on top. Each leg counts once.
                         spent = attempted_charge + (decimal_amount(settled_cost) or Decimal(0))
+                    elif (tenant_fallback is None and upstream_started and shared_charge is not None
+                          and (usage_cost_details or {}).get("decision_credential_origin") == "tenant"):
+                        # A managed answer after a decision the tenant paid for: both count monthly.
+                        spent = shared_charge + (
+                            decimal_amount((usage_cost_details or {}).get("decision_cost_usd")) or Decimal(0))
                     _settle_reservation(spent if upstream_started else 0.0,
                                         scope_cost=None if own_only else shared_charge if upstream_started else None)
                 elif ledger_settled:
@@ -4901,9 +4890,12 @@ async def proxy(path: str, request: Request) -> Response:
             with contextlib.suppress(Exception):
                 body_json = json.loads(await r.aread())
                 code = (body_json.get("error") or {}).get("code")
-                # A 404 without an error object is a router that has no own-keys-only route.
-                no_own_candidate = (code in ("no_candidates", "exhausted: no_candidates")
-                                    or (status == 404 and "error" not in body_json))
+                # The 404 of a router that has no own-keys-only route: its tenant middleware
+                # refuses the path, and a router without tenant routes does not know it at all.
+                unsupported = (status == 404 and (
+                    "error" not in body_json
+                    or (body_json["error"] or {}).get("message") == "Unsupported tenant endpoint"))
+                no_own_candidate = code in ("no_candidates", "exhausted: no_candidates") or unsupported
         if own_only and (no_own_candidate or r.headers.get(control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER)):
             # No own credential can serve it: the call is refused as it would have been.
             await r.aclose()
@@ -5356,12 +5348,15 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
     return out
 
 
+_EXACT_USD_RE = re.compile(r"[0-9]{1,18}\.[0-9]{12}")
+
+
 def _exact_costs(metadata):
     # Only accept the shim's fixed-scale strings. Bad optional metadata must
     # never cause a ledger insert to fail or be rounded by PostgreSQL.
     return {field: value for field in host_store.EXACT_COST_FIELDS
             if isinstance(value := metadata.get(field), str)
-            and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)}
+            and _EXACT_USD_RE.fullmatch(value)}
 
 
 def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact, details):
@@ -5377,7 +5372,7 @@ def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact
 
 
 def _usage_cost_details(metadata):
-    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS
+    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS + host_store.ENDPOINT_COST_FIELDS
                if metadata.get(field) is not None}
     for field in ("credential_origin", "decision_credential_origin"):
         if details.get(field) not in ("managed", "tenant"):
@@ -5386,7 +5381,14 @@ def _usage_cost_details(metadata):
     if (details.get("credential_origin") != "tenant" or not isinstance(ref, str)
             or not control_plane_client.CONNECTION_REF_RE.fullmatch(ref)):
         details.pop("connection_ref", None)
+    reference = details.pop("openrouter_reference_usd_exact", None)
+    details.pop("openrouter_reference_usd", None)
+    if isinstance(reference, str) and _EXACT_USD_RE.fullmatch(reference):
+        details.update(openrouter_reference_usd=float(reference), openrouter_reference_usd_exact=reference)
     return details
+
+
+_ENDPOINT_STATS_LIMIT = 4096
 
 
 def _record_request(**event: Any) -> None:
@@ -5405,6 +5407,16 @@ def _record_request(**event: Any) -> None:
         cost_usd = max(0.0, cost_usd)  # a call's cost is >= 0; never accumulate negative spend
     key_sha256 = str(event.get("key_sha256") or "").strip().lower()
     key_sha256_prefix = key_sha256[:12] if re.fullmatch(r"[a-f0-9]{64}", key_sha256) else None
+    dynamic = str(event.get("provider") or "").startswith("byo_")
+
+    def counter(group, key):
+        # Endpoint and upstream model names can churn independently of the
+        # operator catalog. Drop new labels at capacity, retaining the ledger.
+        key = str(key or "unknown")
+        if dynamic and key not in group and len(group) >= _ENDPOINT_STATS_LIMIT:
+            return _counter()
+        return group[key]
+
     with _stats_lock:
         _stats["total_requests"] += 1
         if is_error:
@@ -5420,7 +5432,7 @@ def _record_request(**event: Any) -> None:
         # usage_aggregate's family_k fallback for the persistent view).
         family_key = event.get("model_family") or route_key
         for group_name, key in (("by_caller", event.get("caller")), ("by_provider", event.get("provider") or "unknown"), ("by_model_family", family_key), ("by_route", route_key), ("by_served_model", served_key)):
-            c = _stats[group_name][str(key or "unknown")]
+            c = counter(_stats[group_name], key)
             c["requests"] += 1
             if is_error:
                 c["errors"] += 1
@@ -5434,7 +5446,7 @@ def _record_request(**event: Any) -> None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
         caller = str(event.get("caller") or "unknown")
         for group_name, key in (("by_caller_provider", event.get("provider") or "unknown"), ("by_caller_model_family", family_key), ("by_caller_route", route_key), ("by_caller_served_model", served_key)):
-            c = _stats[group_name][caller][str(key or "unknown")]
+            c = counter(_stats[group_name][caller], key)
             c["requests"] += 1
             if is_error:
                 c["errors"] += 1
@@ -5462,7 +5474,7 @@ def _record_request(**event: Any) -> None:
             if cost_usd is not None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
             for group_name, key in (("by_key_provider", event.get("provider") or "unknown"), ("by_key_model_family", family_key), ("by_key_route", route_key), ("by_key_served_model", served_key)):
-                kc = _stats[group_name][key_sha256][str(key or "unknown")]
+                kc = counter(_stats[group_name][key_sha256], key)
                 kc["requests"] += 1
                 if is_error:
                     kc["errors"] += 1

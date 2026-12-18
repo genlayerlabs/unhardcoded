@@ -45,7 +45,7 @@ def connections(host):
         if mode in ('aws', 'buyer'):
             key = None
         group_key = (group, key, mode)
-        item = groups.setdefault(group_key, {'id': group, 'label': label(group),
+        item = groups.setdefault(group_key, {'id': group, 'label': p.get('endpoint_name') or label(group),
             'mode': mode, 'auth_env': key, 'providers': [], 'shared_providers': [],
             'connected': False})
         item['providers'].append(pid)

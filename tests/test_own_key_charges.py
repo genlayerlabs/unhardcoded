@@ -34,10 +34,10 @@ def downstream_debit(row):
 
 
 def _without_own_keys_routes(app):
-    """A router from before own-keys-only routes: it knows no such path, and ignores the header."""
+    """A router from before own-keys-only routes: its middleware refuses such a path."""
     async def old(scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith(cp.OWN_KEYS_PREFIX):
-            body = b'{"detail":"Not Found"}'
+            body = b'{"error":{"message":"Unsupported tenant endpoint"}}'   # what its tenant middleware answers
             await send({"type": "http.response.start", "status": 404,
                         "headers": [(b"content-type", b"application/json")]})
             return await send({"type": "http.response.body", "body": body})

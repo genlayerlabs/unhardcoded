@@ -9,6 +9,7 @@ import uuid
 from contextlib import AsyncExitStack, suppress
 from typing import Awaitable, Callable, Any
 
+from byo_http import is_endpoint, public_egress
 from provider_adapters.common import (
     mark_peer_response,
     CACHE_CONTROL,
@@ -168,7 +169,7 @@ def _prepare_openai_call(
         base_url.rstrip("/").endswith(":11434/v1")
     )
 
-    if is_ollama:
+    if is_ollama and not is_endpoint(request):
         endpoint = seller_endpoint or base_url
         if endpoint.startswith("https://ollama.com"):
             auth_headers = _resolve_ollama_cloud_auth(
@@ -194,6 +195,44 @@ def _prepare_openai_call(
     return (url, body, headers, timeout), None
 
 
+# What a proxy in front of the antseed buyer answers while the buyer is down. A
+# 504 is absent: the buyer may be waiting on a seller.
+_BUYER_DOWN_STATUSES = frozenset({502, 503})
+
+
+def _buyer_down(resp, body: str | None = None) -> bool:
+    """A gateway error written in front of the buyer: the reverse proxy's HTML
+    page, or exactly our proxies' {"error": "buyer_unavailable"} (connection to
+    the buyer refused). The buyer stamps x-antseed-* headers on what it answers
+    and may relay a seller's body verbatim, so anything else may concern a seller."""
+    if resp.status_code not in _BUYER_DOWN_STATUSES:
+        return False
+    if any(name.lower().startswith("x-antseed-") for name in resp.headers.keys()):
+        return False
+    body = resp.text if body is None else body
+    if body.lstrip().startswith("<"):
+        return True
+    try:
+        return json.loads(body) == {"error": "buyer_unavailable"}
+    except ValueError:
+        return False
+
+
+def _connect_failed(exc: BaseException) -> bool:
+    """The buyer endpoint itself was unreachable (refused, DNS, TLS, connect
+    timeout): the request was never sent."""
+    import httpx
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _mark_seller_unreached(result: dict, request: dict) -> dict:
+    """A failed attempt at an antseed seller that never left the router or the
+    buyer: nothing was paid and no seller is to blame."""
+    if not result.get("ok") and (request.get("offer") or {}).get("peer_id"):
+        result["seller_unreached"] = True
+    return result
+
+
 def _apply_buyer_auth(headers, provider_id):
     if provider_id.startswith("antseed") and os.getenv("ANTSEED_PROXY_TOKEN"):
         # The operator's funded buyer proxy (antseed/public-proxy.js) requires it.
@@ -214,6 +253,8 @@ def make_http_call_provider(
     _extra = dict(extra_headers or {})
 
     def call(request: dict) -> dict:
+        if is_endpoint(request):
+            return _err('unsupported_api_kind', 0, 0, 'Tenant endpoints require guarded async transport')
         if request.get('protocol') == 'decisions':
             return _err('unsupported_api_kind', 0, 0, 'Decision requests require the async decision transport')
         api_kind = request.get("api_kind", "openai_compatible")
@@ -231,14 +272,18 @@ def make_http_call_provider(
         t0 = _time.monotonic()
         try:
             resp = httpx.post(url, json=body, headers=headers, timeout=timeout)
-        except httpx.TimeoutException:
-            return _err("timeout", 0, _elapsed_ms(t0), f"POST {url} timed out")
+        except httpx.TimeoutException as e:
+            result = _err("timeout", 0, _elapsed_ms(t0), f"POST {url} timed out")
+            return _mark_seller_unreached(result, request) if _connect_failed(e) else result
         except (httpx.NetworkError, httpx.RequestError) as e:
-            return _err("network_error", 0, _elapsed_ms(t0), str(e))
+            result = _err("network_error", 0, _elapsed_ms(t0), str(e))
+            return _mark_seller_unreached(result, request) if _connect_failed(e) else result
 
         rules = (provider_rules or {}).get(request.get("provider_id")) or {}
         result = _parse_openai_response(
             resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
+        if _buyer_down(resp):
+            _mark_seller_unreached(result, request)
         return mark_peer_response(result, request, resp.headers)
 
     return call
@@ -415,8 +460,9 @@ def _peer_capacity_error(peer_id: str, cap: int, reason: str,
     kind = "network_error" if reason == "unavailable" else "rate_limit"
     detail = ("shared peer gate unavailable" if reason == "unavailable" else
               f"in-flight cap {cap} saturated")
-    return _err(kind, 0, _elapsed_ms(started),
-                f"antseed peer {peer_id[:10]} {detail}")
+    # Held back before sending: the seller never saw it.
+    return {**_err(kind, 0, _elapsed_ms(started),
+                   f"antseed peer {peer_id[:10]} {detail}"), "seller_unreached": True}
 
 
 def make_async_call_provider(
@@ -490,8 +536,8 @@ def make_async_call_provider(
                             provider_rules=provider_rules, _timing=timing,
                         )
                     else:
-                        from byo_http import buyer_client, is_byo_buyer
-                        if is_byo_buyer(request, _env_get):
+                        from byo_http import buyer_client
+                        if public_egress(request, _env_get):
                             async with buyer_client() as buyer:
                                 timing.data["phase"] = "connection_pool"
                                 resp = await _post_bounded(buyer, url, json=body, headers=headers, timeout=timeout, **timing.http_options(buyer))
@@ -508,12 +554,18 @@ def make_async_call_provider(
                         result = _parse_openai_response(
                             resp, _elapsed_ms(t0), error_map=request.get("error_map") or rules.get("error_map"))
                         mark_peer_response(result, request, resp.headers)
+                        if _buyer_down(resp):
+                            _mark_seller_unreached(result, request)
             except (TimeoutError, httpx.TimeoutException) as exc:
                 timing.data["timeout_source"] = "attempt_deadline" if deadline.expired() else type(exc).__name__
                 result = _err("timeout", 0, _elapsed_ms(t0),
                               f"POST {url} timed out")
+                if _connect_failed(exc):
+                    _mark_seller_unreached(result, request)
             except (httpx.NetworkError, httpx.RequestError) as e:
                 result = _err("network_error", 0, _elapsed_ms(t0), str(e))
+                if _connect_failed(e):
+                    _mark_seller_unreached(result, request)
             except ResponseTooLarge as e:
                 result = _err("bad_response", 200, _elapsed_ms(t0), str(e))
             return timing.attach(result)
@@ -634,8 +686,8 @@ async def _stream_openai_compatible_impl(
         return _peer_capacity_error(
             str(peer_id or ""), int(cap or 0), gate_error, t0)
 
-    from byo_http import buyer_client, is_byo_buyer
-    _byo = is_byo_buyer(request, env_get or os.environ.get)
+    from byo_http import buyer_client
+    _byo = public_egress(request, env_get or os.environ.get)
     _owns_client = client is None or _byo
     if _owns_client:
         import httpx
@@ -678,7 +730,10 @@ async def _stream_openai_compatible_impl(
                            ).decode("utf-8", "replace")
                     kind = classify_provider_error(
                         resp.status_code, raw, request.get("error_map") or rules.get("error_map"))
-                    return _err(kind, resp.status_code, _latency(), raw[:500])
+                    result = _err(kind, resp.status_code, _latency(), raw[:500])
+                    if _buyer_down(resp, raw):
+                        _mark_seller_unreached(result, request)
+                    return result
 
                 lines = (_bounded_lines(resp) if _byo else resp.aiter_lines()).__aiter__()
                 while True:
@@ -752,7 +807,8 @@ async def _stream_openai_compatible_impl(
             if emitted:
                 return _err("stream_interrupted", 0, _latency(),
                             f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
-            return _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
+            result = _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
+            return _mark_seller_unreached(result, request) if _connect_failed(exc) else result
 
         if stream_error is not None or finish_reason is None:
             # A stream that carries an error, or ends without saying why, is not a
@@ -868,6 +924,8 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
     """Dispatch one constrained request without redirects or adapter subcalls."""
     import httpx
 
+    if is_endpoint(request):
+        return _err("unsupported_api_kind", 0, 0, "Tenant endpoints cannot use shared allowances")
     url, body, bound = prepared
     headers, err = _resolve_auth_headers(request, env_get)
     if err is not None:
@@ -892,16 +950,24 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
                                            follow_redirects=False)
         result = _parse_openai_response(response, _elapsed_ms(started), request.get("error_map"))
         mark_peer_response(result, request, response.headers)
-    except (TimeoutError, httpx.TimeoutException):
-        return _err("timeout", 0, _elapsed_ms(started), "provider request timed out")
-    except httpx.RequestError:
-        return _err("network_error", 0, _elapsed_ms(started), "provider request failed")
+        if _buyer_down(response):
+            _mark_seller_unreached(result, request)
+    except (TimeoutError, httpx.TimeoutException, httpx.RequestError) as exc:
+        timed_out = isinstance(exc, (TimeoutError, httpx.TimeoutException))
+        result = _err("timeout" if timed_out else "network_error", 0, _elapsed_ms(started),
+                      "provider request timed out" if timed_out else "provider request failed")
+        if _connect_failed(exc):
+            _mark_seller_unreached(result, request)
+        if not result.get("seller_unreached"):
+            return result
     except ResponseTooLarge:
         return _err("bad_response", 0, _elapsed_ms(started), "provider response exceeded cap")
     finally:
         if slot is not None:
             await slot.release()
+    if result.get("seller_unreached"):
+        allowance.reconcile(0, bound)
     # Peer gateways can relay seller-controlled usage.
-    if not peer_id:
+    elif not peer_id:
         allowance.reconcile((result.get("response") or {}).get("cost_reported"), bound)
     return result

@@ -13,11 +13,24 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from amounts import decimal_amount
 import host_store
 import route_reliability as _route_reliability
 from sources import Balance, Price
+from sources.antseed import canon_service
 
 BASE_URL = "https://openrouter.ai/api/v1"
+
+# Canonical model name -> OpenRouter list rates (USD per Mtok in, out), as of the
+# operator source's latest /models refresh.
+_reference_rates: dict[str, tuple[Decimal, Decimal]] = {}
+
+
+def reference_rates(family: str | None) -> tuple[Decimal, Decimal] | None:
+    """What OpenRouter lists for `family`, joined on the canonical name AntSeed
+    uses to join its offers onto this catalog. None when OpenRouter sells no
+    model of that name, or sells several at different prices."""
+    return _reference_rates.get(canon_service(family)) if family else None
 
 
 class OpenRouterSource:
@@ -30,7 +43,8 @@ class OpenRouterSource:
 
     def __init__(self, catalog: dict, env_get=os.environ.get,
                  client: Any = None, base_url: str = BASE_URL,
-                 route_stats=None, endpoint_details: bool = True):
+                 route_stats=None, endpoint_details: bool = True,
+                 publish_reference: bool = True):
         self._env_get = env_get
         self._base_url = base_url.rstrip("/")
         self._client = client  # injected in tests; lazy httpx otherwise
@@ -39,6 +53,9 @@ class OpenRouterSource:
         # operator refresh, not on an on-demand SaaS catalog request. Without
         # details every listed model stays routable (see _model_available).
         self._endpoint_details = endpoint_details
+        # Only the operator refresh, which knows endpoint availability, sets the
+        # process-wide OpenRouter reference prices.
+        self._publish_reference = publish_reference
         # /models snapshot cached by the async pricing() refresh so the SYNC
         # discover hook (offers_sync, called inside rank) never blocks on HTTP.
         self._models_snapshot: list[dict] = []
@@ -199,7 +216,33 @@ class OpenRouterSource:
                 "price_in_usd_per_mtok": price_in,
                 "price_out_usd_per_mtok": price_out,
             })
+        if self._publish_reference:
+            self._publish_reference_rates()
         return prices
+
+    def _publish_reference_rates(self) -> None:
+        """Index this snapshot's list prices by the canonical model family and
+        wire id. A curated family answers before the marketplace tail, and a
+        name listed at two prices within one tier answers nothing."""
+        global _reference_rates
+        tiers: tuple[dict[str, set], dict[str, set]] = ({}, {})
+        for m in self._models_snapshot:
+            mid = m.get("id")
+            if not mid or not self._model_available(mid):
+                continue
+            pricing = m.get("pricing") or {}
+            rates = decimal_amount(pricing.get("prompt")), decimal_amount(pricing.get("completion"))
+            if None in rates or min(rates) < 0:
+                continue
+            curated = self._family_by_id.get(mid)
+            for name in (curated or self._market_family_for(mid), mid):
+                tiers[curated is None].setdefault(canon_service(name), set()).add(
+                    tuple(rate * 1_000_000 for rate in rates))
+        table = {}
+        for tier in reversed(tiers):
+            for key, seen in tier.items():
+                table[key] = next(iter(seen)) if len(seen) == 1 else None
+        _reference_rates = {key: rates for key, rates in table.items() if key and rates is not None}
 
     def _offer_for(self, m: dict) -> dict | None:
         """An offer for one live OpenRouter model, or None when it's a curated
