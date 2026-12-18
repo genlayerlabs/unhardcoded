@@ -50,6 +50,37 @@ PEER_COOLDOWN_BASE_MS = 5 * 60 * 1000
 PEER_RATE_LIMIT_COOLDOWN_BASE_MS = 60 * 1000
 PEER_COOLDOWN_MAX_MS = 60 * 60 * 1000
 REACHABILITY_FRESH_MS = STALE_AFTER_S * 1000
+# An open channel idle this long may have been closed by its seller unseen.
+CHANNEL_IDLE_MAX_MS = 24 * 60 * 60 * 1000
+
+# Channel-funded sellers whose call failed for payment -> the headroom their offer
+# was admitted with. Each stays out until a channel read shows more headroom.
+_drained: dict[str, int] = {}
+
+
+def channel_drained(peer_id: str, headroom_micro_usdc: int) -> None:
+    """A call on this seller's channel, admitted with this headroom, failed for
+    payment: the signed total the router read lags spend, so the channel is spent
+    whatever the read says."""
+    _drained[peer_id] = headroom_micro_usdc
+
+
+def undrained(peers: "dict[str, int]") -> "dict[str, int]":
+    """`peers` ({peer_id: micro-USDC left}, a channel read) without the drained
+    sellers, readmitting those whose headroom grew since."""
+    for peer, left in peers.items():
+        if peer in _drained and left > _drained[peer]:
+            del _drained[peer]
+    return {peer: left for peer, left in peers.items() if peer not in _drained}
+
+
+def read_funded_channels(store: Any = host_store) -> "dict[str, int] | None":
+    """{peer_id: micro-USDC left} for sellers whose open channel can still pay a
+    call, drained ones included, or None on a store error. Rows the sidecar has
+    not written within STALE_AFTER_S are not trusted: the channel's own
+    updated_at does not move while it is idle."""
+    read = getattr(store, "funded_channel_peers", None)
+    return {} if read is None else read(CHANNEL_IDLE_MAX_MS, STALE_AFTER_S * 1000)
 
 
 def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
@@ -318,6 +349,8 @@ class AntSeedSource:
                                        "wallet_health": "unknown"}
         self._ratios: dict[str, float] = {}
         self._ratios_expire = 0.0
+        self._funded: dict[str, int] = {}
+        self._funded_expire = 0.0
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
 
@@ -781,16 +814,23 @@ class AntSeedSource:
         # host envelope's `credits` clause is the belt to this braces and fails
         # CLOSED on the same signal; the asymmetry is the point (see
         # config.live.lua policy_envelope + sources.seed_credits).
+        #
+        # Calls on an already open channel are paid from its reserve, so sellers
+        # with a funded open channel stay offered; only those needing a new one go.
+        funded = None
         if available is not None and available < float(
                 settings.get("antseed.min_available_usdc")):
             self._stats["suppressed_no_funds"] = \
                 int(self._stats.get("suppressed_no_funds") or 0) + 1
-            # ...and the CURRENT-STATE twin of that counter. `suppressed_no_funds`
-            # only ever grows, so reading it as a flag meant every later
-            # diagnosis inherited it: a sidecar that died hours after one
-            # suppressed tick still reported "suppressed" — a FUNDS problem —
-            # when the truth was stale or idle. See _refresh_wallet_health.
-            self._stats["suppressed"] = True
+            funded = self._funded_channel_peers()
+        # The CURRENT-STATE twin of `suppressed_no_funds`, which
+        # only ever grows, so reading it as a flag meant every later
+        # diagnosis inherited it: a sidecar that died hours after one
+        # suppressed tick still reported "suppressed" — a FUNDS problem —
+        # when the truth was stale or idle. See _refresh_wallet_health.
+        self._stats["suppressed"] = funded is not None
+        self._stats["funded_channel_sellers"] = 0
+        if funded is not None and not funded:
             # This tick read no market, so every per-tick market number must go
             # with it. Leaving last tick's `uncurated`/`unbound_top` standing
             # beside `offers = 0` made the curation queue underreport silently —
@@ -798,7 +838,6 @@ class AntSeedSource:
             # suppressed provider is exactly when the numbers stop being refreshed.
             self._reset_market_stats()
             return []
-        self._stats["suppressed"] = False
         rep_min = float(settings.get("antseed.reputation_min"))
         allowlist = set(settings.get("antseed.peer_allowlist") or [])
         denylist = set(settings.get("antseed.peer_denylist") or [])
@@ -821,6 +860,8 @@ class AntSeedSource:
         by_family: dict[str, list[dict]] = {}
         for row in self._market_for_provider(provider_id):
             if pinned and row["peer_id"] != pinned:
+                continue
+            if funded is not None and row["peer_id"] not in funded:
                 continue
             # Operator allow/deny by peer id. Deny wins; a non-empty allowlist
             # restricts to its members. Empty/empty (default) = no change.
@@ -903,6 +944,9 @@ class AntSeedSource:
         self._stats["half_open"] = half_open
         self._stats["stale_reachability"] = stale_reachability
         self._stats["offers"] = len(kept_rows)
+        if funded is not None:
+            # Sellers still offered while suppressed: their open channels pay.
+            self._stats["funded_channel_sellers"] = len({row["peer_id"] for row in kept_rows})
         # WHICH names are unbound, ranked — a count alone can't be curated against.
         self._stats["unbound_top"] = self._unbound_top(unbound)
         # #4a/#4c: reliability + latency + learned tool-incapability are derived on
@@ -979,7 +1023,20 @@ class AntSeedSource:
                 # on its first slow call). Lets a policy route by speed.
                 "latency_ms": rstat.get("latency_ms"),
             })
+            if funded is not None:
+                # admits it through the host envelope's funding clause below its floor
+                offers[-1]["channel_funded"] = True
+                offers[-1]["channel_headroom_micro_usdc"] = funded[row["peer_id"]]
         return offers
+
+    def _funded_channel_peers(self) -> dict[str, int]:
+        """{peer_id: micro-USDC left} for sellers whose open channel can still pay
+        a call. Channels are read at most every 15 s, as this runs inside rank; a
+        store error offers none."""
+        if time.monotonic() >= self._funded_expire:
+            self._funded = read_funded_channels(self._store) or {}
+            self._funded_expire = time.monotonic() + 15
+        return undrained(self._funded)
 
     def snapshot_stats(self) -> dict:
         # Build the family index if no poll has yet, so the ambiguity audit (a

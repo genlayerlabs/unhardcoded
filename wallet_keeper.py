@@ -86,7 +86,7 @@ from typing import Any
 
 import host_store
 import settings
-from sources.antseed import STALE_AFTER_S, as_float
+from sources.antseed import STALE_AFTER_S, as_float, read_funded_channels, undrained
 
 _log = logging.getLogger("unhardcoded.wallet_keeper")
 
@@ -619,6 +619,9 @@ class WalletKeeper:
            state it was written for: the tourniquet suppressed all traffic, so
            the attempt-based test below saw `total == 0`, read it as "idle", and
            returned `not_wedged` forever while $15.63 sat stranded in channels.
+           Sellers whose open channel can still pay a call stay offered, so
+           while one exists the proof also needs zero successes in the window:
+           channels that serve calls are working capital.
 
         2. ZERO SUCCESSES DESPITE TRAFFIC. At least WEDGE_MIN_ATTEMPTS attempts
            in the last hour and not one succeeded. Both halves matter: a provider
@@ -631,9 +634,13 @@ class WalletKeeper:
         `provider_attempt_counts` reports ok=-1 on a store error, which fails
         this test — no evidence, no force-close."""
         if available < knobs.min_available_usdc:
-            return True
+            channels = read_funded_channels()
+            if channels is not None and not undrained(channels):
+                return True
         counts = host_store.provider_attempt_counts(
             pid, window_ms=NO_SUCCESS_WINDOW_S * 1000)
+        if available < knobs.min_available_usdc:
+            return counts["ok"] == 0
         return counts["total"] >= WEDGE_MIN_ATTEMPTS and counts["ok"] == 0
 
     async def _maybe_reclaim(self, pid: str, knobs: Knobs, available: Decimal,

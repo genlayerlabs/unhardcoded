@@ -81,6 +81,13 @@ def openrouter_reference_isolated(monkeypatch):
     monkeypatch.setattr(tenant_providers, "_warm_openrouter_reference", lambda _catalog: None)
 
 
+@pytest.fixture(autouse=True)
+def antseed_drained_isolated(monkeypatch):
+    """No test inherits sellers another test's failed calls marked drained."""
+    import sources.antseed
+    monkeypatch.setattr(sources.antseed, "_drained", {})
+
+
 @pytest.fixture
 def host_store_clean():
     """Truncate the operational store before the test (isolation against the

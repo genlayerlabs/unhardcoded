@@ -807,6 +807,15 @@ return {
                 if o ~= nil and o.reputation_score ~= nil then return o.reputation_score end
                 return nil
             end },
+        -- An AntSeed seller with an open payment channel that can still pay a
+        -- call, stamped by sources/antseed.py only while escrow is below one
+        -- reserve. Read by the policy_envelope funding clause.
+        channel_funded = { sort = "Bool", default = false, group = "route",
+            get = function(c)
+                local o = c.offer
+                if o ~= nil and o.channel_funded ~= nil then return o.channel_funded end
+                return nil
+            end },
     },
 
     -- Σ_pol host envelope: ∧-ed by the core onto every per-call `policy_ir`,
@@ -851,7 +860,12 @@ return {
     -- closed by sources.seed_credits, which publishes the last known escrow from
     -- the durable buyer_status row before the app serves its first request
     -- (skipping any row too stale to prove anything).
+    --
+    -- Calls on an open channel are paid from its reserve, not from free escrow:
+    -- a seller whose channel can still pay (`channel_funded`) is admitted below
+    -- the floor.
     policy_envelope = { "and", { "meets_req" }, { "not", { "is", "disabled" } },
         { "or", { "not", { "provider_eq", "antseed" } },
-                { "cmp", "credits", "ge", 1.0 } } },
+                { "cmp", "credits", "ge", 1.0 },
+                { "is", "channel_funded" } } },
 }
