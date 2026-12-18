@@ -438,7 +438,7 @@ def test_discovered_alias_family_is_policy_addressable():
 
 # ---- AntSeed funding admission (the host envelope's third clause) -------------
 
-def _antseed_host(env=None, **offer):
+def _antseed_host(env=None, now_ms=lambda: 1, **offer):
     """The live catalog with ONE AntSeed offer available from the discover hook.
     AntSeed needs no key (`auth = none`), so nothing else gates it — the funding
     clause in policy_envelope is the only thing that can keep it out."""
@@ -447,7 +447,7 @@ def _antseed_host(env=None, **offer):
         config_path=ROOT / "config.live.lua",
         metrics_path=ROOT / "metrics.live.lua",
         env=(env if env is not None else LIVE_TEST_ENV.copy()),
-        now_ms=lambda: 1,
+        now_ms=now_ms,
     )
     host.set_discover_hook(lambda did: {
         "ok": True, "fetched_at_ms": 1,
@@ -534,10 +534,40 @@ def test_low_escrow_offers_from_the_source_pass_the_envelope_through_funded_chan
     assert peers() == set()
     now = int(time.time() * 1000)
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s)",
-                     (market["peers"][0]["peerId"], now, now))
+        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s,"
+                     " 'antseed', 1000000, %s)",
+                     (market["peers"][0]["peerId"], now, now, now + 3_600_000))
     source._funded_expire = 0
     assert peers() == {market["peers"][0]["peerId"]}
+
+
+def test_a_funded_seller_stops_ranking_at_its_channel_deadline_through_both_caches(host_store_clean):
+    import json
+    import host_store
+    import time
+    from conftest import seed_buyer_status, seed_peer_offers
+    from sources.antseed import AntSeedSource
+    market = json.loads((ROOT / "tests/fixtures/antseed_market.json").read_text())
+    seed_peer_offers(market["peers"])
+    seed_buyer_status("antseed", deposits_available="0.9", deposits_reserved="9", wallet_address="0x0")
+    host = _antseed_host(now_ms=lambda: int(time.time() * 1000))
+    source = AntSeedSource(host.catalog())
+    host.set_discover_hook(lambda did: {"ok": True, "fetched_at_ms": int(time.time() * 1000),
+                                        "offers": source.offers_sync(did)}
+                           if did == "antseed" else {"ok": False, "error": "x"})
+    host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 0.9})
+    now = int(time.time() * 1000)
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s,"
+                     " 'antseed', 1000000, %s)",
+                     (market["peers"][0]["peerId"], now, now, now + 1500))
+
+    def peers():  # neither the source's channel cache nor the discovery cache is cleared
+        ranked, _ = host.rank({"policy_ir": _ANY_ANTSEED, "requirements": {"context": 8000}})
+        return {r["candidate"]["offer"]["peer_id"] for r in ranked}
+    assert peers() == {market["peers"][0]["peerId"]}
+    time.sleep(1.7)
+    assert peers() == set()
 
 
 def test_a_payment_failure_on_a_funded_channel_drops_the_seller_and_is_no_route_evidence(host_store_clean):
@@ -550,7 +580,7 @@ def test_a_payment_failure_on_a_funded_channel_drops_the_seller_and_is_no_route_
     host.set_mock_response("antseed", "gpt-5-mini",
                            {"ok": False, "error_kind": "payment_required", "http_status": 402})
     asyncio.run(host._resolve_call_async(request))
-    assert antseed._drained == {"peerA": 700_000}
+    assert antseed._drained == {("antseed", "peerA"): 700_000}
     assert host_store.route_stats() == {}
     # without the channel stamp it is a provider payment failure, recorded as before
     antseed._drained.clear()

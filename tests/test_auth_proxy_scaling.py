@@ -1400,6 +1400,27 @@ def test_the_scopes_monthly_limit_alone_does_not_hide_the_other_limits(host_stor
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == 0
 
 
+def test_funded_channels_of_every_buyer_cost_one_query_per_cache_window(host_store_clean):
+    from test_sources import ANTSEED_CATALOG, _antseed_source, _channel, _OPEN_PEER
+
+    s = _antseed_source(None, pins={"antseed_cheap": None, "antseed_free": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000, pid="antseed_cheap")
+    _channel(_OPEN_PEER, 100_000, pid="antseed_free", channel="0x2")
+    queries = []
+    real = host_store._get_pool
+
+    class Counting:
+        def connection(self, *a, **k):
+            queries.append(1)
+            return real().connection(*a, **k)
+    host_store._get_pool = lambda: Counting()
+    try:
+        assert s._funded_channel_peers("antseed_cheap") and s._funded_channel_peers("antseed_free")
+        assert len(queries) == 1
+    finally:
+        host_store._get_pool = real
+
+
 def test_model_verification_runs_on_route_writer(host_store_clean, monkeypatch):
     import threading
     import seller_verification

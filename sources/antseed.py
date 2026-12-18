@@ -53,34 +53,41 @@ REACHABILITY_FRESH_MS = STALE_AFTER_S * 1000
 # An open channel idle this long may have been closed by its seller unseen.
 CHANNEL_IDLE_MAX_MS = 24 * 60 * 60 * 1000
 
-# Channel-funded sellers whose call failed for payment -> the headroom their offer
-# was admitted with. Each stays out until a channel read shows more headroom.
-_drained: dict[str, int] = {}
+# (buyer proxy, seller) of channel-funded offers whose call failed for payment -> the
+# headroom the offer was admitted with. Each stays out until a channel read of that
+# proxy shows more headroom.
+_drained: dict[tuple[str, str], int] = {}
 
 
-def channel_drained(peer_id: str, headroom_micro_usdc: int) -> None:
-    """A call on this seller's channel, admitted with this headroom, failed for
-    payment: the signed total the router read lags spend, so the channel is spent
-    whatever the read says."""
-    _drained[peer_id] = headroom_micro_usdc
+def channel_drained(pid: str, peer_id: str, headroom_micro_usdc: int) -> None:
+    """A call through buyer proxy `pid` on this seller's channel, admitted with this
+    headroom, failed for payment: the signed total the router read lags spend, so
+    the channel is spent whatever the read says."""
+    _drained[(pid, peer_id)] = headroom_micro_usdc
 
 
-def undrained(peers: "dict[str, int]") -> "dict[str, int]":
-    """`peers` ({peer_id: micro-USDC left}, a channel read) without the drained
-    sellers, readmitting those whose headroom grew since."""
-    for peer, left in peers.items():
-        if peer in _drained and left > _drained[peer]:
-            del _drained[peer]
-    return {peer: left for peer, left in peers.items() if peer not in _drained}
+def undrained(pid: str, peers: "dict[str, tuple[int, int]]") -> "dict[str, tuple[int, int]]":
+    """`peers` ({peer_id: (micro-USDC left, deadline ms)}, a channel read of buyer
+    proxy `pid`) without the drained sellers, readmitting those whose headroom grew
+    since, and without the channels past their deadline, so that a cached read
+    cannot outlive one."""
+    now_ms = int(time.time() * 1000)
+    for peer, (left, _deadline) in peers.items():
+        if (pid, peer) in _drained and left > _drained[(pid, peer)]:
+            del _drained[(pid, peer)]
+    return {peer: v for peer, v in peers.items()
+            if (pid, peer) not in _drained and v[1] > now_ms}
 
 
-def read_funded_channels(store: Any = host_store) -> "dict[str, int] | None":
-    """{peer_id: micro-USDC left} for sellers whose open channel can still pay a
-    call, drained ones included, or None on a store error. Rows the sidecar has
-    not written within STALE_AFTER_S are not trusted: the channel's own
-    updated_at does not move while it is idle."""
-    read = getattr(store, "funded_channel_peers", None)
-    return {} if read is None else read(CHANNEL_IDLE_MAX_MS, STALE_AFTER_S * 1000)
+def read_funded_channels(pids: "list[str]", store: Any = host_store
+                         ) -> "dict[str, dict[str, tuple[int, int]]] | None":
+    """{pid: {peer_id: (micro-USDC left, deadline ms)}} for the sellers whose open
+    channel of each buyer proxy can still pay a call, drained ones included, or None
+    on a store error. Rows the sidecar has not written within STALE_AFTER_S are not
+    trusted: the channel's own updated_at does not move while it is idle."""
+    read = getattr(store, "funded_channels", None)
+    return {pid: {} for pid in pids} if read is None else read(
+        CHANNEL_IDLE_MAX_MS, STALE_AFTER_S * 1000, list(pids))
 
 
 def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
@@ -402,7 +409,7 @@ class AntSeedSource:
                                        "wallet_health": "unknown"}
         self._ratios: dict[str, float] = {}
         self._ratios_expire = 0.0
-        self._funded: dict[str, int] = {}
+        self._funded: dict[str, dict[str, tuple[int, int]]] = {}
         self._funded_expire = 0.0
         self._stale_warned: set[str] = set()
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
@@ -874,7 +881,7 @@ class AntSeedSource:
                 settings.get("antseed.min_available_usdc")):
             self._stats["suppressed_no_funds"] = \
                 int(self._stats.get("suppressed_no_funds") or 0) + 1
-            funded = self._funded_channel_peers()
+            funded = self._funded_channel_peers(provider_id)
         # The CURRENT-STATE twin of `suppressed_no_funds`, which
         # only ever grows, so reading it as a flag meant every later
         # diagnosis inherited it: a sidecar that died hours after one
@@ -1079,17 +1086,21 @@ class AntSeedSource:
             if funded is not None:
                 # admits it through the host envelope's funding clause below its floor
                 offers[-1]["channel_funded"] = True
-                offers[-1]["channel_headroom_micro_usdc"] = funded[row["peer_id"]]
+                offers[-1]["channel_headroom_micro_usdc"], deadline_ms = funded[row["peer_id"]]
+                # the core drops the offer at ranking once the channel's deadline
+                # passes, however long the discovery cache keeps it
+                offers[-1]["expires_at_ms"] = deadline_ms
         return offers
 
-    def _funded_channel_peers(self) -> dict[str, int]:
-        """{peer_id: micro-USDC left} for sellers whose open channel can still pay
-        a call. Channels are read at most every 15 s, as this runs inside rank; a
-        store error offers none."""
+    def _funded_channel_peers(self, pid: str) -> "dict[str, tuple[int, int]]":
+        """{peer_id: (micro-USDC left, deadline ms)} for sellers whose open channel
+        of buyer proxy `pid` can still pay a call. One bounded read for every proxy
+        at most every 15 s, as this runs inside rank; a store error offers none.
+        Channels past their deadline drop out of the cached read."""
         if time.monotonic() >= self._funded_expire:
-            self._funded = read_funded_channels(self._store) or {}
+            self._funded = read_funded_channels(self.provider_ids, self._store) or {}
             self._funded_expire = time.monotonic() + 15
-        return undrained(self._funded)
+        return undrained(pid, self._funded.get(pid, {}))
 
     def snapshot_stats(self) -> dict:
         # Build the family index if no poll has yet, so the ambiguity audit (a

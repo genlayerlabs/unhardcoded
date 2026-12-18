@@ -102,7 +102,8 @@ write_status() {
 write_channels() {
     raw="$MARKET_DIR/.channels.raw.$$"
     timeout -k 5 "$CLI_TIMEOUT" antseed buyer channels --limit 1000 --json > "$raw" 2>/dev/null || true
-    node "$LIB/write-channels.js" < "$raw" || true
+    # the cursor of the reserve reads moves on once per poll and lives between runs
+    ANTSEED_CHANNEL_CURSOR="$MARKET_DIR/.channels.cursor" node "$LIB/write-channels.js" < "$raw" || true
     rm -f "$raw"
 }
 
