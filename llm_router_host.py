@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 import host_store
 import provider_spend
 import seller_bills
+import seller_verification
 from provider_facts import ProviderFacts
 import route_reliability as _route_reliability
 from byo_http import is_byo_buyer
@@ -1319,6 +1320,9 @@ def _fold_route_outcome(request: dict, result: dict,
     host_store.observe_route_call_async({
         "ts": int(time.time() * 1000), "provider_id": pid, "model_family": fam,
         "served_by": peer_id or pid, "ok": ok, "latency_ms": result.get("latency_ms"),
+        "model_sample": (seller_verification.sample(offer, result.get("response") or {})
+                         if ok and peer_id and offer.get("seller_prices") and request.get("protocol") != "decisions"
+                         else None),
         "error_kind": None if ok else result.get("error_kind"),
         "http_status": None if ok else result.get("http_status"),
         "tools_requested": bool(request.get("tools")),

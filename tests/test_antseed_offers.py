@@ -399,3 +399,25 @@ def test_seller_stake_from_local_and_byo_snapshots():
         assert {o["peer_id"]: o["seller_stake_ants"] for o in offers} == {
             "known": 0.0, "unknown": None, "stale": None,
         }
+
+
+def test_wrong_model_excluded_even_when_free_and_successful():
+    from llm_router_host import _fold_route_outcome
+
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    source = AntSeedSource(CATALOG)
+    offer = source.offers_sync("antseed")[0]
+    assert offer["peer_id"] == "cheap"
+    request = {"provider_id": "antseed", "offer": offer}
+    for _ in range(2):
+        assert "cheap" in {o["peer_id"] for o in source.offers_sync("antseed")}
+        _fold_route_outcome(request, {"ok": True, "response": {
+            "raw_model": "openai/gpt-4o-mini", "text": "A well-formed answer."}})
+
+    fresh = AntSeedSource(CATALOG)
+    assert [o["peer_id"] for o in fresh.offers_sync("antseed")] == ["other"]
+    book = {r["seller"]: r["model_verification"]["antseed"] for r in fresh.market_book()["rows"]}
+    assert book["cheap"] == {"trust": 0, "matches": 0, "mismatches": 2}
+    assert book["other"] == {"trust": None, "matches": 0, "mismatches": 0}
+    _seed_market([_peer("cheap", 0, service="another-model")])
+    assert any(o["model_family"] == "another-model" for o in fresh.offers_sync("antseed"))
