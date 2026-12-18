@@ -299,3 +299,13 @@ def test_unreached_failures_leave_seller_health_alone(host_store_clean):
     assert set(health["peers"]) == {"peer-a"}
     assert (health["peers"]["peer-a"]["successes"], health["peers"]["peer-a"]["failures"]) == (1, 0)
     assert health["routes"]["antseed|fam|antseed"]["failures"] == 2
+
+
+def test_tenant_hosts_inherit_seller_breakers_of_managed_providers(antseed_spend_host):
+    seller = {"open": True, "opened_at_ms": 0, "open_until_ms": 10**13, "consecutive_failures": 1}
+    antseed_spend_host.restore_state({"circuit_breakers": {
+        "bedrock@s1": {**seller, "provider_id": "bedrock", "peer_id": "s1"},
+        "custom_cloud@s2": {**seller, "provider_id": "custom_cloud", "peer_id": "s2"},
+    }})
+    tenant = antseed_spend_host.for_tenant(1, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["bedrock"])
+    assert set(tenant.dump_state()["circuit_breakers"]) == {"bedrock@s1"}

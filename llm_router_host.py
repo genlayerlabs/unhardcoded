@@ -450,9 +450,10 @@ end
         live = self.dump_state()
         state["ema_metrics"] = {key: value for key, value in (live.get("ema_metrics") or {}).items()
                                 if not key.startswith('__credits|') or key.split('|', 1)[1] in managed}
+        # A seller's breaker names its provider.
         for slot in ('circuit_breakers', 'disabled_providers'):
-            state.setdefault(slot, {}).update({pid: value for pid, value in (live.get(slot) or {}).items()
-                                              if pid in managed})
+            state.setdefault(slot, {}).update({key: value for key, value in (live.get(slot) or {}).items()
+                                              if (isinstance(value, dict) and value.get('provider_id') or key) in managed})
         child.restore_state(state)
         return child
 
