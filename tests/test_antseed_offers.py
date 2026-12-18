@@ -449,16 +449,18 @@ def test_another_sellers_failures_and_other_families_do_not_spill(tmp_path):
 
 
 def test_a_newer_shorter_sibling_failure_does_not_end_an_active_cooldown(tmp_path):
-    from sources.antseed import MODEL_UNAVAILABLE_COOLDOWN_BASE_MS as BASE
     now = int(time.time() * 1000)
     # two failures on the family leave a doubled cooldown with time to run; a
     # single, newer failure on the variant has a shorter one that ends sooner
     _seed_market([_peer("renamer", 0.01, service="glm-5.1"),
                   _peer("other", 9.0, service="glm-5.1")])
-    for ts in (now - 2 * BASE + 60_000, now - 60_000):
+    # base failures 75 and 40 min ago: a 60 min cooldown, 25 min left. The sibling
+    # failure 35 min ago has only a 30 min cooldown, which is over; the older
+    # revision let that newer failure replace the base's and readmit the seller.
+    for ts in (now - 75 * 60_000, now - 40 * 60_000):
         seed_route_obs("antseed", "glm-5.1", "renamer", ok=False, ts=ts,
                        error_kind="model_unavailable", http_status=404)
-    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False, ts=now - 30_000,
+    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False, ts=now - 35 * 60_000,
                    error_kind="model_unavailable", http_status=404)
     assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
         == ["other"]
@@ -488,36 +490,40 @@ def test_an_unproven_rename_still_inherits_the_sibling_failure(tmp_path):
         == ["other"]
 
 
-class _Counting(dict):
-    reads = 0
+class _CountingHealth(dict):
+    """route_health that counts every way a lookup could touch its entries."""
+    touched = 0
 
     def get(self, key, default=None):
-        if key == "last_failure_at":
-            type(self).reads += 1
+        type(self).touched += 1
         return super().get(key, default)
 
+    def __getitem__(self, key):
+        type(self).touched += 1
+        return super().__getitem__(key)
 
-def _lookup_reads(peers):
-    from sources.antseed import (_shared_family_health, _siblings_by_seller,
-                                 _VARIANT_NAMES)
-    families = ["glm-5.1"] + [f"glm-5.1@{v}" for v in sorted(_VARIANT_NAMES)]
-    health = {}
-    for i in range(peers):
-        for fam in families:
-            health[f"antseed|{fam}|p{i}"] = _Counting(
-                consecutive_failures=1, last_failure_at=1_000 + i,
-                latest_error_kind="timeout")
-    _Counting.reads = 0
-    groups = _siblings_by_seller(health, "antseed")
-    for i in range(peers):
-        for fam in families:
-            _shared_family_health(health[f"antseed|{fam}|p{i}"], fam, f"p{i}", groups)
-    return _Counting.reads, peers * len(families)
+    def __iter__(self):
+        type(self).touched += len(self)
+        return super().__iter__()
+
+    items = values = keys = lambda self: (_ for _ in ()).throw(
+        AssertionError("lookup must not scan the provider's health"))
 
 
-def test_family_health_work_per_offer_is_constant():
-    small, offers_small = _lookup_reads(50)
-    large, offers_large = _lookup_reads(100)
-    assert large <= 2 * small + 1
-    assert large / offers_large <= small / offers_small + 1
-    assert large / offers_large <= 6
+def _touched_for_fixed_offers(unrelated_routes):
+    from sources.antseed import _shared_family_health
+    failing = dict(consecutive_failures=1, last_failure_at=1_000,
+                   latest_error_kind="timeout")
+    health = _CountingHealth({"antseed|glm-5.1@web|seller": dict(failing)})
+    for i in range(unrelated_routes):
+        health[f"antseed|other-{i}|peer{i}"] = dict(failing)
+    _CountingHealth.touched = 0
+    for fam in ("glm-5.1", "glm-5.1@fast"):
+        _shared_family_health(health, "antseed", fam, "seller")
+    return _CountingHealth.touched
+
+
+def test_family_health_work_per_offer_ignores_unrelated_history():
+    counts = {n: _touched_for_fixed_offers(n) for n in (0, 64, 128, 1024)}
+    assert len(set(counts.values())) == 1, counts
+    assert counts[0] <= 2 * 7

@@ -117,58 +117,44 @@ def _base_of_family(family: str) -> str:
     return head if sep and tail in _VARIANT_NAMES else family
 
 
-def _siblings_by_seller(route_health: dict, provider_id: str) -> dict:
-    """{(peer, base family): [(cooldown_end, failed_at, family, state)]} over the
-    failing routes, strongest cooldown first. Built once per sync from the health
-    read; a group holds at most one entry per known variant, so each offer's
-    lookup is constant work however many sellers or offers there are."""
-    out: dict[tuple[str, str], list] = {}
-    for key, state in route_health.items():
-        parts = key.split("|")
-        if len(parts) != 3 or parts[0] != provider_id:
-            continue
-        failed_at = state.get("last_failure_at")
-        if int(state.get("consecutive_failures") or 0) <= 0 \
-                or not isinstance(failed_at, (int, float)):
-            continue
-        out.setdefault((parts[2], _base_of_family(parts[1])), []).append(
-            (_cooldown_until(state), failed_at, parts[1], state))
-    for group in out.values():
-        group.sort(key=lambda e: (e[0], e[1]), reverse=True)
-    return out
-
-
-def _shared_family_health(own: "dict | None", family: str, peer: str,
-                          siblings: dict) -> "dict | None":
+def _shared_family_health(route_health: dict, provider_id: str, family: str,
+                          peer: str) -> "dict | None":
     """One seller's health for `family`, counting its failures under the other
     variants of the same base family (`glm-5.1`, `glm-5.1@fast`, ...), so that
     renaming a service does not shed a record.
+
+    Looks up the base and each known variant directly in `route_health`: a fixed
+    number of dict reads per offer, whatever else the provider's history holds.
 
     The LONGEST cooldown among this route's own streak and the siblings' wins; a
     newer but shorter streak never shortens an active one. A seller that has
     succeeded on this route is proven here: a sibling's `model_unavailable` says
     only that the sibling is not served, and any other sibling failure counts
-    only if newer than that success. Only routes the seller advertises are looked
-    up, so a variant it does not serve is never penalized."""
-    own_failing = own is not None and int(own.get("consecutive_failures") or 0) > 0 \
-        and isinstance(own.get("last_failure_at"), (int, float))
-    best = (_cooldown_until(own), own["last_failure_at"], own) if own_failing else None
+    only if newer than that success. Only routes the seller advertises are
+    looked up, so a variant it does not serve is never penalized."""
+    own = route_health.get(_route_reliability.route_key(provider_id, family, peer))
     own_success = (own or {}).get("last_success_at")
     proven = isinstance(own_success, (int, float))
-    for cooldown_end, failed_at, fam, state in siblings.get(
-            (peer, _base_of_family(family)), ()):
-        if fam == family:
+    best = None
+    base = _base_of_family(family)
+    for fam in (base, *(f"{base}@{v}" for v in sorted(_VARIANT_NAMES))):
+        state = own if fam == family else route_health.get(
+            _route_reliability.route_key(provider_id, fam, peer))
+        failed_at = (state or {}).get("last_failure_at")
+        if not state or int(state.get("consecutive_failures") or 0) <= 0 \
+                or not isinstance(failed_at, (int, float)):
             continue
-        if proven and (failed_at <= own_success
-                       or state.get("latest_error_kind") == "model_unavailable"):
+        if fam != family and proven and (
+                failed_at <= own_success
+                or state.get("latest_error_kind") == "model_unavailable"):
             continue
-        if best is None or (cooldown_end, failed_at) > best[:2]:
-            best = (cooldown_end, failed_at, state)
-        break  # sorted strongest first: the first qualifying sibling is the best
-    if best is None or best[2] is own:
+        rank = (_cooldown_until(state), failed_at)
+        if best is None or rank > best[0]:
+            best = (rank, state)
+    if best is None or best[1] is own:
         return own
     return {**(own or {}),
-            **{k: best[2].get(k) for k in ("consecutive_failures", "last_failure_at",
+            **{k: best[1].get(k) for k in ("consecutive_failures", "last_failure_at",
                                            "latest_error_kind", "latest_http_status")}}
 
 
@@ -919,7 +905,6 @@ class AntSeedSource:
             provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
         route_health = durable_health.get("routes") or {}
         peer_health = durable_health.get("peers") or {}
-        failing_siblings = _siblings_by_seller(route_health, provider_id)
         ratios = self._price_ratios()
         # unbound wire name -> the distinct peers selling it (the curation queue)
         unbound: dict[str, set[str]] = {}
@@ -970,9 +955,8 @@ class AntSeedSource:
                 uncurated += 1
                 unbound.setdefault(row["service"], set()).add(row["peer_id"])
             family = bound["family"]
-            rkey = _route_reliability.route_key(provider_id, family, row["peer_id"])
             rhealth = _shared_family_health(
-                route_health.get(rkey), family, row["peer_id"], failing_siblings)
+                route_health, provider_id, family, row["peer_id"])
             phealth = peer_health.get(row["peer_id"])
             route_until = _cooldown_until(rhealth)
             peer_until = _cooldown_until(phealth, peer=True)
