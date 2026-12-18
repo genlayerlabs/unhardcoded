@@ -1398,3 +1398,32 @@ def test_the_scopes_monthly_limit_alone_does_not_hide_the_other_limits(host_stor
     with store._get_pool().connection() as conn:
         assert conn.execute("SELECT count(*) FROM subject_budget_reservations WHERE id='held'").fetchone()[0] == 1
     assert Decimal(store.shared_budget_account(81, "common")["committed_usd"]) == 0
+
+
+def test_model_verification_runs_on_route_writer(host_store_clean, monkeypatch):
+    import threading
+    import seller_verification
+    from llm_router_host import _fold_route_outcome
+
+    store = host_store_clean
+    monkeypatch.setattr(store, "_SYNC_WRITES", False)
+    workers = []
+
+    class Encoder:
+        def encode_ordinary(self, text):
+            workers.append(threading.get_ident())
+            return range(100)
+
+    monkeypatch.setattr(seller_verification, "_encoding", lambda: Encoder())
+    req = {"provider_id": "antseed", "offer": {
+        "peer_id": "peer", "model_family": "gpt-5.5", "wire_model_id": "gpt-5.5",
+        "seller_prices": {"in": 1}}}
+    for count in (100, 170):
+        _fold_route_outcome(req, {"ok": True, "response": {
+            "raw_model": "gpt-5.5", "text": "visible " * 100, "tokens_out": count}})
+    store._write_q.join()
+    assert len(workers) == 2 and threading.get_ident() not in workers
+    health = store.marketplace_route_health("antseed")
+    route = health["routes"]["antseed|gpt-5.5|peer"]
+    assert route["model_matches"] == route["model_mismatches"] == 1
+    assert "model_mismatches" not in health["peers"]["peer"]

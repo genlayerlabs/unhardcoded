@@ -845,6 +845,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             via = (r.get("tradable_via") or [None])[0]
             return {
                 "source": "antseed",
+                "model_verification": r.get("model_verification"),
                 "seller": f"peer {str(r.get('seller') or '')[:8]}",
                 "wire_model_id": r.get("wire_model_id"),
                 "price_in": r.get("price_in"),

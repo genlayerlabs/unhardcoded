@@ -38,15 +38,43 @@ families as everyone else (`minimax-m2.7`, `claude-*`, `qwen3-235b-a22b`, …),
 so each offer inherits that family's OpenRouter benchmark from `model_meta.lua`
 exactly like an OpenRouter offer of the same family. AntSeed is therefore a
 `marketplace` tier that **competes head-to-head on benchmark + price** (and,
-being cheaper, often wins) — *not* a quality-blind fallback. The only signal
-OpenRouter's per-model benchmark can't give you about an AntSeed peer is its
-latency/reliability for that model; that is learned from your own call history
-(the EMA). Services that don't map to a curated family are still exposed (under
-their raw wire name) and score on price + learned latency alone.
+being cheaper, often wins) — *not* a quality-blind fallback. The router learns latency, reliability and
+model consistency from its own calls. Uncurated services remain visible
+under their raw wire names.
 
 The host pins the policy-selected peer per request via `x-antseed-pin-peer`
 (the browse-mode buyer disables auto-selection), keeping peer choice inside
 Σ_pol rather than an opaque buyer-side router.
+
+### Seller model verification
+
+The AntSeed rows in `/x/market` expose `model_verification` by buyer provider.
+The router uses up to 64 attempts per seller and family in the last 24 hours.
+Two mismatches exclude that route (trust 0). Two matches without mismatches
+earn trust 1. Other routes remain unexplored (null) and carry twice the
+ranking risk of a matching seller. Evidence expires with the window.
+
+A conflicting response model ID counts as a mismatch. Echoing the advertised
+name earns no trust. For GPT-4o, GPT-4.1, GPT-5 and GPT-6 families we assume
+the o200k_base tokenizer. For plain completions up to 4096 characters and at
+least 64 local tokens, a reported count within 3% (minimum tolerance two
+tokens) counts as a match. A difference over 15% counts as a mismatch.
+Tool and reasoning responses skip this count check.
+
+This passive check costs zero per UTC day. It makes no extra calls and
+stores only a nullable verdict alongside existing route observations.
+Shared tokenizers and fabricated metadata can hide substitutions. Different
+tokenizers or deployment aliases can cause false mismatches.
+
+The router image includes the tokenizer cache. For a local Python install,
+prepare it once before starting the router in the same environment.
+
+```sh
+export TIKTOKEN_CACHE_DIR="$HOME/.cache/tiktoken"
+python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
+```
+
+Without a prewarmed cache the router only checks response model IDs.
 
 ### Local dev wallet (testing)
 
