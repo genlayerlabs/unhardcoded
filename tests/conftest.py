@@ -70,6 +70,17 @@ def require_host_store():
     return host_store
 
 
+@pytest.fixture(autouse=True)
+def openrouter_reference_isolated(monkeypatch):
+    """No tenant request reaches the real OpenRouter listing for reference prices,
+    and no test leaks published reference prices into the next."""
+    import sources.openrouter
+    import tenant_providers
+    monkeypatch.setattr(sources.openrouter, "_reference_rates", {})
+    monkeypatch.setattr(tenant_providers, "_openrouter_warm", None)
+    monkeypatch.setattr(tenant_providers, "_warm_openrouter_reference", lambda _catalog: None)
+
+
 @pytest.fixture
 def host_store_clean():
     """Truncate the operational store before the test (isolation against the

@@ -1,5 +1,6 @@
 """BYO OpenRouter: the whole live catalog, discovered on demand without operator refreshers."""
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -23,8 +24,12 @@ MODELS = [
 ]
 
 
+_warm_openrouter_reference = tp._warm_openrouter_reference
+
+
 @pytest.fixture
-def base(host_store_clean):
+def base(host_store_clean, monkeypatch):
+    monkeypatch.setattr(tp, "_warm_openrouter_reference", _warm_openrouter_reference)
     tp._cache.clear()
     tp._openrouter_public.update(at=0.0, value=None, failed_at=None)
     host = LLMRouterHost(ROOT/'core/router.lua', ROOT/'tests/fixtures/openrouter_byo.lua',
@@ -92,11 +97,34 @@ def test_listing_is_shared_across_tenants_and_fetched_once_per_ttl(base, openrou
     assert [p for p in openrouter["paths"] if p.endswith("/models")] == ["/api/v1/models"]
 
 
-def test_without_openrouter_key_nothing_is_fetched_and_operator_discovery_is_not_used(base, openrouter):
+def test_without_openrouter_key_only_reference_prices_are_fetched(base, openrouter):
+    import sources.openrouter as sor
     child = tenant(base, 1, key=None)
-    asyncio.run(tp.prepare(child))
-    assert openrouter["paths"] == []
+
+    async def run():
+        await tp.prepare(child)
+        await tp._openrouter_warm
+    asyncio.run(run())
+    assert [p for p in openrouter["paths"] if p.endswith("/models")] == ["/api/v1/models"]
     assert choices(child) == []
+    assert sor.reference_origin() == "public"
+    assert sor.reference_rates("brand-new-model") == (Decimal("0.1"), Decimal("0.4"))
+
+
+def test_a_recent_failure_starts_no_reference_refresh(base, openrouter, monkeypatch):
+    import time
+    monkeypatch.setitem(tp._openrouter_public, "failed_at", time.monotonic())
+    asyncio.run(tp.prepare(tenant(base, 1, key=None)))
+    assert openrouter["paths"] == []
+    assert tp._openrouter_warm is None
+
+
+def test_operator_reference_prices_skip_the_public_fetch(base, openrouter, monkeypatch):
+    import sources.openrouter as sor
+    monkeypatch.setattr(sor, "_reference_rates", {"operator": {}})
+    asyncio.run(tp.prepare(tenant(base, 1, key=None)))
+    assert openrouter["paths"] == []
+    assert tp._openrouter_warm is None
 
 
 def test_failure_reports_error_and_never_falls_back_to_operator(base, openrouter):
@@ -175,6 +203,8 @@ def test_batch_endpoints_are_not_offered_and_prices_are_rounded(base, openrouter
 def test_managed_openrouter_uses_operator_discovery(base, openrouter, monkeypatch):
     monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'openrouter_market')
     base.set_env('OPENROUTER_API_KEY', 'sk-or-operator')
+    import sources.openrouter as sor
+    monkeypatch.setattr(sor, "_reference_rates", {"operator": {}})  # the operator source's refresh
     child = base.for_tenant(7, {}, ['openrouter_market'], project_id=4, environment_id=9)
 
     asyncio.run(tp.prepare(child))

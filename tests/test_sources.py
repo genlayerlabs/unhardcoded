@@ -386,12 +386,51 @@ def test_openrouter_reference_rates_follow_the_latest_refresh(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(s.pricing())
     assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
-    # a tenant's catalog refresh, which skips endpoint availability, leaves it too
-    tenant = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+    # the public keyless listing, which skips endpoint availability, never overrides it
+    public = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
                                          client=FakeClient({"/models": FakeResponse(200, {"data": []})}),
-                                         endpoint_details=False, publish_reference=False)
-    asyncio.run(tenant.pricing())
+                                         endpoint_details=False, reference_origin="public")
+    asyncio.run(public.pricing())
     assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
+    assert openrouter.reference_origin() == "operator"
+
+
+def test_openrouter_public_listing_publishes_reference_rates_without_an_operator(monkeypatch):
+    import sources.openrouter as openrouter
+    from decimal import Decimal
+    monkeypatch.setattr(openrouter, "_reference_rates", {})
+    listing = {"data": [{"id": "openai/gpt-5.5", "pricing": {"prompt": "0.000005", "completion": "0.00003"}}]}
+    public = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+                                         client=FakeClient({"/models": FakeResponse(200, listing)}),
+                                         endpoint_details=False, reference_origin="public")
+    # a source without an origin publishes nothing
+    silent = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+                                         client=FakeClient({"/models": FakeResponse(200, listing)}),
+                                         endpoint_details=False, reference_origin=None)
+    asyncio.run(silent.pricing())
+    assert openrouter.reference_origin() is None
+    assert openrouter.reference_rates("gpt-5.5") is None
+    asyncio.run(public.pricing())
+    assert openrouter.reference_origin() == "public"
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
+    # the operator source, once it refreshes, takes over from the public listing
+    operator_listing = {"data": [
+        {"id": "openai/gpt-5.5", "pricing": {"prompt": "0.000004", "completion": "0.00002"},
+         "links": {"details": "/models/openai/gpt-5.5/endpoints"}},
+        {"id": "lab/retired", "pricing": {"prompt": "0.000001", "completion": "0.000001"},
+         "links": {"details": "/models/lab/retired/endpoints"}},
+    ]}
+    s = _or_source({
+        "/models/openai/gpt-5.5/endpoints": FakeResponse(200, {"data": {"endpoints": [{"status": 0}]}}),
+        "/models/lab/retired/endpoints": FakeResponse(200, {"data": {"endpoints": [{"status": 1}]}}),
+        "/models": FakeResponse(200, operator_listing),
+    })
+    asyncio.run(s.pricing())
+    assert openrouter.reference_origin() == "operator"
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(4), Decimal(20))
+    assert openrouter.reference_rates("retired") is None
+    asyncio.run(public.pricing())
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(4), Decimal(20))
 
 
 def test_openrouter_discovery_rejects_negative_priced_models():
