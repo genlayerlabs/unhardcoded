@@ -386,12 +386,51 @@ def test_openrouter_reference_rates_follow_the_latest_refresh(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(s.pricing())
     assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
-    # a tenant's catalog refresh, which skips endpoint availability, leaves it too
-    tenant = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+    # the public keyless listing, which skips endpoint availability, never overrides it
+    public = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
                                          client=FakeClient({"/models": FakeResponse(200, {"data": []})}),
-                                         endpoint_details=False, publish_reference=False)
-    asyncio.run(tenant.pricing())
+                                         endpoint_details=False, reference_origin="public")
+    asyncio.run(public.pricing())
     assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
+    assert openrouter.reference_origin() == "operator"
+
+
+def test_openrouter_public_listing_publishes_reference_rates_without_an_operator(monkeypatch):
+    import sources.openrouter as openrouter
+    from decimal import Decimal
+    monkeypatch.setattr(openrouter, "_reference_rates", {})
+    listing = {"data": [{"id": "openai/gpt-5.5", "pricing": {"prompt": "0.000005", "completion": "0.00003"}}]}
+    public = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+                                         client=FakeClient({"/models": FakeResponse(200, listing)}),
+                                         endpoint_details=False, reference_origin="public")
+    # a source without an origin publishes nothing
+    silent = openrouter.OpenRouterSource(CATALOG, env_get=lambda _key: None, route_stats=lambda: {},
+                                         client=FakeClient({"/models": FakeResponse(200, listing)}),
+                                         endpoint_details=False, reference_origin=None)
+    asyncio.run(silent.pricing())
+    assert openrouter.reference_origin() is None
+    assert openrouter.reference_rates("gpt-5.5") is None
+    asyncio.run(public.pricing())
+    assert openrouter.reference_origin() == "public"
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(5), Decimal(30))
+    # the operator source, once it refreshes, takes over from the public listing
+    operator_listing = {"data": [
+        {"id": "openai/gpt-5.5", "pricing": {"prompt": "0.000004", "completion": "0.00002"},
+         "links": {"details": "/models/openai/gpt-5.5/endpoints"}},
+        {"id": "lab/retired", "pricing": {"prompt": "0.000001", "completion": "0.000001"},
+         "links": {"details": "/models/lab/retired/endpoints"}},
+    ]}
+    s = _or_source({
+        "/models/openai/gpt-5.5/endpoints": FakeResponse(200, {"data": {"endpoints": [{"status": 0}]}}),
+        "/models/lab/retired/endpoints": FakeResponse(200, {"data": {"endpoints": [{"status": 1}]}}),
+        "/models": FakeResponse(200, operator_listing),
+    })
+    asyncio.run(s.pricing())
+    assert openrouter.reference_origin() == "operator"
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(4), Decimal(20))
+    assert openrouter.reference_rates("retired") is None
+    asyncio.run(public.pricing())
+    assert openrouter.reference_rates("gpt-5.5") == (Decimal(4), Decimal(20))
 
 
 def test_openrouter_discovery_rejects_negative_priced_models():
@@ -1518,6 +1557,109 @@ def test_offers_suppressed_when_escrow_cannot_cover_one_channel_reserve(tmp_path
     assert stats["suppressed_no_funds"] == 1
     assert stats["deposits_available"] == 0.231
     assert stats["offers"] == 0
+
+
+_OPEN_PEER = "0329c5d3920e301740f78d6e17b8d1a11cca9b2c"
+_OTHER_PEER = "1d90f467689d499dc435e5744b4613c3203eb0aa"
+
+
+def _channel(peer, signed_micro_usdc, status="active", age_s=60, channel="0x1", day_offset=0,
+             opened_at=1, polled_age_s=30):
+    import host_store
+    from datetime import datetime, timedelta, timezone
+    polled_at = None if polled_age_s is None else int((time.time() - polled_age_s) * 1000)
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_channels VALUES (%s, %s, %s, %s, NULL, %s, %s, %s, %s)",
+                     (f"{peer} {channel}", datetime.now(timezone.utc).date() - timedelta(days=day_offset),
+                      peer, signed_micro_usdc, status, int((time.time() - age_s) * 1000),
+                      opened_at, polled_at))
+
+
+def test_below_the_tourniquet_sellers_with_funded_open_channels_stay_offered(tmp_path):
+    # Prod: 9 USDC locked in 9 open channels, 0.9 free. Calls on an open channel
+    # are paid from its reserve, so only sellers needing a new channel must go.
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 400_000)
+    offers = s.offers_sync("antseed_cheap")
+    assert offers and {o["peer_id"] for o in offers} == {_OPEN_PEER}
+    assert all(o["channel_funded"] is True and o["channel_headroom_micro_usdc"] == 600_000 for o in offers)
+    stats = s.snapshot_stats()
+    assert stats["suppressed"] is True and stats["suppressed_no_funds"] == 1
+    assert stats["funded_channel_sellers"] == 1
+    assert stats["offers"] == len(offers)
+
+
+@pytest.mark.parametrize("channels", [
+    # less than two requests left: the signed total lags spend by a poll
+    [dict(signed_micro_usdc=500_000)],
+    [dict(status="settled")],
+    [dict(status="timeout")],
+    [dict(age_s=2 * 86400, day_offset=2)],                     # idle past the bound
+    [dict(polled_age_s=3600)],                                 # the sidecar stopped writing it
+    [dict(polled_age_s=None)],                                 # written before the heartbeat existed
+    # the channel's newest row is what counts
+    [dict(age_s=3600, day_offset=1), dict(status="settled")],
+    # so is the peer's newest channel, the one the buyer pays through
+    [dict(channel="0x1", opened_at=1), dict(channel="0x2", opened_at=2, signed_micro_usdc=900_000)],
+    [dict(channel="0x1", opened_at=1), dict(channel="0x2", opened_at=2, status="settled")],
+])
+def test_below_the_tourniquet_unusable_channels_keep_the_seller_hidden(tmp_path, channels):
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    for kwargs in channels:
+        _channel(_OPEN_PEER, **{"signed_micro_usdc": 100_000, **kwargs})
+    assert s.offers_sync("antseed_cheap") == []
+    stats = s.snapshot_stats()
+    assert stats["suppressed"] is True and stats["funded_channel_sellers"] == 0
+
+
+def test_below_the_tourniquet_a_store_error_hides_every_seller(tmp_path, monkeypatch):
+    import host_store
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000)
+    monkeypatch.setattr(host_store, "funded_channel_peers", lambda *_a: None)
+    assert s.offers_sync("antseed_cheap") == []
+    assert s.snapshot_stats()["suppressed"] is True
+
+
+def test_a_drained_channel_drops_its_seller_until_a_read_shows_more_headroom(tmp_path):
+    import host_store
+    import sources.antseed as antseed
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000)
+    _channel(_OTHER_PEER, 100_000)
+    assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OPEN_PEER, _OTHER_PEER}
+    antseed.channel_drained(_OPEN_PEER, 900_000)
+    # immediately, though the 15 s channel cache still holds the old read
+    assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OTHER_PEER}
+    s._funded_expire = 0
+    assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OTHER_PEER}
+    # a new channel to that seller has more headroom: it is back
+    _channel(_OPEN_PEER, 0, channel="0x2", opened_at=2)
+    s._funded_expire = 0
+    assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OPEN_PEER, _OTHER_PEER}
+    assert host_store.funded_channel_peers(antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000)[_OPEN_PEER] \
+        == 1_000_000
+
+
+def test_above_the_tourniquet_channels_change_nothing(tmp_path):
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="5")
+    _channel(_OPEN_PEER, 100_000)
+    offers = s.offers_sync("antseed_cheap")
+    assert {o["peer_id"] for o in offers} == {_OPEN_PEER, _OTHER_PEER}
+    assert not any("channel_funded" in o for o in offers)
+    assert s.snapshot_stats()["suppressed"] is False
+
+
+def test_funded_channels_are_read_once_per_tick(tmp_path, monkeypatch):
+    import host_store
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000)
+    _channel(_OTHER_PEER, 100_000)
+    reads = []
+    real = host_store.funded_channel_peers
+    monkeypatch.setattr(host_store, "funded_channel_peers", lambda *a, **k: reads.append(1) or real(*a, **k))
+    assert len({o["peer_id"] for o in s.offers_sync("antseed_cheap")}) == 2
+    assert len(reads) == 1
 
 
 def test_offers_still_served_just_above_the_tourniquet(tmp_path):

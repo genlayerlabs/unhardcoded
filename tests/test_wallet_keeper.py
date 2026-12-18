@@ -1150,6 +1150,24 @@ def test_a_tourniquet_armed_escrow_IS_evidence_of_a_wedge():
     assert k.ops == ["reclaim/scan", "reclaim/request-close"]
 
 
+def test_an_armed_tourniquet_with_a_funded_open_channel_is_a_wedge_only_without_successes():
+    # offers_sync still offers that seller: its channel is working capital while
+    # it serves calls, and stranded money once nobody succeeds through it
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, 'peerA', 100000, NULL,"
+                     " 'active', %(now)s, 1, %(now)s)", {"now": int(time.time() * 1000)})
+    k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
+    assert k._wedged(PID, _knobs(), available=0.23) is True
+    seed_route_obs(PID, "qwen3", "peerA", ok=True, n=1)
+    assert k._wedged(PID, _knobs(), available=0.23) is False
+    assert _run(k._maybe_reclaim(PID, _knobs(), 0.23, 15.63)) == "not_wedged"
+    assert k.ops == []
+    # a drained channel is no working capital, whatever it served before
+    from sources.antseed import channel_drained
+    channel_drained("peerA", 900_000)
+    assert k._wedged(PID, _knobs(), available=0.23) is True
+
+
 def test_reclaim_still_fires_once_a_topup_has_lifted_the_escrow():
     """H-1's second half. Top-up has no wedged requirement, so it deposits $5 and
     `available` rises above the trigger — after which a shortness-only test

@@ -112,6 +112,10 @@
           "description": "Cap tools. Defaults to false when absent."
         },
         {
+          "const": "channel_funded",
+          "description": "Channel funded. Defaults to false when absent."
+        },
+        {
           "const": "disabled",
           "description": "Disabled. Defaults to false when absent."
         },

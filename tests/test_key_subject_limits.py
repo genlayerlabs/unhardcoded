@@ -1133,7 +1133,7 @@ def test_export_carries_the_openrouter_reference_cost(
     from shim import _build_x_router
 
     monkeypatch.setattr(openrouter, "_reference_rates",
-                        {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))})
+                        {"public": {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))}})
     metadata = _build_x_router({
         "chosen": {"provider_id": "antseed", "model_family": family, "price_in": 0.05, "price_out": 0.2},
         "response": {"tokens_in": 1000, "tokens_cached": 200, "tokens_out": 500},
