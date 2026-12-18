@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { channelRows, activeReserves, deadlineMs, safeError } = require('./write-channels.js');
+const { channelRows, activeReserves, deadlineMs, safeError, readCursor, writeCursor, MAX_CHAIN_READS } = require('./write-channels.js');
 
 test('one row per channel on the UTC day of its last change, stamped with the write time', () => {
   const updatedAt = Date.parse('2026-12-17T23:59:59.999Z');
@@ -86,16 +86,32 @@ test('channels past their deadline are not read', async () => {
   assert.deepEqual(asked.sort(), ['0xb', '0xc']);
 });
 
-test('unresolved channels take turns: a funded one behind 20 zero deposits is read within a few polls', async () => {
-  const dump = Array.from({ length: 25 }, (_, i) => ({ sessionId: `0x${String(i).padStart(2, '0')}`, status: 'active' }));
-  const funded = '0x24';
-  const asked = new Set();
-  const read = async (id) => { asked.add(id); return id === funded ? '1000000' : '0'; };
-  let reserves;
-  for (let poll = 0, now = 1_800_000_000_000; poll < 5; poll++, now += 60_000) {
-    reserves = await activeReserves(dump, new Map(), read, now);
-    if (reserves.has(funded)) break;
+test('unresolved channels take turns: a funded one behind 20 zero deposits is read at any poll interval', async () => {
+  for (const count of [25, 40, 41, 60]) {
+    for (const intervalMs of [60_000, 120_000, 121_000, 7_000]) {
+      const dump = Array.from({ length: count }, (_, i) => ({ sessionId: `0x${String(i).padStart(2, '0')}`, status: 'active' }));
+      const funded = dump[count - 1].sessionId;
+      const asked = new Set();
+      const read = async (id) => { asked.add(id); return id === funded ? '1000000' : '0'; };
+      let cursor = 0, reserves, polls = 0;
+      for (let now = 1_800_000_000_000; polls < 4; polls++, now += intervalMs) {
+        reserves = await activeReserves(dump, new Map(), read, now, cursor);
+        cursor += MAX_CHAIN_READS;                    // once per poll, as main() does
+        if (reserves.has(funded)) break;
+      }
+      assert.equal(reserves.get(funded), '1000000', `${count} channels every ${intervalMs} ms`);
+      assert.ok(asked.size <= 4 * MAX_CHAIN_READS);
+    }
   }
-  assert.equal(reserves.get(funded), '1000000');
-  assert.equal(asked.size, 25);
+});
+
+test('the cursor survives between writer runs and a bad file starts over', () => {
+  const path = require('node:path').join(require('node:os').tmpdir(), `cursor-${process.pid}`);
+  try {
+    assert.equal(readCursor(path), 0);
+    writeCursor(40, path);
+    assert.equal(readCursor(path), 40);
+    require('node:fs').writeFileSync(path, 'junk');
+    assert.equal(readCursor(path), 0);
+  } finally { require('node:fs').rmSync(path, { force: true }); }
 });

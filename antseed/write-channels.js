@@ -76,14 +76,15 @@ async function chainReserveReader() {
 // a deposit of zero is not yet confirmed: it is read again at a later poll. At most
 // MAX_CHAIN_READS channels are read per poll, those past their deadline not at all,
 // and the unresolved ones take turns: each poll reads the next window of them, by
-// the minute, in a fixed order, so that channels that stay unresolved cannot keep
-// the ones behind them from being read.
-async function activeReserves(dump, known, readReserve, now = Date.now()) {
+// the cursor, which moves on once per poll whatever the poll interval, in a fixed
+// order, so that channels that stay unresolved cannot keep the ones behind them from
+// being read.
+async function activeReserves(dump, known, readReserve, now = Date.now(), cursor = 0) {
   const reserves = new Map([...known].filter(([, reserve]) => BigInt(reserve) > 0n));
   const open = dump.filter(c => c.status === 'active' && !reserves.has(c.sessionId)
     && !expired(c, now)).map(c => c.sessionId).sort();
   if (!open.length) return reserves;
-  const start = (Math.floor(now / 60000) * MAX_CHAIN_READS) % open.length;
+  const start = cursor % open.length;
   const missing = [...open.slice(start), ...open.slice(0, start)].slice(0, MAX_CHAIN_READS);
   let read;
   try { read = readReserve ?? await chainReserveReader(); }
@@ -96,6 +97,22 @@ async function activeReserves(dump, known, readReserve, now = Date.now()) {
     catch (e) { process.stderr.write(`write-channels: reserve of ${id}: ${safeError(e)}\n`); }
   }
   return reserves;
+}
+
+// The cursor outlives the writer, which runs once per poll: a file in the sidecar's
+// scratch directory. Without it (unreadable, or a new container) the windows start over.
+const CURSOR_PATH = () => process.env.ANTSEED_CHANNEL_CURSOR
+  || require('node:path').join(process.env.ANTSEED_MARKET_DIR || '/market', '.channels.cursor');
+
+function readCursor(path = CURSOR_PATH()) {
+  try {
+    const n = Number.parseInt(require('node:fs').readFileSync(path, 'utf8'), 10);
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  } catch { return 0; }
+}
+
+function writeCursor(cursor, path = CURSOR_PATH()) {
+  try { require('node:fs').writeFileSync(path, String(cursor % 1_000_000)); } catch { /* start over next poll */ }
 }
 
 async function main() {
@@ -113,7 +130,9 @@ async function main() {
     const ids = dump.filter(c => c.status === 'active').map(c => c.sessionId);
     const known = new Map((await client.query(KNOWN_RESERVES, [ids])).rows
       .map(r => [r.channel_id, String(r.reserve_micro_usdc)]));
-    const reserves = await activeReserves(dump, known);
+    const cursor = readCursor();
+    const reserves = await activeReserves(dump, known, undefined, Date.now(), cursor);
+    writeCursor(cursor + MAX_CHAIN_READS);
     const rows = channelRows(dump, Date.now(), process.env.ANTSEED_BUYER_PID || 'antseed', reserves);
     for (const row of rows) await client.query(UPSERT_SELLER_CHANNEL, row);
   } catch (e) {
@@ -124,5 +143,5 @@ async function main() {
   }
 }
 
-module.exports = { UPSERT_SELLER_CHANNEL, channelRows, activeReserves, deadlineMs, safeError, chainReserveReader };
+module.exports = { UPSERT_SELLER_CHANNEL, channelRows, activeReserves, deadlineMs, safeError, chainReserveReader, readCursor, writeCursor, MAX_CHAIN_READS };
 if (require.main === module) main();
