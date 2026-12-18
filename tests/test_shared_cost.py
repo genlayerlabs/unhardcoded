@@ -244,14 +244,15 @@ async def test_parallel_guarded_automatic_marketplace_admission(
         # counted once in the key's monthly spend.
         key = host_store_clean.subject_budgets(42, month, ["k:1"])[0]
         assert key["spent_usd"] == pytest.approx(float(Decimal(expected_charge) * 2 + Decimal(".01") * 2))
-        if "market" not in expected_calls:
-            # No failed attempt: what the downstream debit takes (the winning inference) is what
-            # the scope was charged.
-            monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
-            rows = [row for row in host_store_clean.usage_export("team", now=time.time() + 3600)["rows"]
-                    if row["status"] == 200]
-            assert [row["decision_credential_origin"] for row in rows] == ["tenant"] * 2
-            assert sum(Decimal(str(row["winning_inference_cost_usd"])) for row in rows) == Decimal(expected_charge) * 2
+        # What the downstream debit takes is what the scope was charged, with or without a failed
+        # managed attempt: a managed outcome is debited its whole charge, never above its hold.
+        monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+        rows = [row for row in host_store_clean.usage_export("team", now=time.time() + 3600)["rows"]
+                if row["status"] == 200]
+        assert [row["decision_credential_origin"] for row in rows] == ["tenant"] * 2
+        assert [row["settlement"] for row in rows] == ["managed"] * 2
+        debit = sum(min(Decimal(row["admission_charge_usd"]), Decimal(row["admission_hold_usd"])) for row in rows)
+        assert debit == Decimal(expected_charge) * 2 == Decimal(str(scope["spent_usd"]))
 
 
 @pytest.mark.asyncio

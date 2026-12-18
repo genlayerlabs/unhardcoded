@@ -1370,6 +1370,42 @@ def test_shared_allowance_cancel_during_admission_releases_late_commit(monkeypat
     assert _live_reservations() == 0
 
 
+def test_cancel_during_admission_releases_monthly_holds_after_a_shared_refusal(monkeypatch):
+    import threading
+    require_host_store()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")
+    upstream = _saas(monkeypatch, limits={"shared_allowance": ALLOWANCE, "monthly_budget_usd": Decimal("0.05")},
+                     key={"id": 1, "subject": "g:7"})
+    client = TestClient(auth_proxy.app)
+    _set_allowance(client, "0")   # empty: the scope refuses, the group limit is held for own keys
+    real = host_store.reserve_scoped_budget
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(host_store, "reserve_scoped_budget", slow)
+
+    async def run():
+        task = asyncio.ensure_future(auth_proxy.proxy("v1/chat/completions", _request()))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()   # the transaction commits after the request unwound
+        for _ in range(200):
+            if auth_proxy._pending_settles:
+                break
+            await asyncio.sleep(0.05)
+    asyncio.run(run())
+    auth_proxy.drain_settles()
+    assert upstream.requests == []
+    assert _live_reservations() == 0
+    assert _budget("g:7")["reserved_usd"] == 0
+
+
 def test_shared_allowance_composes_with_key_limit(monkeypatch):
     require_host_store()
     monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "test-secret")

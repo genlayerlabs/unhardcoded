@@ -4496,7 +4496,10 @@ async def proxy(path: str, request: Request) -> Response:
                     if done.cancelled() or done.exception() is not None:
                         return
                     result = done.result()
-                    if result[1] and result[0] is None:
+                    # A shared refusal can still have held the key's and the monthly limits for an
+                    # own-key call (nothing says so in the result), so release whatever the call
+                    # holds; settling a reservation that holds nothing is a no-op.
+                    if result[1]:
                         _submit_settle(reservation["id"], 0.0, caller)
                 task.add_done_callback(release)
                 raise
@@ -4732,12 +4735,17 @@ async def proxy(path: str, request: Request) -> Response:
                     else:
                         outcome = "unmeasured"
                 usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
-            elif shared_budget and reservation and consume_slot and attempted_charge:
-                if (usage_cost_details or {}).get("credential_origin") == "tenant" and provider:
+            elif shared_budget and reservation and consume_slot and provider:
+                origin = (usage_cost_details or {}).get("credential_origin")
+                if origin == "tenant" and attempted_charge:
                     # Without a fallback amount, an own key that serves after a failed managed attempt
                     # still owes that attempt's cost.
                     shared_charge = min(attempted_charge, admission_hold)
                     usage_cost_details = {**usage_cost_details, "settlement": "tenant_fallback"}
+                elif origin == "managed" and shared_charge is not None:
+                    # What the router's managed providers charged for the whole call, failed
+                    # attempts included, is what the scope pays: say so in a recognized outcome.
+                    usage_cost_details = {**usage_cost_details, "settlement": "managed"}
             if ledger_settled:
                 usage_cost_details = {**(usage_cost_details or {}), "ledger_settled": True}
             if published_route:
@@ -4791,11 +4799,17 @@ async def proxy(path: str, request: Request) -> Response:
                     # count what the call spent, an own key's cost included; the shared scope pays
                     # only what managed providers charged.
                     spent = shared_charge
-                    if (tenant_fallback is None and upstream_started and settled_cost is not None
-                            and (usage_cost_details or {}).get("credential_origin") == "tenant"):
+                    details = usage_cost_details or {}
+                    if (tenant_fallback is None and upstream_started
+                            and details.get("credential_origin") == "tenant"):
                         # The call's total holds its decision leg and its winning attempt; the managed
-                        # attempts that failed come on top. Each leg counts once.
-                        spent = attempted_charge + (decimal_amount(settled_cost) or Decimal(0))
+                        # attempts that failed come on top. Each leg counts once. Without a total (a
+                        # failed attempt leaves it unknown) the known legs are added.
+                        total = decimal_amount(settled_cost) if settled_cost is not None else None
+                        if total is None and (winner := decimal_amount(winning_inference_cost_usd)) is not None:
+                            total = winner + (decimal_amount(details.get("decision_cost_usd")) or Decimal(0))
+                        if total is not None:
+                            spent = attempted_charge + total
                     elif (tenant_fallback is None and upstream_started and shared_charge is not None
                           and (usage_cost_details or {}).get("decision_credential_origin") == "tenant"):
                         # A managed answer after a decision the tenant paid for: both count monthly.

@@ -13,9 +13,11 @@ from decimal import Decimal
 
 import pytest
 
+import shared_cost
 from tests.test_credit_allowance import (  # noqa: F401
     ALLOWANCE, CAPS, OWN_DECISION, OWN_KEY, _clean, _nested, _post, _put_shared, _Upstream, client, committed, reply)
 from tests.test_nested_budgets import _everywhere, _spent
+from tests.test_key_subject_limits import _budget
 
 
 @pytest.mark.parametrize("make,capped,scope", [
@@ -107,3 +109,25 @@ def test_an_empty_scope_holds_the_monthly_limits_before_dispatching(monkeypatch,
     assert _post(client).status_code == 200
     assert _post(client).json()["error"]["code"] == "organization_budget_exhausted"
     assert len(up.dispatched) == 1
+
+
+def test_an_own_winner_after_a_failed_managed_attempt_counts_every_known_leg_monthly(monkeypatch, client):
+    """A tenant-paid decision (0.01), a failed managed attempt (0.02) and an own-key winner (0.02): the
+    aggregate is unknown, the legs are not. The scope pays the failed attempt only."""
+    from tests.test_nested_budgets import SHARED
+    from tests.test_key_subject_limits import _set_allowance
+
+    def answer():
+        response = reply(cost_usd=None, cost_basis="unknown_total", credential_origin="tenant",
+                         winning_inference_cost_usd=0.02, winning_inference_cost_basis="reported",
+                         decision_cost_usd=0.01, decision_credential_origin="tenant")()
+        response.headers[shared_cost.CHARGE_HEADER] = "0.02"
+        return response
+    _nested(monkeypatch, {"organization": "5"}, shared_budget=SHARED, upstream=_Upstream(answer, own_keys=True))
+    _set_allowance(client, "1")
+    for _ in range(2):
+        assert _post(client).status_code == 200
+    import auth_proxy as proxy
+    proxy.drain_settles()
+    assert _budget("o:5")["spent_usd"] == pytest.approx(0.10)
+    assert _budget("s:team")["spent_usd"] == pytest.approx(0.04)
