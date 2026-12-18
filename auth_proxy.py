@@ -4639,6 +4639,7 @@ async def proxy(path: str, request: Request) -> Response:
     upstream_error = False
     shared_charge = None
     attempted_charge = Decimal(0)  # what the router's managed attempts cost, as it reported
+    failed_charge = None  # the same, when no provider served the call
 
     status = 502
     provider = None
@@ -4704,7 +4705,7 @@ async def proxy(path: str, request: Request) -> Response:
         _estimate_cost(output_bytes, None if unpriced else "{},{}".format(*rates), "estimated_usage")
 
     def _finish():
-        nonlocal capacity_released, decision_trace, shared_charge, usage_cost_details
+        nonlocal capacity_released, decision_trace, shared_charge, usage_cost_details, failed_charge
         if capacity_released:
             return
         capacity_released = True
@@ -4746,6 +4747,11 @@ async def proxy(path: str, request: Request) -> Response:
                     # What the router's managed providers charged for the whole call, failed
                     # attempts included, is what the scope pays: say so in a recognized outcome.
                     usage_cost_details = {**usage_cost_details, "settlement": "managed"}
+            elif shared_budget and reservation and tenant_fallback is None and shared_charge:
+                # No provider served the call, so nothing is debited downstream: the shared scope
+                # is released, while the monthly limits keep what the managed attempts cost.
+                failed_charge, shared_charge = shared_charge, Decimal(0)
+                usage_cost_details = {**(usage_cost_details or {}), "settlement": "none"}
             if ledger_settled:
                 usage_cost_details = {**(usage_cost_details or {}), "ledger_settled": True}
             if published_route:
@@ -4798,7 +4804,7 @@ async def proxy(path: str, request: Request) -> Response:
                     # Missing accounting after forwarding keeps the precharge. The monthly limits
                     # count what the call spent, an own key's cost included; the shared scope pays
                     # only what managed providers charged.
-                    spent = shared_charge
+                    spent = shared_charge if failed_charge is None else failed_charge
                     details = usage_cost_details or {}
                     if (tenant_fallback is None and upstream_started
                             and details.get("credential_origin") == "tenant"):
@@ -4813,7 +4819,7 @@ async def proxy(path: str, request: Request) -> Response:
                     elif (tenant_fallback is None and upstream_started and shared_charge is not None
                           and (usage_cost_details or {}).get("decision_credential_origin") == "tenant"):
                         # A managed answer after a decision the tenant paid for: both count monthly.
-                        spent = shared_charge + (
+                        spent = (shared_charge if failed_charge is None else failed_charge) + (
                             decimal_amount((usage_cost_details or {}).get("decision_cost_usd")) or Decimal(0))
                     _settle_reservation(spent if upstream_started else 0.0,
                                         scope_cost=None if own_only else shared_charge if upstream_started else None)

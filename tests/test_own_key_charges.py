@@ -251,3 +251,17 @@ async def test_an_older_router_never_dispatches_a_managed_call_for_an_empty_scop
     assert response.status_code == 402
     assert response.json()["error"]["code"] == "shared_allowance_exhausted"
     assert (own_calls, managed_calls, committed) == ([], 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed_status", [503, 429])
+async def test_a_request_no_provider_served_releases_the_scope_but_keeps_the_monthly_cost(
+        host_store_clean, monkeypatch, tmp_path, managed_status):
+    response, rows, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, targets=MANAGED, fallback=None, slots=1,
+        caps={"organization": "1"}, managed_status=managed_status)
+    assert response.status_code >= 400 and managed_calls == 1 and own_calls == []
+    (row,) = rows
+    assert (row["settlement"], Decimal(row["admission_charge_usd"])) == ("none", 0)
+    assert downstream_debit(row) == committed == 0
+    assert _month_spent(host_store_clean, "o:42")["o:42"] == Decimal("0.04")   # the attempt's ceiling

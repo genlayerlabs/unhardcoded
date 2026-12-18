@@ -101,7 +101,7 @@ def test_trusted_shared_chat_bounds_real_engine_dispatch(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision_bound,peer,ceiling,expected_calls,expected_status,expected_charge", [
     (".01", "peer-one", ".06", ["decision", "market", "fallback"], 200, ".04"),
-    (".01", "peer-one", ".05", ["decision", "market"], 402, ".02"),
+    (".01", "peer-one", ".05", ["decision", "market"], 402, "0"),
     (".01", "other-peer", ".06", ["decision", "fallback"], 200, ".02"),
     (None, "peer-one", ".05", ["market", "fallback"], 200, ".04"),
     (None, "other-peer", ".05", ["fallback"], 200, ".02"),
@@ -239,6 +239,20 @@ async def test_parallel_guarded_automatic_marketplace_admission(
     scope = host_store_clean.subject_budgets(42, month, ["s:team"])[0]
     assert scope["spent_usd"] == pytest.approx(float(Decimal(expected_charge) * 2))
     assert scope["reserved_usd"] == 0
+    # Whatever the outcome, the export debits what the scope was charged: a request that no provider
+    # served owes nothing, so it releases the scope (its attempts still count against the monthly limits).
+    monkeypatch.setenv("LEDGER_WATERMARK_LAG_S", "0")
+    admitted = [row for row in host_store_clean.usage_export("team", now=time.time() + 3600)["rows"]
+                if "admission_charge_usd" in row]
+    assert len(admitted) == 2
+    owed = sum(min(Decimal(row["admission_charge_usd"]), Decimal(row["admission_hold_usd"]))
+               if row.get("settlement") == "managed" else Decimal(0) for row in admitted)
+    assert all(row.get("settlement") in ("managed", "none") for row in admitted)
+    assert owed == Decimal(str(scope["spent_usd"]))
+    if expected_status != 200:
+        assert [row["settlement"] for row in admitted] == ["none"] * 2
+        key = host_store_clean.subject_budgets(42, month, ["k:1"])[0]
+        assert key["spent_usd"] == pytest.approx(0.06)   # each: its failed managed attempt and its decision
     if "decision" in expected_calls and expected_status == 200:
         # The decision was paid with the tenant's own key: the scope never pays it, and each leg is
         # counted once in the key's monthly spend.
