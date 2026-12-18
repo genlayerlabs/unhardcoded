@@ -1155,7 +1155,8 @@ def test_an_armed_tourniquet_with_a_funded_open_channel_is_a_wedge_only_without_
     # it serves calls, and stranded money once nobody succeeds through it
     with host_store._get_pool().connection() as conn:
         conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, 'peerA', 100000, NULL,"
-                     " 'active', %(now)s, 1, %(now)s)", {"now": int(time.time() * 1000)})
+                     " 'active', %(now)s, 1, %(now)s, %(pid)s, 1000000, %(deadline)s)",
+                     {"now": int(time.time() * 1000), "pid": PID, "deadline": int(time.time() * 1000) + 3_600_000})
     k = _FakeControl(responses={"reclaim/scan": _SCAN_OK})
     assert k._wedged(PID, _knobs(), available=0.23) is True
     seed_route_obs(PID, "qwen3", "peerA", ok=True, n=1)

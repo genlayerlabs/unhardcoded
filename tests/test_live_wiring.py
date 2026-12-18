@@ -534,8 +534,9 @@ def test_low_escrow_offers_from_the_source_pass_the_envelope_through_funded_chan
     assert peers() == set()
     now = int(time.time() * 1000)
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s)",
-                     (market["peers"][0]["peerId"], now, now))
+        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s,"
+                     " 'antseed', 1000000, %s)",
+                     (market["peers"][0]["peerId"], now, now, now + 3_600_000))
     source._funded_expire = 0
     assert peers() == {market["peers"][0]["peerId"]}
 

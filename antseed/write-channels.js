@@ -8,32 +8,93 @@ const { pgConfig } = require('./db.js');
 
 // GREATEST: the buyer can briefly save an older total over a newer one.
 // polled_at: when this write happened, which the router needs to trust a row.
+// buyer_pid: the buyer proxy that owns the channel. reserve_micro_usdc and
+// deadline_at keep what an earlier write knew when this one cannot read it.
 const UPSERT_SELLER_CHANNEL = `INSERT INTO seller_channels
-  (channel_id, utc_day, peer_id, signed_micro_usdc, settled_micro_usdc, status, updated_at, opened_at, polled_at)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+  (channel_id, utc_day, peer_id, signed_micro_usdc, settled_micro_usdc, status, updated_at, opened_at, polled_at,
+   buyer_pid, reserve_micro_usdc, deadline_at)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
   ON CONFLICT (channel_id, utc_day) DO UPDATE SET
     signed_micro_usdc=GREATEST(seller_channels.signed_micro_usdc, EXCLUDED.signed_micro_usdc),
     settled_micro_usdc=EXCLUDED.settled_micro_usdc,
     status=EXCLUDED.status,
     updated_at=EXCLUDED.updated_at,
-    polled_at=EXCLUDED.polled_at`;
+    polled_at=EXCLUDED.polled_at,
+    buyer_pid=EXCLUDED.buyer_pid,
+    reserve_micro_usdc=COALESCE(EXCLUDED.reserve_micro_usdc, seller_channels.reserve_micro_usdc),
+    deadline_at=COALESCE(EXCLUDED.deadline_at, seller_channels.deadline_at)`;
 
-function channelRows(dump, polledAt = Date.now()) {
+// The buyer reserves a channel's amount once, when it opens it, and the channel list
+// does not carry it: it is only on the chain. Read it once per channel, for the
+// channels the store has no reserve for, and at most this many per poll.
+const KNOWN_RESERVES = `SELECT DISTINCT ON (channel_id) channel_id, reserve_micro_usdc
+  FROM seller_channels WHERE channel_id = ANY($1) AND reserve_micro_usdc IS NOT NULL`;
+const MAX_CHAIN_READS = 20;
+const CHAIN_READ_TIMEOUT_MS = 5000;
+
+// The channel list's deadline is in seconds, the store's times in milliseconds.
+function deadlineMs(deadline) {
+  const ms = Number(deadline) * 1000;
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+// reserves: Map of channel id -> reserve in micro-USDC, for those known.
+function channelRows(dump, polledAt = Date.now(), buyerPid = 'antseed', reserves = new Map()) {
   if (!Array.isArray(dump)) throw new Error('not a channel list');
   return dump.map(c => [c.sessionId, new Date(c.updatedAt).toISOString().slice(0, 10), c.peerId,
-    c.authMax, c.settledAmount ?? null, c.status, c.updatedAt, c.createdAt ?? null, polledAt]);
+    c.authMax, c.settledAmount ?? null, c.status, c.updatedAt, c.createdAt ?? null, polledAt,
+    buyerPid, reserves.get(c.sessionId) ?? null, deadlineMs(c.deadline)]);
+}
+
+// Reads the reserve of an active channel from the chain, as reclaim.mjs does.
+async function chainReserveReader() {
+  const { loadConfig } = await import('@antseed/cli/dist/config/loader.js');
+  const { createChannelsClient } = await import('@antseed/cli/dist/cli/payment-utils.js');
+  const client = createChannelsClient(await loadConfig(process.env.ANTSEED_CONFIG || '~/.antseed/config.json'));
+  return async (id) => {
+    let timer;
+    const info = await Promise.race([client.getSession(id),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), CHAIN_READ_TIMEOUT_MS); })])
+      .finally(() => clearTimeout(timer));
+    return String(BigInt(info.deposit));
+  };
+}
+
+// The reserves of the active channels: from the store when it has them, else from
+// the chain. A channel whose reserve cannot be read stays without one, and the
+// router does not trust it.
+async function activeReserves(dump, known, readReserve) {
+  const reserves = new Map(known);
+  const missing = dump.filter(c => c.status === 'active' && !reserves.has(c.sessionId))
+    .slice(0, MAX_CHAIN_READS);
+  if (!missing.length) return reserves;
+  let read;
+  try { read = readReserve ?? await chainReserveReader(); }
+  catch (e) { process.stderr.write(`write-channels: no chain client: ${e.message}\n`); return reserves; }
+  for (const c of missing) {
+    try { reserves.set(c.sessionId, await read(c.sessionId)); }
+    catch (e) { process.stderr.write(`write-channels: reserve of ${c.sessionId}: ${e.message}\n`); }
+  }
+  return reserves;
 }
 
 async function main() {
-  let rows;
-  try { rows = channelRows(JSON.parse(require('node:fs').readFileSync(0, 'utf8'))); }
-  catch { process.exit(2); }
-  if (!rows.length) return;
+  let dump;
+  try {
+    dump = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    channelRows(dump);
+  } catch { process.exit(2); }
+  if (!dump.length) return;
   const { Client } = require('pg');
   const client = new Client({ ...pgConfig(process.env.DATABASE_URL),
     connectionTimeoutMillis: 5000, query_timeout: 5000 });
   try {
     await client.connect();
+    const ids = dump.filter(c => c.status === 'active').map(c => c.sessionId);
+    const known = new Map((await client.query(KNOWN_RESERVES, [ids])).rows
+      .map(r => [r.channel_id, String(r.reserve_micro_usdc)]));
+    const reserves = await activeReserves(dump, known);
+    const rows = channelRows(dump, Date.now(), process.env.ANTSEED_BUYER_PID || 'antseed', reserves);
     for (const row of rows) await client.query(UPSERT_SELLER_CHANNEL, row);
   } catch (e) {
     process.stderr.write(`write-channels: ${e.message}\n`);
@@ -43,5 +104,5 @@ async function main() {
   }
 }
 
-module.exports = { UPSERT_SELLER_CHANNEL, channelRows };
+module.exports = { UPSERT_SELLER_CHANNEL, channelRows, activeReserves, deadlineMs };
 if (require.main === module) main();

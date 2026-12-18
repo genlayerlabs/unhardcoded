@@ -634,7 +634,7 @@ class WalletKeeper:
         `provider_attempt_counts` reports ok=-1 on a store error, which fails
         this test — no evidence, no force-close."""
         if available < knobs.min_available_usdc:
-            channels = read_funded_channels()
+            channels = read_funded_channels(pid)
             if channels is not None and not undrained(channels):
                 return True
         counts = host_store.provider_attempt_counts(

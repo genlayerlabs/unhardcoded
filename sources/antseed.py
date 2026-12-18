@@ -74,13 +74,13 @@ def undrained(peers: "dict[str, int]") -> "dict[str, int]":
     return {peer: left for peer, left in peers.items() if peer not in _drained}
 
 
-def read_funded_channels(store: Any = host_store) -> "dict[str, int] | None":
-    """{peer_id: micro-USDC left} for sellers whose open channel can still pay a
-    call, drained ones included, or None on a store error. Rows the sidecar has
-    not written within STALE_AFTER_S are not trusted: the channel's own
+def read_funded_channels(pid: str, store: Any = host_store) -> "dict[str, int] | None":
+    """{peer_id: micro-USDC left} for sellers whose open channel of buyer proxy `pid`
+    can still pay a call, drained ones included, or None on a store error. Rows the
+    sidecar has not written within STALE_AFTER_S are not trusted: the channel's own
     updated_at does not move while it is idle."""
     read = getattr(store, "funded_channel_peers", None)
-    return {} if read is None else read(CHANNEL_IDLE_MAX_MS, STALE_AFTER_S * 1000)
+    return {} if read is None else read(CHANNEL_IDLE_MAX_MS, STALE_AFTER_S * 1000, pid)
 
 
 def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
@@ -349,7 +349,7 @@ class AntSeedSource:
                                        "wallet_health": "unknown"}
         self._ratios: dict[str, float] = {}
         self._ratios_expire = 0.0
-        self._funded: dict[str, int] = {}
+        self._funded: dict[str, dict[str, int]] = {}
         self._funded_expire = 0.0
         self._stale_warned: set[str] = set()
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
@@ -823,7 +823,7 @@ class AntSeedSource:
                 settings.get("antseed.min_available_usdc")):
             self._stats["suppressed_no_funds"] = \
                 int(self._stats.get("suppressed_no_funds") or 0) + 1
-            funded = self._funded_channel_peers()
+            funded = self._funded_channel_peers(provider_id)
         # The CURRENT-STATE twin of `suppressed_no_funds`, which
         # only ever grows, so reading it as a flag meant every later
         # diagnosis inherited it: a sidecar that died hours after one
@@ -1030,14 +1030,17 @@ class AntSeedSource:
                 offers[-1]["channel_headroom_micro_usdc"] = funded[row["peer_id"]]
         return offers
 
-    def _funded_channel_peers(self) -> dict[str, int]:
-        """{peer_id: micro-USDC left} for sellers whose open channel can still pay
-        a call. Channels are read at most every 15 s, as this runs inside rank; a
-        store error offers none."""
+    def _funded_channel_peers(self, pid: str) -> dict[str, int]:
+        """{peer_id: micro-USDC left} for sellers whose open channel of buyer proxy
+        `pid` can still pay a call. Channels are read at most every 15 s per proxy,
+        as this runs inside rank; a store error offers none. The cache holds one
+        entry per configured proxy."""
         if time.monotonic() >= self._funded_expire:
-            self._funded = read_funded_channels(self._store) or {}
+            self._funded = {}
             self._funded_expire = time.monotonic() + 15
-        return undrained(self._funded)
+        if pid not in self._funded:
+            self._funded[pid] = read_funded_channels(pid, self._store) or {}
+        return undrained(self._funded[pid])
 
     def snapshot_stats(self) -> dict:
         # Build the family index if no poll has yet, so the ambiguity audit (a

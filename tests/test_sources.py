@@ -1626,15 +1626,16 @@ _OTHER_PEER = "1d90f467689d499dc435e5744b4613c3203eb0aa"
 
 
 def _channel(peer, signed_micro_usdc, status="active", age_s=60, channel="0x1", day_offset=0,
-             opened_at=1, polled_age_s=30):
+             opened_at=1, polled_age_s=30, pid="antseed_cheap", reserve=1_000_000, deadline_in_s=3600):
     import host_store
     from datetime import datetime, timedelta, timezone
     polled_at = None if polled_age_s is None else int((time.time() - polled_age_s) * 1000)
     with host_store._get_pool().connection() as conn:
-        conn.execute("INSERT INTO seller_channels VALUES (%s, %s, %s, %s, NULL, %s, %s, %s, %s)",
+        deadline_at = None if deadline_in_s is None else int((time.time() + deadline_in_s) * 1000)
+        conn.execute("INSERT INTO seller_channels VALUES (%s, %s, %s, %s, NULL, %s, %s, %s, %s, %s, %s, %s)",
                      (f"{peer} {channel}", datetime.now(timezone.utc).date() - timedelta(days=day_offset),
                       peer, signed_micro_usdc, status, int((time.time() - age_s) * 1000),
-                      opened_at, polled_at))
+                      opened_at, polled_at, pid, reserve, deadline_at))
 
 
 def test_below_the_tourniquet_sellers_with_funded_open_channels_stay_offered(tmp_path):
@@ -1659,6 +1660,12 @@ def test_below_the_tourniquet_sellers_with_funded_open_channels_stay_offered(tmp
     [dict(age_s=2 * 86400, day_offset=2)],                     # idle past the bound
     [dict(polled_age_s=3600)],                                 # the sidecar stopped writing it
     [dict(polled_age_s=None)],                                 # written before the heartbeat existed
+    [dict(reserve=650_000, signed_micro_usdc=100_000)],        # a small channel is not the 1 USDC one
+    [dict(reserve=None)],                                      # written before the reserve was read
+    [dict(deadline_in_s=-1)],                                  # the deadline passed, still marked active
+    [dict(deadline_in_s=None)],                                # written before the deadline was kept
+    [dict(pid=None)],                                          # written before the owner was kept
+    [dict(pid="antseed_other")],                               # another buyer proxy's channel
     # the channel's newest row is what counts
     [dict(age_s=3600, day_offset=1), dict(status="settled")],
     # so is the peer's newest channel, the one the buyer pays through
@@ -1672,6 +1679,24 @@ def test_below_the_tourniquet_unusable_channels_keep_the_seller_hidden(tmp_path,
     assert s.offers_sync("antseed_cheap") == []
     stats = s.snapshot_stats()
     assert stats["suppressed"] is True and stats["funded_channel_sellers"] == 0
+
+
+def test_headroom_is_the_channels_own_reserve_less_what_is_signed(tmp_path, host_store_clean):
+    s = _antseed_source(tmp_path, pins={"antseed_cheap": None}, available="0.9")
+    _channel(_OPEN_PEER, 100_000, reserve=800_000)
+    offers = s.offers_sync("antseed_cheap")
+    assert offers and all(o["channel_headroom_micro_usdc"] == 700_000 for o in offers)
+
+
+def test_a_channel_counts_only_for_the_buyer_proxy_that_owns_it(host_store_clean):
+    import host_store
+    import sources.antseed as antseed
+    _channel(_OPEN_PEER, 100_000, pid="antseed_cheap")
+    _channel(_OTHER_PEER, 100_000, pid="antseed_other")
+    args = (antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000)
+    assert set(host_store.funded_channel_peers(*args, "antseed_cheap")) == {_OPEN_PEER}
+    assert set(host_store.funded_channel_peers(*args, "antseed_other")) == {_OTHER_PEER}
+    assert host_store.funded_channel_peers(*args, "antseed") == {}
 
 
 def test_below_the_tourniquet_a_store_error_hides_every_seller(tmp_path, monkeypatch):
@@ -1699,8 +1724,8 @@ def test_a_drained_channel_drops_its_seller_until_a_read_shows_more_headroom(tmp
     _channel(_OPEN_PEER, 0, channel="0x2", opened_at=2)
     s._funded_expire = 0
     assert {o["peer_id"] for o in s.offers_sync("antseed_cheap")} == {_OPEN_PEER, _OTHER_PEER}
-    assert host_store.funded_channel_peers(antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000)[_OPEN_PEER] \
-        == 1_000_000
+    assert host_store.funded_channel_peers(antseed.CHANNEL_IDLE_MAX_MS, antseed.STALE_AFTER_S * 1000,
+                                           "antseed_cheap")[_OPEN_PEER] == 1_000_000
 
 
 def test_above_the_tourniquet_channels_change_nothing(tmp_path):
