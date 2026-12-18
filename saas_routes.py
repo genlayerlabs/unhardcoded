@@ -367,6 +367,11 @@ def install(app, scoped, handle_chat, chat_request):
         allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/v1/compact", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
         if request.url.path not in allowed:
             return JSONResponse({"error": {"message": "Unsupported tenant endpoint"}}, status_code=404)
+        def no_own_credential():
+            return JSONResponse({"error": {"message": "No own credential can serve this call",
+                                           "type": "budget_error", "code": "own_keys_unavailable"}},
+                                status_code=402, headers={cp.OWN_KEYS_UNAVAILABLE_HEADER: "1"})
+
         # Read current credentials for each request: revocation/rotation is immediate.
         # The bounded request-local VM cannot retain stale tenant secrets/health.
         try:
@@ -379,11 +384,12 @@ def install(app, scoped, handle_chat, chat_request):
                 connection_refs=refs, **scope)
             child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
+            # The shared scope is already exhausted, so withheld credentials leave the refusal it earned.
+            if own_keys_only:
+                return no_own_credential()
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
         if own_keys_only and not child._tenant_allowed:
-            return JSONResponse({"error": {"message": "No own credential can serve this call",
-                                           "type": "budget_error", "code": "own_keys_unavailable"}},
-                                status_code=402, headers={cp.OWN_KEYS_UNAVAILABLE_HEADER: "1"})
+            return no_own_credential()
         if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:
             from tenant_providers import prepare
             await prepare(child)
