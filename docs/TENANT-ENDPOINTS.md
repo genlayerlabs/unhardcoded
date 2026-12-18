@@ -57,16 +57,22 @@ the denial set. A cold replica or restart can also retry a denied model.
 
 ## Rates and usage
 
-- The default `together` reader accepts a top-level array or an OpenAI
-  `data` array with `pricing.input` and `pricing.output` in USD per million
-  tokens. Register additional readers in `tenant_endpoints.PRICE_SOURCES`.
-- `openrouter` scales a unique matching public family rate by a positive
-  multiplier (default 1). Matching removes the vendor path, trims whitespace,
-  folds case and replaces underscores with hyphens. Versions and suffixes
-  must match exactly. An unmatched model requires its own endpoint rates.
+- Scrape mode (`"pricing": "together"`, the default) accepts a top-level array
+  or an OpenAI `data` array with `pricing.input` and `pricing.output` in USD per million
+  tokens. Models need no OpenRouter match. Register additional readers in
+  `tenant_endpoints.PRICE_SOURCES`.
+- Strict coefficient mode (`"pricing": "openrouter"`) multiplies both public
+  OpenRouter rates by `multiplier` (positive, default 1). Matching removes the
+  vendor path, trims whitespace, folds case and replaces underscores with
+  hyphens. Versions and suffixes must match exactly. Probes and ranking
+  require one matching chat family with one distinct valid rate pair.
+  For example, a reference for `model-v1` matches `vendor/Model_V1` but
+  excludes `model-v1-turbo`, even if the endpoint publishes rates for it.
+  A cold reference outage yields no offers. A successful refresh drops
+  models that no longer qualify.
 - Both rates must be finite and between 0 and 1,000 inclusive. A failed
-  refresh retains the last good rates. A rejected listing credential clears
-  the offers. Inference uses the original model ID.
+  refresh retains the last good rates for the same source and multiplier.
+  A rejected listing credential clears the offers. Inference uses the original model ID.
 - With input and output token counts, `admission_cost_usd` records the cost
   at the admitted rates using the router's cached-token convention.
   A valid numeric `usage.cost`, including zero, takes precedence for

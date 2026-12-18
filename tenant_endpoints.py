@@ -176,7 +176,7 @@ async def reference_prices(catalog):
         if not family or offer.get("protocol", "chat") != "chat":
             continue
         key = normalize(family)
-        entry = family, offer["price_in_usd_per_mtok"], offer["price_out_usd_per_mtok"]
+        entry = family, offer.get("price_in_usd_per_mtok"), offer.get("price_out_usd_per_mtok")
         # Never choose arbitrarily between ambiguous normalized families.
         index[key] = entry if index.get(key, entry) == entry else None
     return index
@@ -189,24 +189,22 @@ async def discover(provider, env, config, catalog, previous):
     if source == "openrouter":
         try:
             reference = await reference_prices(catalog)
-        except Exception:
-            # A reference outage must not replace good rates with another source.
-            if previous:
-                raise
-            # A cold cache can still serve rows with their own explicit rates.
-    old = {o["wire_model_id"]: o for o in previous}
+        except Exception as exc:
+            if not previous:
+                return []
+            # A reference 401/403 is not a revocation of the endpoint key.
+            raise RuntimeError("OpenRouter reference unavailable") from exc
+    old = {} if source == "openrouter" else {o["wire_model_id"]: o for o in previous}
     offers = []
     for row in rows:
         mid = row["id"]
         family = normalize(mid)
-        pair = None
         if source == "openrouter":
             match = reference.get(family)
-            if match:
-                family, pin, pout = match
-                pair = rates(pin, pout, config.get("multiplier", 1))
-            else:
-                pair = together(row)
+            if not match:
+                continue
+            family, pin, pout = match
+            pair = rates(pin, pout, config.get("multiplier", 1))
         else:
             pair = PRICE_SOURCES[source](row)
         if len(family) > 200:  # provider|family must fit the 240-character route target
