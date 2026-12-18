@@ -104,3 +104,13 @@ def test_risk_decides_between_free_sellers():
 def test_keeps_a_proven_seller_even_with_2_places():
     rows = [_seller(f"new{i}", 0.001) for i in range(5)] + [_seller("proven", 8, successes=60)]
     assert "proven" in _keep(rows, 2)
+
+
+def test_model_evidence_is_separate_from_success_or_reputation():
+    a, b = [_seller(peer, price, successes=100, reputation=100)
+            for peer, price in (("unverified", 1), ("verified", 1.2))]
+    assert seller_score.model_trust(a["_route_health"]) is None
+    b["_route_health"]["model_matches"] = 2
+    assert _keep([a, b], 1) == ["verified"]
+    b["_route_health"]["model_mismatches"] = 2
+    assert _keep([a, b], 3) == ["unverified"]

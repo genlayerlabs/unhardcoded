@@ -1419,3 +1419,32 @@ def test_funded_channels_of_every_buyer_cost_one_query_per_cache_window(host_sto
         assert len(queries) == 1
     finally:
         host_store._get_pool = real
+
+
+def test_model_verification_runs_on_route_writer(host_store_clean, monkeypatch):
+    import threading
+    import seller_verification
+    from llm_router_host import _fold_route_outcome
+
+    store = host_store_clean
+    monkeypatch.setattr(store, "_SYNC_WRITES", False)
+    workers = []
+
+    class Encoder:
+        def encode_ordinary(self, text):
+            workers.append(threading.get_ident())
+            return range(100)
+
+    monkeypatch.setattr(seller_verification, "_encoding", lambda: Encoder())
+    req = {"provider_id": "antseed", "offer": {
+        "peer_id": "peer", "model_family": "gpt-5.5", "wire_model_id": "gpt-5.5",
+        "seller_prices": {"in": 1}}}
+    for count in (100, 170):
+        _fold_route_outcome(req, {"ok": True, "response": {
+            "raw_model": "gpt-5.5", "text": "visible " * 100, "tokens_out": count}})
+    store._write_q.join()
+    assert len(workers) == 2 and threading.get_ident() not in workers
+    health = store.marketplace_route_health("antseed")
+    route = health["routes"]["antseed|gpt-5.5|peer"]
+    assert route["model_matches"] == route["model_mismatches"] == 1
+    assert "model_mismatches" not in health["peers"]["peer"]

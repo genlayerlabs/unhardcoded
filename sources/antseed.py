@@ -24,7 +24,7 @@ import host_store
 import route_reliability as _route_reliability
 import settings
 from seller_bills import COST_TOLERANCE
-from seller_score import select as _select_sellers
+from seller_score import model_trust, select as _select_sellers
 from sources import Balance, Price
 
 _log = logging.getLogger("unhardcoded.sources.antseed")
@@ -791,7 +791,7 @@ class AntSeedSource:
             self._ratios_expire = time.monotonic() + 60
         return self._ratios
 
-    def offers_sync(self, provider_id: str) -> list[dict]:
+    def offers_sync(self, provider_id: str, *, durable_health: dict | None = None) -> list[dict]:
         """One offer per advertised service for this buyer proxy — the WHOLE
         market, not just curated families. A service that maps to a curated family
         (directly, or as `<family>@<variant>`) carries that family's
@@ -857,8 +857,9 @@ class AntSeedSource:
         half_open = 0
         stale_reachability = 0
         now_ms = int(time.time() * 1000)
-        durable_health = self._store.marketplace_route_health(
-            provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
+        if durable_health is None:
+            durable_health = self._store.marketplace_route_health(
+                provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
         route_health = durable_health.get("routes") or {}
         peer_health = durable_health.get("peers") or {}
         ratios = self._price_ratios()
@@ -1166,7 +1167,21 @@ class AntSeedSource:
         rows_out = [r for r in rows_out if not known_decision_model(r['wire_model_id'])
                     and r['wire_model_id'] not in self._decision_names]
         for pid in self.provider_ids:
-            for offer in self.offers_sync(pid):
+            health = self._store.marketplace_route_health(pid, window_ms=ROUTE_HEALTH_WINDOW_MS)
+            routes = health.get("routes") or {}
+            for row in rows_out:
+                if row.get("category") == "decision":
+                    continue
+                route = routes.get(_route_reliability.route_key(pid, row["model_family"], row["seller"])) or {}
+                trust = model_trust(route)
+                if trust == 0 and pid in row["tradable_via"]:
+                    row["tradable_via"].remove(pid)
+                row.setdefault("model_verification", {})[pid] = {
+                    "trust": trust,
+                    "matches": route.get("model_matches", 0),
+                    "mismatches": route.get("model_mismatches", 0),
+                }
+            for offer in self.offers_sync(pid, durable_health=health):
                 if offer.get('protocol') != 'decisions':
                     continue
                 family = offer['model_family']

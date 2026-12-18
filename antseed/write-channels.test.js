@@ -92,15 +92,19 @@ test('unresolved channels take turns: a funded one behind 20 zero deposits is re
       const dump = Array.from({ length: count }, (_, i) => ({ sessionId: `0x${String(i).padStart(2, '0')}`, status: 'active' }));
       const funded = dump[count - 1].sessionId;
       const asked = new Set();
-      const read = async (id) => { asked.add(id); return id === funded ? '1000000' : '0'; };
-      let cursor = 0, reserves, polls = 0;
-      for (let now = 1_800_000_000_000; polls < 4; polls++, now += intervalMs) {
-        reserves = await activeReserves(dump, new Map(), read, now, cursor);
+      let inPoll = 0;
+      const read = async (id) => { asked.add(id); inPoll++; return id === funded ? '1000000' : '0'; };
+      let cursor = 0, found = false;
+      const polls = Math.ceil(count / MAX_CHAIN_READS);
+      for (let poll = 0, now = 1_800_000_000_000; poll < polls; poll++, now += intervalMs) {
+        inPoll = 0;
+        const reserves = await activeReserves(dump, new Map(), read, now, cursor);
+        assert.ok(inPoll <= MAX_CHAIN_READS, `${inPoll} reads in one poll`);
         cursor += MAX_CHAIN_READS;                    // once per poll, as main() does
-        if (reserves.has(funded)) break;
+        found = found || reserves.get(funded) === '1000000';
       }
-      assert.equal(reserves.get(funded), '1000000', `${count} channels every ${intervalMs} ms`);
-      assert.ok(asked.size <= 4 * MAX_CHAIN_READS);
+      assert.ok(found, `${count} channels every ${intervalMs} ms`);
+      assert.equal(asked.size, count, `every channel is read: ${count} channels every ${intervalMs} ms`);
     }
   }
 });
