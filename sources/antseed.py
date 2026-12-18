@@ -115,6 +115,56 @@ def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
     return int(failed_at) + min(maximum, base * multiplier)
 
 
+def _base_of_family(family: str) -> str:
+    """The family a `<base>@<variant>` family belongs to (a plain family is its
+    own base). Only a KNOWN serving-mode variant joins its base: a peer-chosen
+    raw name that merely contains `@` stays a group of its own, which also keeps
+    every group at most one route per known variant."""
+    head, sep, tail = family.partition("@")
+    return head if sep and tail in _VARIANT_NAMES else family
+
+
+def _shared_family_health(route_health: dict, provider_id: str, family: str,
+                          peer: str) -> "dict | None":
+    """One seller's health for `family`, counting its failures under the other
+    variants of the same base family (`glm-5.1`, `glm-5.1@fast`, ...), so that
+    renaming a service does not shed a record.
+
+    Looks up the base and each known variant directly in `route_health`: a fixed
+    number of dict reads per offer, whatever else the provider's history holds.
+
+    The LONGEST cooldown among this route's own streak and the siblings' wins; a
+    newer but shorter streak never shortens an active one. A seller that has
+    succeeded on this route is proven here: a sibling's `model_unavailable` says
+    only that the sibling is not served, and any other sibling failure counts
+    only if newer than that success. Only routes the seller advertises are
+    looked up, so a variant it does not serve is never penalized."""
+    own = route_health.get(_route_reliability.route_key(provider_id, family, peer))
+    own_success = (own or {}).get("last_success_at")
+    proven = isinstance(own_success, (int, float))
+    best = None
+    base = _base_of_family(family)
+    for fam in (base, *(f"{base}@{v}" for v in sorted(_VARIANT_NAMES))):
+        state = own if fam == family else route_health.get(
+            _route_reliability.route_key(provider_id, fam, peer))
+        failed_at = (state or {}).get("last_failure_at")
+        if not state or int(state.get("consecutive_failures") or 0) <= 0 \
+                or not isinstance(failed_at, (int, float)):
+            continue
+        if fam != family and proven and (
+                failed_at <= own_success
+                or state.get("latest_error_kind") == "model_unavailable"):
+            continue
+        rank = (_cooldown_until(state), failed_at)
+        if best is None or rank > best[0]:
+            best = (rank, state)
+    if best is None or best[1] is own:
+        return own
+    return {**(own or {}),
+            **{k: best[1].get(k) for k in ("consecutive_failures", "last_failure_at",
+                                           "latest_error_kind", "latest_http_status")}}
+
+
 def _route_health_tier(state: "dict | None") -> int:
     """0 proven healthy, 1 unexplored, 2 failed-but-half-open."""
     if not state:
@@ -200,6 +250,9 @@ _VARIANT_SUFFIXES = (
     ("-fast", "fast"),
 )
 _VARIANT_PREFIXES = (("e2ee-", "e2ee"),)
+
+_VARIANT_NAMES = frozenset(
+    [v for _, v in _VARIANT_SUFFIXES] + [v for _, v in _VARIANT_PREFIXES])
 
 
 def canon_service(name: str) -> str:
@@ -710,12 +763,10 @@ class AntSeedSource:
         an inherited hint sends a quality-gated prompt to unverified weights
         silently, at request time, with nothing to notice it by.
 
-        KNOWN GAP, not fixed here: learned per-route verdicts are keyed by family
-        (route_reliability.route_key = provider|family|peer), so a peer whose
-        reliability is burned under `glm-5.1` starts clean under `glm-5.1@fast`.
-        Closing it means keying observations by base family — a change to the
-        route-identity contract shared with host_store, out of scope for the
-        naming layer.
+        Learned per-route verdicts stay keyed by family
+        (route_reliability.route_key = provider|family|peer); `offers_sync`
+        reads a seller's open failures across every variant of the base family
+        (`_shared_family_health`), so renaming a service does not shed a record.
 
         A genuinely uncurated name gets what the live trait oracle can prove and
         nothing more. An absent context stays ABSENT: inventing one to clear a
@@ -912,8 +963,8 @@ class AntSeedSource:
                 uncurated += 1
                 unbound.setdefault(row["service"], set()).add(row["peer_id"])
             family = bound["family"]
-            rkey = _route_reliability.route_key(provider_id, family, row["peer_id"])
-            rhealth = route_health.get(rkey)
+            rhealth = _shared_family_health(
+                route_health, provider_id, family, row["peer_id"])
             phealth = peer_health.get(row["peer_id"])
             route_until = _cooldown_until(rhealth)
             peer_until = _cooldown_until(phealth, peer=True)
