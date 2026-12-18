@@ -38,6 +38,16 @@ function deadlineMs(deadline) {
   return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
+// What may be logged of an error: a short code or its class, never its message. The
+// chain client's errors carry the RPC URL, which can hold a provider key, and the
+// body the RPC answered with.
+function safeError(e) {
+  const code = e && (e.code ?? e.name);
+  return typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : 'error';
+}
+
+const expired = (c, now) => { const d = deadlineMs(c.deadline); return d !== null && d <= now; };
+
 // reserves: Map of channel id -> reserve in micro-USDC, for those known.
 function channelRows(dump, polledAt = Date.now(), buyerPid = 'antseed', reserves = new Map()) {
   if (!Array.isArray(dump)) throw new Error('not a channel list');
@@ -63,21 +73,27 @@ async function chainReserveReader() {
 // The reserves of the active channels: from the store when it has them, else from
 // the chain. A channel whose reserve cannot be read stays without one, and the
 // router does not trust it. The buyer saves a channel before it reserves anything, so
-// a deposit of zero is not yet confirmed: it is read again at the next poll.
-async function activeReserves(dump, known, readReserve) {
+// a deposit of zero is not yet confirmed: it is read again at a later poll. At most
+// MAX_CHAIN_READS channels are read per poll, those past their deadline not at all,
+// and the unresolved ones take turns: each poll reads the next window of them, by
+// the minute, in a fixed order, so that channels that stay unresolved cannot keep
+// the ones behind them from being read.
+async function activeReserves(dump, known, readReserve, now = Date.now()) {
   const reserves = new Map([...known].filter(([, reserve]) => BigInt(reserve) > 0n));
-  const missing = dump.filter(c => c.status === 'active' && !reserves.has(c.sessionId))
-    .slice(0, MAX_CHAIN_READS);
-  if (!missing.length) return reserves;
+  const open = dump.filter(c => c.status === 'active' && !reserves.has(c.sessionId)
+    && !expired(c, now)).map(c => c.sessionId).sort();
+  if (!open.length) return reserves;
+  const start = (Math.floor(now / 60000) * MAX_CHAIN_READS) % open.length;
+  const missing = [...open.slice(start), ...open.slice(0, start)].slice(0, MAX_CHAIN_READS);
   let read;
   try { read = readReserve ?? await chainReserveReader(); }
-  catch (e) { process.stderr.write(`write-channels: no chain client: ${e.message}\n`); return reserves; }
-  for (const c of missing) {
+  catch (e) { process.stderr.write(`write-channels: no chain client: ${safeError(e)}\n`); return reserves; }
+  for (const id of missing) {
     try {
-      const reserve = await read(c.sessionId);
-      if (BigInt(reserve) > 0n) reserves.set(c.sessionId, reserve);
+      const reserve = await read(id);
+      if (BigInt(reserve) > 0n) reserves.set(id, reserve);
     }
-    catch (e) { process.stderr.write(`write-channels: reserve of ${c.sessionId}: ${e.message}\n`); }
+    catch (e) { process.stderr.write(`write-channels: reserve of ${id}: ${safeError(e)}\n`); }
   }
   return reserves;
 }
@@ -101,12 +117,12 @@ async function main() {
     const rows = channelRows(dump, Date.now(), process.env.ANTSEED_BUYER_PID || 'antseed', reserves);
     for (const row of rows) await client.query(UPSERT_SELLER_CHANNEL, row);
   } catch (e) {
-    process.stderr.write(`write-channels: ${e.message}\n`);
+    process.stderr.write(`write-channels: ${safeError(e)}\n`);
     process.exitCode = 4;
   } finally {
     await client.end().catch(() => {});
   }
 }
 
-module.exports = { UPSERT_SELLER_CHANNEL, channelRows, activeReserves, deadlineMs };
+module.exports = { UPSERT_SELLER_CHANNEL, channelRows, activeReserves, deadlineMs, safeError, chainReserveReader };
 if (require.main === module) main();

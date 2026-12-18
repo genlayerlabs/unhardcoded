@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { channelRows, activeReserves, deadlineMs } = require('./write-channels.js');
+const { channelRows, activeReserves, deadlineMs, safeError } = require('./write-channels.js');
 
 test('one row per channel on the UTC day of its last change, stamped with the write time', () => {
   const updatedAt = Date.parse('2026-12-17T23:59:59.999Z');
@@ -55,4 +55,47 @@ test('a deposit of zero is not a reserve: the channel is read again at the next 
   assert.deepEqual([...await activeReserves(dump, new Map([['0xa', '0']]), read)], []);
   deposit = '1000000';
   assert.deepEqual([...await activeReserves(dump, new Map(), read)], [['0xa', '1000000']]);
+});
+
+function captureStderr(fn) {
+  const real = process.stderr.write;
+  let out = '';
+  process.stderr.write = (chunk) => { out += chunk; return true; };
+  return fn().then(() => out, (e) => { throw e; }).finally(() => { process.stderr.write = real; });
+}
+
+test('errors are logged by code only: no RPC URL or response text reaches stderr', async () => {
+  const marker = 'https://rpc.example/v2/KEY-MARKER';
+  const dump = [{ sessionId: '0xa', status: 'active' }, { sessionId: '0xb', status: 'active' }];
+  const err = Object.assign(new Error(`401 from ${marker}: {"error":"RESPONSE-MARKER"}`), { code: 'SERVER_ERROR' });
+  const out = await captureStderr(() => activeReserves(dump, new Map(), async (id) => {
+    throw id === '0xa' ? err : new Error(`bad ${marker}`);
+  }));
+  assert.match(out, /SERVER_ERROR/);
+  assert.doesNotMatch(out, /KEY-MARKER|RESPONSE-MARKER|rpc\.example/);
+  assert.equal(safeError(new Error(marker)), 'Error');
+  assert.equal(safeError({ code: marker }), 'error');
+  assert.equal(safeError(undefined), 'error');
+});
+
+test('channels past their deadline are not read', async () => {
+  const asked = [];
+  await activeReserves([{ sessionId: '0xa', status: 'active', deadline: 100 },
+    { sessionId: '0xb', status: 'active', deadline: 300 }, { sessionId: '0xc', status: 'active' }],
+  new Map(), async (id) => { asked.push(id); return '1'; }, 200_000);
+  assert.deepEqual(asked.sort(), ['0xb', '0xc']);
+});
+
+test('unresolved channels take turns: a funded one behind 20 zero deposits is read within a few polls', async () => {
+  const dump = Array.from({ length: 25 }, (_, i) => ({ sessionId: `0x${String(i).padStart(2, '0')}`, status: 'active' }));
+  const funded = '0x24';
+  const asked = new Set();
+  const read = async (id) => { asked.add(id); return id === funded ? '1000000' : '0'; };
+  let reserves;
+  for (let poll = 0, now = 1_800_000_000_000; poll < 5; poll++, now += 60_000) {
+    reserves = await activeReserves(dump, new Map(), read, now);
+    if (reserves.has(funded)) break;
+  }
+  assert.equal(reserves.get(funded), '1000000');
+  assert.equal(asked.size, 25);
 });
