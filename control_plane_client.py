@@ -360,6 +360,8 @@ async def tenant_connections(
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET})
+        if response.status_code == 403 and (scoped or require_fresh):
+            raise CredentialsWithheld("Scoped credentials withheld.")
         response.raise_for_status()
         data = response.json()
         if scoped:
@@ -432,6 +434,10 @@ def env_get(name: str) -> str | None:
 
 class RouteUnavailable(RuntimeError):
     pass
+
+
+class CredentialsWithheld(RouteUnavailable):
+    """The control plane explicitly refused the credential request."""
 
 
 def _validate_scope(data, tenant_id, project_id, environment_id):
