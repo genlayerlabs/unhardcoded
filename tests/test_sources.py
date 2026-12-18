@@ -995,19 +995,19 @@ def test_antseed_pricing_rows_match_offers(tmp_path):
 
 
 def test_canon_service_folds_separators_but_never_removes_them():
-    from sources.antseed import _canon_service
+    from sources.antseed import canon_service
     # every run of non-alphanumerics -> a single dash; case folded
-    assert _canon_service("opus-4.8") == "opus-4-8"
-    assert _canon_service("Anthropic/Claude_Opus-4.8") == "anthropic-claude-opus-4-8"
-    assert _canon_service("OpenAI-GPT-OSS-120B") == "openai-gpt-oss-120b"
+    assert canon_service("opus-4.8") == "opus-4-8"
+    assert canon_service("Anthropic/Claude_Opus-4.8") == "anthropic-claude-opus-4-8"
+    assert canon_service("OpenAI-GPT-OSS-120B") == "openai-gpt-oss-120b"
     # separators are FOLDED, not REMOVED: a digit-run difference survives, so
     # `gpt55` can never become `gpt-5.5`
-    assert _canon_service("gpt-5.5") == "gpt-5-5"
-    assert _canon_service("gpt55") == "gpt55"
+    assert canon_service("gpt-5.5") == "gpt-5-5"
+    assert canon_service("gpt55") == "gpt55"
     # and it no longer strips vendors — that is what used to file a curated
     # family under a vendor-free residue any other vendor could reach
-    assert _canon_service("claude-opus-4-8") == "claude-opus-4-8"
-    assert _canon_service("deepseek-v4-pro") == "deepseek-v4-pro"
+    assert canon_service("claude-opus-4-8") == "claude-opus-4-8"
+    assert canon_service("deepseek-v4-pro") == "deepseek-v4-pro"
 
 
 # The four cross-vendor mis-binds observed against the live catalog: each wire

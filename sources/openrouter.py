@@ -17,7 +17,7 @@ from amounts import decimal_amount
 import host_store
 import route_reliability as _route_reliability
 from sources import Balance, Price
-from sources.antseed import _canon_service
+from sources.antseed import canon_service
 
 BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -30,7 +30,7 @@ def reference_rates(family: str | None) -> tuple[Decimal, Decimal] | None:
     """What OpenRouter lists for `family`, joined on the canonical name AntSeed
     uses to join its offers onto this catalog. None when OpenRouter sells no
     model of that name, or sells several at different prices."""
-    return _reference_rates.get(_canon_service(family)) if family else None
+    return _reference_rates.get(canon_service(family)) if family else None
 
 
 class OpenRouterSource:
@@ -236,7 +236,7 @@ class OpenRouterSource:
                 continue
             curated = self._family_by_id.get(mid)
             for name in (curated or self._market_family_for(mid), mid):
-                tiers[curated is None].setdefault(_canon_service(name), set()).add(
+                tiers[curated is None].setdefault(canon_service(name), set()).add(
                     tuple(rate * 1_000_000 for rate in rates))
         table = {}
         for tier in reversed(tiers):
