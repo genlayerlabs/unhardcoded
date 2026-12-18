@@ -23,6 +23,10 @@ class ListingLimitError(ValueError):
     """Only locally defined, credential-free messages may reach callers."""
 
 
+class ReferenceUnavailable(RuntimeError):
+    """The public reference failed independently of the endpoint credential."""
+
+
 def group_error(env, endpoints):
     if not isinstance(endpoints, dict):
         return "Expected a map of named OpenAI-compatible endpoints."
@@ -83,7 +87,7 @@ class Snapshot:
     denied: set = field(default_factory=set)
     pricing: tuple = ()
     refresh: float = 0
-    limit_error: str | None = None
+    refresh_error: str | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def permits(self, model):
@@ -190,10 +194,8 @@ async def discover(provider, env, config, catalog, previous):
         try:
             reference = await reference_prices(catalog)
         except Exception as exc:
-            if not previous:
-                return []
             # A reference 401/403 is not a revocation of the endpoint key.
-            raise RuntimeError("OpenRouter reference unavailable") from exc
+            raise ReferenceUnavailable("OpenRouter reference prices are unavailable. Try again shortly.") from exc
     old = {} if source == "openrouter" else {o["wire_model_id"]: o for o in previous}
     offers = []
     for row in rows:
@@ -231,20 +233,20 @@ async def prepare(host, catalog, pid, provider):
         if pricing != state.pricing:
             state.pricing, state.offers, state.refresh = pricing, [], 0
         if time.monotonic() >= state.refresh:
-            state.limit_error = None
+            state.refresh_error = None
             try:
                 state.offers = await asyncio.wait_for(
                     discover(provider, host._env, config, catalog, state.offers), 15)
                 state.refresh = time.monotonic() + TTL
             except Exception as exc:
-                if isinstance(exc, ListingLimitError):
-                    state.limit_error = str(exc)
+                if isinstance(exc, (ListingLimitError, ReferenceUnavailable)):
+                    state.refresh_error = str(exc)
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
                     state.offers = []
                 state.refresh = time.monotonic() + RETRY
         host._tenant_offers[pid] = [o for o in state.offers if state.permits(o["wire_model_id"])]
         host.invalidate_discovery(pid)
-        if state.limit_error:
-            host._connection_errors[pid] = state.limit_error
+        if state.refresh_error:
+            host._connection_errors[pid] = state.refresh_error
         elif not host._tenant_offers[pid]:
             host._connection_errors[pid] = "No eligible priced models. Check this endpoint and its key."

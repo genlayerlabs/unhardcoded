@@ -156,7 +156,32 @@ async def test_reference_outage_never_uses_endpoint_rates(base, service, monkeyp
     monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": config}})))
     result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
     assert result["model_count"] == 0
+    assert "OpenRouter" in result["message"]
     assert all(not body for _, _, body in service["calls"])
+
+
+@pytest.mark.asyncio
+async def test_cold_reference_failure_retries_after_30_seconds(base, service, monkeypatch):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(endpoints, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    reference = AsyncMock(side_effect=[RuntimeError(), {"model-v1": ("model-v1", 2, 6)}])
+    monkeypatch.setattr(endpoints, "reference_prices", reference)
+    for elapsed in (0, 29):
+        clock.now = 100 + elapsed
+        host = child(base, pricing="openrouter", multiplier=1.5)
+        await prepare(host)
+        assert not choices(host)
+        assert "OpenRouter" in host._connection_errors[PID]
+        assert reference.await_count == 1
+
+    clock.now = 130
+    await prepare(host)
+    row, = choices(host)
+    assert (row["price_in"], row["price_out"]) == (3, 9)
+    assert PID not in host._connection_errors
+    assert reference.await_count == 2
 
 
 RATE = {"model_family": "model-v1", "price_in_usd_per_mtok": 2, "price_out_usd_per_mtok": 6}

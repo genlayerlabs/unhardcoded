@@ -51,7 +51,14 @@ deadline. They do not receive stale offers while the refresh is running.
 Round-robin traffic across more than 128 identities on a replica can evict
 each snapshot before reuse, causing a `/models` request on every visit.
 OpenRouter pricing also consults the shared reference snapshot, which has
-its own refresh interval. Model-specific 403 and 404 responses suppress the
+its own refresh interval. If reference prices are unavailable, discovery
+reports an OpenRouter error throughout the 30-second retry window, even
+on first use. The next request after that window retries discovery. The
+shared catalog waits 60 seconds after a failed fetch before contacting
+OpenRouter again. A fresh probe reports zero eligible models and skips
+generation when it cannot load reference prices.
+
+Model-specific 403 and 404 responses suppress the
 wire ID across refreshes for that key. Eviction removes both the rates and
 the denial set. A cold replica or restart can also retry a denied model.
 
@@ -66,8 +73,12 @@ the denial set. A cold replica or restart can also retry a denied model.
   vendor path, trims whitespace, folds case and replaces underscores with
   hyphens. Versions and suffixes must match exactly. Probes and ranking
   require one matching chat family with one distinct valid rate pair.
+  Identical reference rows count once. Different reference family spellings
+  that normalize to the same name are ambiguous even when rates agree.
   For example, a reference for `model-v1` matches `vendor/Model_V1` but
   excludes `model-v1-turbo`, even if the endpoint publishes rates for it.
+  If you previously relied on endpoint rates for unmatched models, choose
+  `"pricing": "together"` to use endpoint rates for the entire connection.
   A cold reference outage yields no offers. A successful refresh drops
   models that no longer qualify.
 - Both rates must be finite and between 0 and 1,000 inclusive. A failed
