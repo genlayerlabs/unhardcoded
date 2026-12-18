@@ -955,6 +955,9 @@ end
             result = await call_override(request)
         else:
             result = await self.call_configured_provider(request)
+        if result.get("output_sent") and "seller_unreached" in result:
+            # The caller got output, so a seller was reached.
+            result = {key: value for key, value in result.items() if key != "seller_unreached"}
         self._observe_provider_outcome(request, result)
         # Record the outcome here (not in the hook) so the streaming/override path —
         # all of opencode's traffic, and every flow node — writes a route

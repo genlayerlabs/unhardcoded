@@ -53,6 +53,8 @@ def load(raw: str) -> SpendConfig:
 
 
 def actual_cost(result: dict) -> Decimal | None:
+    if result.get("seller_unreached"):
+        return Decimal(0)
     if result.get("ok"):
         try:
             return usd((result.get("response") or {}).get("cost_reported"), reported=True)
