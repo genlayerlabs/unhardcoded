@@ -108,6 +108,57 @@ def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
     return int(failed_at) + min(maximum, base * multiplier)
 
 
+def _base_of_family(family: str) -> str:
+    """The family a `<base>@<variant>` family belongs to (a plain family is its
+    own base). Splits on the FIRST `@`, as the engine does for its metrics keys."""
+    return family.split("@", 1)[0]
+
+
+def _siblings_by_seller(route_health: dict, provider_id: str) -> dict:
+    """{(peer, base family): [(family, state)]} over the failing routes only.
+    Built once per sync from the bounded health read, so each offer's lookup is
+    a dict hit, not a scan."""
+    out: dict[tuple[str, str], list] = {}
+    for key, state in route_health.items():
+        parts = key.split("|")
+        if len(parts) != 3 or parts[0] != provider_id:
+            continue
+        if int(state.get("consecutive_failures") or 0) <= 0:
+            continue
+        out.setdefault((parts[2], _base_of_family(parts[1])), []).append(
+            (parts[1], state))
+    return out
+
+
+def _shared_family_health(own: "dict | None", family: str, peer: str,
+                          siblings: dict) -> "dict | None":
+    """One seller's health for `family`, counting its failures under the other
+    variants of the same base family (`glm-5.1`, `glm-5.1@fast`, ...).
+
+    A seller renaming its service must not shed its record, so a sibling's open
+    failure streak counts against this route -- unless this route has succeeded
+    since: a seller proven good under the variant it serves is not punished for
+    a sibling it fails. Only routes the seller actually advertises are looked up,
+    so a variant it does not serve is never penalized."""
+    own_success = (own or {}).get("last_success_at")
+    best = own if own and int(own.get("consecutive_failures") or 0) > 0 else None
+    for fam, state in siblings.get((peer, _base_of_family(family)), ()):
+        if fam == family:
+            continue
+        failed_at = state.get("last_failure_at")
+        if not isinstance(failed_at, (int, float)):
+            continue
+        if isinstance(own_success, (int, float)) and failed_at <= own_success:
+            continue
+        if best is None or failed_at > (best.get("last_failure_at") or 0):
+            best = state
+    if best is None or best is own:
+        return own
+    return {**(own or {}),
+            **{k: best.get(k) for k in ("consecutive_failures", "last_failure_at",
+                                        "latest_error_kind", "latest_http_status")}}
+
+
 def _route_health_tier(state: "dict | None") -> int:
     """0 proven healthy, 1 unexplored, 2 failed-but-half-open."""
     if not state:
@@ -703,12 +754,10 @@ class AntSeedSource:
         an inherited hint sends a quality-gated prompt to unverified weights
         silently, at request time, with nothing to notice it by.
 
-        KNOWN GAP, not fixed here: learned per-route verdicts are keyed by family
-        (route_reliability.route_key = provider|family|peer), so a peer whose
-        reliability is burned under `glm-5.1` starts clean under `glm-5.1@fast`.
-        Closing it means keying observations by base family — a change to the
-        route-identity contract shared with host_store, out of scope for the
-        naming layer.
+        Learned per-route verdicts stay keyed by family
+        (route_reliability.route_key = provider|family|peer); `offers_sync`
+        reads a seller's open failures across every variant of the base family
+        (`_shared_family_health`), so renaming a service does not shed a record.
 
         A genuinely uncurated name gets what the live trait oracle can prove and
         nothing more. An absent context stays ABSENT: inventing one to clear a
@@ -854,6 +903,7 @@ class AntSeedSource:
             provider_id, window_ms=ROUTE_HEALTH_WINDOW_MS)
         route_health = durable_health.get("routes") or {}
         peer_health = durable_health.get("peers") or {}
+        failing_siblings = _siblings_by_seller(route_health, provider_id)
         ratios = self._price_ratios()
         # unbound wire name -> the distinct peers selling it (the curation queue)
         unbound: dict[str, set[str]] = {}
@@ -905,7 +955,8 @@ class AntSeedSource:
                 unbound.setdefault(row["service"], set()).add(row["peer_id"])
             family = bound["family"]
             rkey = _route_reliability.route_key(provider_id, family, row["peer_id"])
-            rhealth = route_health.get(rkey)
+            rhealth = _shared_family_health(
+                route_health.get(rkey), family, row["peer_id"], failing_siblings)
             phealth = peer_health.get(row["peer_id"])
             route_until = _cooldown_until(rhealth)
             peer_until = _cooldown_until(phealth, peer=True)

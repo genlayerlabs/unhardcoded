@@ -399,3 +399,50 @@ def test_seller_stake_from_local_and_byo_snapshots():
         assert {o["peer_id"]: o["seller_stake_ants"] for o in offers} == {
             "known": 0.0, "unknown": None, "stale": None,
         }
+
+
+# ---- a seller's record follows it across the variants of a family ----------
+
+VCATALOG = {**CATALOG, "models": {**CATALOG["models"],
+                                  "glm-5.1": {"capabilities": {"context": 32000}}}}
+
+
+
+def test_failure_under_a_family_cools_the_seller_under_its_variant(tmp_path):
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1-fast"),
+                  _peer("other", 9.0, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "renamer", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    source = AntSeedSource(VCATALOG)
+    offers = source.offers_sync("antseed")
+    assert [o["peer_id"] for o in offers] == ["other"]
+    assert source.snapshot_stats()["cooling_down"] == 1
+
+
+def test_failure_under_a_variant_cools_the_seller_under_its_family(tmp_path):
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1"),
+                  _peer("other", 9.0, service="glm-5.1")])
+    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+def test_a_seller_proven_under_its_variant_is_not_punished_for_a_sibling(tmp_path):
+    now = int(time.time() * 1000)
+    _seed_market([_peer("good", 0.01, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "good", ok=False, ts=now - 2000,
+                   error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "glm-5.1@fast", "good", ok=True, ts=now - 1000)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["good"]
+
+
+def test_another_sellers_failures_and_other_families_do_not_spill(tmp_path):
+    _seed_market([_peer("clean", 0.01, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1", "someone-else", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "qwen3-235b-a22b", "clean", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["clean"]
