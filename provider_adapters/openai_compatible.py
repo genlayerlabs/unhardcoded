@@ -621,6 +621,8 @@ async def _stream_openai_compatible_impl(
         return err
     url, body, headers, timeout = prep
     body["stream"] = True
+    # Without this, many providers never report the tokens of a stream.
+    body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
     rules = (provider_rules or {}).get(request.get("provider_id")) or {}
 
     t0 = time.monotonic()
@@ -645,6 +647,7 @@ async def _stream_openai_compatible_impl(
     reasoning_details: list[dict] = []
     tool_calls_acc: dict[int, dict] = {}
     finish_reason = None
+    stream_error = None
     usage: dict = {}
     raw_model = None
     saw_output = False
@@ -697,6 +700,11 @@ async def _stream_openai_compatible_impl(
                         chunk = json.loads(data)
                     except ValueError:
                         continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):
+                        stream_error = chunk["error"]
+                        break
                     _timing.observe_chunk(chunk)
                     if raw_model is None:
                         raw_model = chunk.get("model")
@@ -740,6 +748,23 @@ async def _stream_openai_compatible_impl(
                 return _err("stream_interrupted", 0, _latency(),
                             f"{type(exc).__name__}: {exc} (partial: {partial[:200]!r})")
             return _err("network_error", 0, _latency(), f"{type(exc).__name__}: {exc}")
+
+        if stream_error is not None or finish_reason is None:
+            # A stream that carries an error, or ends without saying why, is not a
+            # complete answer: it must neither pass as a success nor feed the
+            # provider's success rate as one.
+            detail = (stream_error.get("message") if isinstance(stream_error, dict) else stream_error
+                      ) if stream_error is not None else "stream ended without a finish reason"
+            if emitted or saw_output:
+                return _err("stream_interrupted", 200, _latency(),
+                            f"{detail} (partial: {''.join(text_parts)[:200]!r})")
+            if stream_error is None:
+                return _err("bad_response", 200, _latency(), str(detail))
+            code = stream_error.get("code") if isinstance(stream_error, dict) else None
+            status = int(code) if isinstance(code, (int, str)) and str(code).isdigit() else 200
+            kind = classify_provider_error(
+                status, json.dumps(stream_error), request.get("error_map") or rules.get("error_map"))
+            return _err("server_error" if kind == "unknown" else kind, status, _latency(), str(detail)[:500])
 
         tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)] or None
         text = "".join(text_parts)

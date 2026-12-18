@@ -325,3 +325,56 @@ def test_stream_unsupported_api_kind_returns_pre_delta_error():
     assert resp["ok"] is False
     assert resp["error_kind"] == "bad_request"
     assert "anthropic" in resp["error_message"]
+
+
+# ---- streams that do not finish cleanly ---------------------------------------
+
+def _run_stream(lines):
+    deltas = []
+
+    async def emit(d):
+        deltas.append(d)
+
+    client = FakeStreamClient(FakeStreamResponse(200, lines=lines))
+    return _collect(streaming.stream_openai_compatible(OPENAI_REQ, emit, client=client)), deltas, client
+
+
+def test_stream_asks_the_provider_for_usage():
+    _, _, client = _run_stream(_openai_lines("hi"))
+    assert client.requests[0]["json"]["stream_options"] == {"include_usage": True}
+
+
+def test_stream_closed_without_a_finish_reason_is_interrupted():
+    lines = [line for line in _openai_lines("par", "tial", finish=None, usage=False)]
+    resp, deltas, _ = _run_stream(lines)
+    assert deltas == ["par", "tial"]
+    assert (resp["ok"], resp["error_kind"]) == (False, "stream_interrupted")
+    assert "finish reason" in resp["error_message"]
+
+
+def test_stream_that_ends_empty_without_a_finish_reason_falls_through():
+    resp, deltas, _ = _run_stream(["data: [DONE]"])
+    assert deltas == []
+    assert (resp["ok"], resp["error_kind"]) == (False, "bad_response")
+
+
+def test_error_inside_the_stream_after_output_is_interrupted():
+    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": "par"}}]}),
+             "data: " + json.dumps({"error": {"message": "upstream went away", "code": 502}}),
+             "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+             "data: [DONE]"]
+    resp, deltas, _ = _run_stream(lines)
+    assert deltas == ["par"]
+    assert (resp["ok"], resp["error_kind"]) == (False, "stream_interrupted")
+    assert "upstream went away" in resp["error_message"]
+
+
+@pytest.mark.parametrize("error,kind", [
+    ({"message": "slow down", "code": 429}, "rate_limit"),
+    ({"message": "boom", "code": "502"}, "server_error"),
+    ({"message": "boom"}, "server_error"),
+])
+def test_error_inside_the_stream_before_output_is_classified(error, kind):
+    resp, deltas, _ = _run_stream(["data: " + json.dumps({"error": error}), "data: [DONE]"])
+    assert deltas == []
+    assert (resp["ok"], resp["error_kind"]) == (False, kind)

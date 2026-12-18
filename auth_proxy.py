@@ -4624,6 +4624,7 @@ async def proxy(path: str, request: Request) -> Response:
     response_served = False
     upstream_error = False
     shared_charge = None
+    attempted_charge = Decimal(0)  # what the router's managed attempts cost, as it reported
 
     status = 502
     provider = None
@@ -4668,17 +4669,22 @@ async def proxy(path: str, request: Request) -> Response:
         cost_usd = float(estimate + (decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0))
         cost_basis = basis
 
-    def _estimate_missing_usage(usage: Any, output_bytes: int) -> None:
-        """Replace a cost computed from no token counts, unless the list price is zero."""
+    def _estimate_missing_usage(usage: Any, output_bytes: int, *, unpriced_flat: bool = False) -> None:
+        """Replace a cost computed from no token counts, unless the list price is zero.
+
+        With `unpriced_flat`, a model without a list price costs the flat estimate, as its
+        stream does."""
         rates = (input_usd_per_million or 0, output_usd_per_million or 0)
         counts = usage if isinstance(usage, dict) else {}
-        if (winning_inference_cost_basis != "computed" or not output_bytes or not any(rates)
-                or any(isinstance(counts.get(field), int) for field in (
-                    "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens"))):
+        if not output_bytes or any(isinstance(counts.get(field), int) for field in (
+                "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens")):
+            return
+        unpriced = unpriced_flat and cost_usd is None and winning_inference_cost_usd is None
+        if not unpriced and (winning_inference_cost_basis != "computed" or not any(rates)):
             return
         exact_costs.pop("cost_usd_exact", None)
         exact_costs.pop("winning_inference_cost_usd_exact", None)
-        _estimate_cost(output_bytes, "{},{}".format(*rates), "estimated_usage")
+        _estimate_cost(output_bytes, None if unpriced else "{},{}".format(*rates), "estimated_usage")
 
     def _finish():
         nonlocal capacity_released, decision_trace, shared_charge, usage_cost_details
@@ -4696,9 +4702,10 @@ async def proxy(path: str, request: Request) -> Response:
                 shared_charge = Decimal(0)
                 outcome = "none"
                 if consume_slot:
-                    outcome = "request_allowance"
+                    # A managed attempt that failed before the own key served still cost its charge.
+                    outcome, shared_charge = "request_allowance", attempted_charge
                 elif origin == "tenant" and reservation:
-                    outcome, shared_charge = "tenant_fallback", tenant_fallback
+                    outcome, shared_charge = "tenant_fallback", tenant_fallback + attempted_charge
                 elif origin == "managed" and reservation:
                     measured = exact_costs.get("winning_inference_cost_usd_exact")
                     if measured is not None:
@@ -4768,8 +4775,14 @@ async def proxy(path: str, request: Request) -> Response:
                 elif shared_allowance:
                     # Once dispatched, an unknown total keeps the exact precharge,
                     # whatever the status; only a call never sent is released.
+                    own = "tenant" in ((usage_cost_details or {}).get(field)
+                                       for field in ("credential_origin", "decision_credential_origin"))
+                    # What an own key serves is not the allowance's to pay.
+                    debit = _ledger_costs(
+                        settled_cost, cost_usd, cost_basis, winning_inference_cost_usd,
+                        winning_inference_cost_basis, exact_costs, usage_cost_details or {})[0] if own else None
                     _settle_reservation(settled_cost if settled_cost is not None
-                                        else None if upstream_started else 0.0)
+                                        else None if upstream_started else 0.0, scope_cost=debit)
                 else:
                     _settle_reservation(settled_cost if settled_cost is not None or status >= 400 or compact_failed
                                         else reservation["amount"] if reservation else None)
@@ -4831,7 +4844,7 @@ async def proxy(path: str, request: Request) -> Response:
         status = r.status_code
         if shared_budget:
             try:
-                shared_charge = shared_cost.amount(r.headers.get(shared_cost.CHARGE_HEADER))
+                shared_charge = attempted_charge = shared_cost.amount(r.headers.get(shared_cost.CHARGE_HEADER))
             except ValueError:
                 pass  # Missing accounting result: keep the precharge.
         content_type = r.headers.get("content-type", "application/json")
@@ -5047,7 +5060,7 @@ async def proxy(path: str, request: Request) -> Response:
                 if ledger_settled and not shared_budget and status < 400:
                     answer = _DeliveredText()
                     answer.feed_answer(parsed, payload)
-                    _estimate_missing_usage(usage, answer.size)
+                    _estimate_missing_usage(usage, answer.size, unpriced_flat=True)
             except Exception:
                 pass
         response_served = True
