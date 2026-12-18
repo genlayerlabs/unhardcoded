@@ -292,8 +292,14 @@ def attach_sources(app, host, catalog=None, registry=None,
             seeded = sources_mod.seed_credits(host, registry)
             if seeded:
                 print(f"credits seeded for {seeded} provider(s)")
-            tasks = (sources_mod.start_refresh_tasks(host, catalog, registry)
-                     if _enabled("RUN_SOURCE_REFRESHERS") else [])
+            if _enabled("RUN_SOURCE_REFRESHERS"):
+                tasks = sources_mod.start_refresh_tasks(host, catalog, registry)
+            elif _enabled("RUN_CREDITS_REFRESHER"):
+                # The full refreshers publish credits too; without them the seed
+                # above would gate AntSeed on its startup escrow forever.
+                tasks = sources_mod.start_credits_refresh(host, registry)
+            else:
+                tasks = []
             # The autonomous AntSeed funding loop lives HERE, in the router: the
             # buyer identity + sqlite are on an RWO PVC bound to this pod and the
             # sidecar control server is pod-local. Ships dark — it re-reads

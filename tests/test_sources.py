@@ -886,6 +886,68 @@ def test_attach_sources_can_disable_singleton_work_and_closes_clients(monkeypatc
     assert closeable.closed is True
 
 
+class CreditsSource:
+    name = "credits"
+    provider_ids = ["antseed"]
+    poll_interval_s = 300
+
+    def __init__(self, *values):
+        self.values = list(values)
+
+    def credits(self):
+        value = self.values.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return {"antseed": {"kind": "deposits_usdc", "value": value, "detail": {}, "fetched_at": 1}}
+
+
+def test_credits_refresh_publishes_credits_and_never_raises():
+    from decimal import Decimal
+    host = FakeHost()
+    source = CreditsSource(RuntimeError("store down"), Decimal("6.89"))
+    asyncio.run(src.refresh_credits_once(host, source))
+    assert host.pushed == []
+    asyncio.run(src.refresh_credits_once(host, source))
+    assert host.pushed == [("__credits", "antseed", {"free_credits_remaining_usd": 6.89})]
+    # only sources that publish credits get a loop
+    assert src.start_credits_refresh(host, [FakeSource()]) == []
+
+
+@pytest.mark.parametrize(("env", "credits_loop", "full_refresh"), [
+    ({"RUN_SOURCE_REFRESHERS": "0"}, True, False),
+    ({"RUN_SOURCE_REFRESHERS": "0", "RUN_CREDITS_REFRESHER": "0"}, False, False),
+    # the full refreshers publish credits themselves
+    ({"RUN_SOURCE_REFRESHERS": "1"}, False, True),
+])
+def test_attach_sources_refreshes_credits_without_the_full_refreshers(monkeypatch, env, credits_loop, full_refresh):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import serve
+
+    host = FakeHost()
+    host.catalog = lambda: {"providers": {}, "models": {}}
+    monkeypatch.delenv("RUN_CREDITS_REFRESHER", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RUN_WALLET_KEEPER", "0")
+    monkeypatch.setattr(src, "CREDITS_REFRESH_S", 0.01)
+    started = []
+    monkeypatch.setattr(src, "start_refresh_tasks", lambda *_a: started.append("full") or [])
+    source = CreditsSource(*[5.0] * 1000)
+    app = FastAPI()
+    serve.attach_sources(app, host, catalog={"providers": {}, "models": {}}, registry=[source])
+    with TestClient(app):
+        deadline = time.time() + 3
+        while credits_loop and time.time() < deadline and len(source.values) > 997:
+            time.sleep(0.01)
+    assert (len(source.values) <= 997) is credits_loop, "a loop refreshes repeatedly"
+    assert (started == ["full"]) is full_refresh
+    # stopped with the app
+    left = len(source.values)
+    time.sleep(0.05)
+    assert len(source.values) == left
+
+
 # ---- adapter error_map ------------------------------------------------------
 
 def test_error_map_overrides_status_classification():
@@ -1927,6 +1989,37 @@ def test_a_missing_or_stale_status_publishes_zero_credits_rather_than_nothing(ho
     # ...and a fresh row publishes the truth again.
     seed_buyer_status("antseed", deposits_available="42.0", deposits_reserved="0.0")
     assert asyncio.run(s.balances())["antseed"]["value"] == 42.0
+
+
+def test_antseed_credits_are_the_balances_escrow_without_wallet_reads(host_store_clean, monkeypatch, caplog):
+    """What the credits refresher publishes every tick: the same values
+    and stale => 0 rule as balances(), but no on-chain RPC and no wallet health."""
+    import time as _time
+    from decimal import Decimal
+
+    import host_store
+    import sources.antseed as antseed
+    from conftest import seed_buyer_status
+    catalog = {"providers": {"antseed": {
+        "discovery": "marketplace", "discovery_id": "antseed"}}, "models": {}}
+    s = antseed.AntSeedSource(catalog)
+
+    async def no_rpc(*_a):
+        pytest.fail("credits must not read the chain")
+    monkeypatch.setattr(antseed, "_fetch_chain_balances", no_rpc)
+    monkeypatch.setattr(s, "_refresh_wallet_health", lambda: pytest.fail("credits must not classify wallet health"))
+    assert s.credits()["antseed"]["value"] == 0
+    seed_buyer_status("antseed", deposits_available="6.89", deposits_reserved="9", wallet_address="0x0")
+    out = s.credits()["antseed"]
+    assert out["kind"] == "deposits_usdc" and out["value"] == Decimal("6.89")
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE buyer_status SET fetched_at=%s WHERE pid=%s",
+                     (int((_time.time() - antseed.STALE_AFTER_S - 60) * 1000), "antseed"))
+    with caplog.at_level("WARNING", logger="unhardcoded.sources.antseed"):
+        assert s.credits()["antseed"]["value"] == 0
+        assert s.credits()["antseed"]["detail"]["reason"] == "stale buyer_status"
+    # warned once per stale spell, not on every tick
+    assert sum("is stale" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_credits_seed_skips_a_stale_row_so_the_cold_start_gate_stays_closed(host_store_clean):
