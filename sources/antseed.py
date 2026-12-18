@@ -110,53 +110,66 @@ def _cooldown_until(state: "dict | None", *, peer: bool = False) -> int:
 
 def _base_of_family(family: str) -> str:
     """The family a `<base>@<variant>` family belongs to (a plain family is its
-    own base). Splits on the FIRST `@`, as the engine does for its metrics keys."""
-    return family.split("@", 1)[0]
+    own base). Only a KNOWN serving-mode variant joins its base: a peer-chosen
+    raw name that merely contains `@` stays a group of its own, which also keeps
+    every group at most one route per known variant."""
+    head, sep, tail = family.partition("@")
+    return head if sep and tail in _VARIANT_NAMES else family
 
 
 def _siblings_by_seller(route_health: dict, provider_id: str) -> dict:
-    """{(peer, base family): [(family, state)]} over the failing routes only.
-    Built once per sync from the bounded health read, so each offer's lookup is
-    a dict hit, not a scan."""
+    """{(peer, base family): [(cooldown_end, failed_at, family, state)]} over the
+    failing routes, strongest cooldown first. Built once per sync from the health
+    read; a group holds at most one entry per known variant, so each offer's
+    lookup is constant work however many sellers or offers there are."""
     out: dict[tuple[str, str], list] = {}
     for key, state in route_health.items():
         parts = key.split("|")
         if len(parts) != 3 or parts[0] != provider_id:
             continue
-        if int(state.get("consecutive_failures") or 0) <= 0:
+        failed_at = state.get("last_failure_at")
+        if int(state.get("consecutive_failures") or 0) <= 0 \
+                or not isinstance(failed_at, (int, float)):
             continue
         out.setdefault((parts[2], _base_of_family(parts[1])), []).append(
-            (parts[1], state))
+            (_cooldown_until(state), failed_at, parts[1], state))
+    for group in out.values():
+        group.sort(key=lambda e: (e[0], e[1]), reverse=True)
     return out
 
 
 def _shared_family_health(own: "dict | None", family: str, peer: str,
                           siblings: dict) -> "dict | None":
     """One seller's health for `family`, counting its failures under the other
-    variants of the same base family (`glm-5.1`, `glm-5.1@fast`, ...).
+    variants of the same base family (`glm-5.1`, `glm-5.1@fast`, ...), so that
+    renaming a service does not shed a record.
 
-    A seller renaming its service must not shed its record, so a sibling's open
-    failure streak counts against this route -- unless this route has succeeded
-    since: a seller proven good under the variant it serves is not punished for
-    a sibling it fails. Only routes the seller actually advertises are looked up,
-    so a variant it does not serve is never penalized."""
+    The LONGEST cooldown among this route's own streak and the siblings' wins; a
+    newer but shorter streak never shortens an active one. A seller that has
+    succeeded on this route is proven here: a sibling's `model_unavailable` says
+    only that the sibling is not served, and any other sibling failure counts
+    only if newer than that success. Only routes the seller advertises are looked
+    up, so a variant it does not serve is never penalized."""
+    own_failing = own is not None and int(own.get("consecutive_failures") or 0) > 0 \
+        and isinstance(own.get("last_failure_at"), (int, float))
+    best = (_cooldown_until(own), own["last_failure_at"], own) if own_failing else None
     own_success = (own or {}).get("last_success_at")
-    best = own if own and int(own.get("consecutive_failures") or 0) > 0 else None
-    for fam, state in siblings.get((peer, _base_of_family(family)), ()):
+    proven = isinstance(own_success, (int, float))
+    for cooldown_end, failed_at, fam, state in siblings.get(
+            (peer, _base_of_family(family)), ()):
         if fam == family:
             continue
-        failed_at = state.get("last_failure_at")
-        if not isinstance(failed_at, (int, float)):
+        if proven and (failed_at <= own_success
+                       or state.get("latest_error_kind") == "model_unavailable"):
             continue
-        if isinstance(own_success, (int, float)) and failed_at <= own_success:
-            continue
-        if best is None or failed_at > (best.get("last_failure_at") or 0):
-            best = state
-    if best is None or best is own:
+        if best is None or (cooldown_end, failed_at) > best[:2]:
+            best = (cooldown_end, failed_at, state)
+        break  # sorted strongest first: the first qualifying sibling is the best
+    if best is None or best[2] is own:
         return own
     return {**(own or {}),
-            **{k: best.get(k) for k in ("consecutive_failures", "last_failure_at",
-                                        "latest_error_kind", "latest_http_status")}}
+            **{k: best[2].get(k) for k in ("consecutive_failures", "last_failure_at",
+                                           "latest_error_kind", "latest_http_status")}}
 
 
 def _route_health_tier(state: "dict | None") -> int:
@@ -244,6 +257,9 @@ _VARIANT_SUFFIXES = (
     ("-fast", "fast"),
 )
 _VARIANT_PREFIXES = (("e2ee-", "e2ee"),)
+
+_VARIANT_NAMES = frozenset(
+    [v for _, v in _VARIANT_SUFFIXES] + [v for _, v in _VARIANT_PREFIXES])
 
 
 def canon_service(name: str) -> str:

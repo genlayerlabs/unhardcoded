@@ -446,3 +446,78 @@ def test_another_sellers_failures_and_other_families_do_not_spill(tmp_path):
                    error_kind="model_unavailable", http_status=404)
     assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
         == ["clean"]
+
+
+def test_a_newer_shorter_sibling_failure_does_not_end_an_active_cooldown(tmp_path):
+    from sources.antseed import MODEL_UNAVAILABLE_COOLDOWN_BASE_MS as BASE
+    now = int(time.time() * 1000)
+    # two failures on the family leave a doubled cooldown with time to run; a
+    # single, newer failure on the variant has a shorter one that ends sooner
+    _seed_market([_peer("renamer", 0.01, service="glm-5.1"),
+                  _peer("other", 9.0, service="glm-5.1")])
+    for ts in (now - 2 * BASE + 60_000, now - 60_000):
+        seed_route_obs("antseed", "glm-5.1", "renamer", ok=False, ts=ts,
+                       error_kind="model_unavailable", http_status=404)
+    seed_route_obs("antseed", "glm-5.1@fast", "renamer", ok=False, ts=now - 30_000,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+@pytest.mark.parametrize("failure_first", [True, False])
+def test_an_unadvertised_sibling_404_does_not_hide_a_proven_route(
+        tmp_path, failure_first):
+    now = int(time.time() * 1000)
+    _seed_market([_peer("proven", 0.01, service="glm-5.1-fast")])
+    fail = dict(ok=False, error_kind="model_unavailable", http_status=404)
+    if failure_first:
+        seed_route_obs("antseed", "glm-5.1@web", "proven", ts=now - 5000, **fail)
+    seed_route_obs("antseed", "glm-5.1@fast", "proven", ok=True, n=3, ts=now - 3000)
+    if not failure_first:
+        seed_route_obs("antseed", "glm-5.1@web", "proven", ts=now - 1000, **fail)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["proven"]
+
+
+def test_an_unproven_rename_still_inherits_the_sibling_failure(tmp_path):
+    _seed_market([_peer("new", 0.01, service="glm-5.1-fast"),
+                  _peer("other", 9.0, service="glm-5.1-fast")])
+    seed_route_obs("antseed", "glm-5.1@web", "new", ok=False,
+                   error_kind="model_unavailable", http_status=404)
+    assert [o["peer_id"] for o in AntSeedSource(VCATALOG).offers_sync("antseed")] \
+        == ["other"]
+
+
+class _Counting(dict):
+    reads = 0
+
+    def get(self, key, default=None):
+        if key == "last_failure_at":
+            type(self).reads += 1
+        return super().get(key, default)
+
+
+def _lookup_reads(peers):
+    from sources.antseed import (_shared_family_health, _siblings_by_seller,
+                                 _VARIANT_NAMES)
+    families = ["glm-5.1"] + [f"glm-5.1@{v}" for v in sorted(_VARIANT_NAMES)]
+    health = {}
+    for i in range(peers):
+        for fam in families:
+            health[f"antseed|{fam}|p{i}"] = _Counting(
+                consecutive_failures=1, last_failure_at=1_000 + i,
+                latest_error_kind="timeout")
+    _Counting.reads = 0
+    groups = _siblings_by_seller(health, "antseed")
+    for i in range(peers):
+        for fam in families:
+            _shared_family_health(health[f"antseed|{fam}|p{i}"], fam, f"p{i}", groups)
+    return _Counting.reads, peers * len(families)
+
+
+def test_family_health_work_per_offer_is_constant():
+    small, offers_small = _lookup_reads(50)
+    large, offers_large = _lookup_reads(100)
+    assert large <= 2 * small + 1
+    assert large / offers_large <= small / offers_small + 1
+    assert large / offers_large <= 6
