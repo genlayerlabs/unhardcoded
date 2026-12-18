@@ -268,3 +268,12 @@ def test_tenant_key_is_never_mixed_with_an_operator_local_provider(managed_host,
     assert env['CUSTOM_CLOUD_SECRET'] == 'tenant-test-key'
     assert allowed == {'custom_cloud', 'bedrock'}
     assert managed == {'bedrock'}
+
+
+def test_tenant_hosts_gate_on_the_base_hosts_current_credits(managed_host):
+    # Tenant hosts are rebuilt per request from the base host's live state, so
+    # one credits refresh on the base host reaches every managed tenant.
+    managed_host.update_metrics('__credits', 'antseed', {'free_credits_remaining_usd': 0.9})
+    assert {r['provider'] for r in choices(managed_host.for_tenant(7, {}, ['antseed', 'bedrock']))} == {'bedrock'}
+    managed_host.update_metrics('__credits', 'antseed', {'free_credits_remaining_usd': 6.89})
+    assert {r['provider'] for r in choices(managed_host.for_tenant(7, {}, ['antseed', 'bedrock']))} == {'antseed', 'bedrock'}

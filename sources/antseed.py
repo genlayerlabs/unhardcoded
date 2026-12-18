@@ -351,6 +351,7 @@ class AntSeedSource:
         self._ratios_expire = 0.0
         self._funded: dict[str, int] = {}
         self._funded_expire = 0.0
+        self._stale_warned: set[str] = set()
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
 
@@ -1253,21 +1254,39 @@ class AntSeedSource:
         belt and braces both failing open together, which is how the 402 storm
         this whole path exists to prevent comes back. `credits` means "money we
         can PROVE is spendable", and a row nobody is writing proves nothing."""
-        out: dict[str, Balance] = {}
         # Off the request path and after this tick's pricing()/offers_sync, so the
         # offer counts it reads are current.
         self._refresh_wallet_health()
+        out = self.credits()
+        rpc = _wallet_rpc_url()
+        for bal in out.values():
+            addr = bal["detail"].get("wallet")
+            if rpc and addr:
+                bal["detail"].update(await _fetch_chain_balances(rpc, addr))
+        return out
+
+    def credits(self) -> dict[str, Balance]:
+        """Per-proxy escrow from buyer_status, by the rules of `balances()`, without
+        its on-chain wallet read and wallet health: only what the host envelope's
+        funding clause gates on. Store reads only, so it is cheap to run often."""
+        out: dict[str, Balance] = {}
         for pid in self.provider_ids:
             data = self._store.buyer_status(pid)
             fresh = self._status_is_fresh(data)
             available = None
             if fresh:
                 available = decimal_amount((data or {}).get("deposits_available"))
+            stale = bool(data) and not fresh
+            if stale and pid not in self._stale_warned:
+                # once per stale spell: this runs on every credits tick
+                _log.warning("antseed: %s buyer_status is stale (>%ds) — "
+                             "publishing 0 credits so the funding gate closes; "
+                             "is the sidecar alive?", pid, STALE_AFTER_S)
+            if stale:
+                self._stale_warned.add(pid)
+            else:
+                self._stale_warned.discard(pid)
             if available is None:
-                if data and not fresh:
-                    _log.warning("antseed: %s buyer_status is stale (>%ds) — "
-                                 "publishing 0 credits so the funding gate closes; "
-                                 "is the sidecar alive?", pid, STALE_AFTER_S)
                 out[pid] = {
                     "kind": "deposits_usdc",
                     "value": Decimal(0),
@@ -1283,10 +1302,6 @@ class AntSeedSource:
             detail = {"reserved": data.get("deposits_reserved"),
                       "wallet": data.get("wallet_address"),
                       "connection": data.get("connection_state")}
-            rpc = _wallet_rpc_url()
-            addr = data.get("wallet_address")
-            if rpc and addr:
-                detail.update(await _fetch_chain_balances(rpc, addr))
             out[pid] = {
                 "kind": "deposits_usdc",
                 "value": available,

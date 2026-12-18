@@ -190,3 +190,30 @@ def start_refresh_tasks(host: Any, catalog: dict,
     immediately; cadence is per-source."""
     return [asyncio.create_task(_run_source(host, catalog, s))
             for s in registry if s.poll_interval_s]
+
+
+# Half the sidecar's 60 s buyer_status write cadence: a new escrow reading
+# reaches the funding gate within ~30 s, for one indexed row read per proxy.
+CREDITS_REFRESH_S = 30
+
+
+async def refresh_credits_once(host: Any, source: Any) -> None:
+    """Publish one source's credits and nothing else. Never raises: a source that
+    raises keeps the credits last published."""
+    try:
+        push_credits(host, await asyncio.to_thread(source.credits))
+    except Exception as exc:  # noqa: BLE001 — isolation is the contract
+        _log.warning("credits refresh failed for %s: %s", source.name, exc)
+
+
+async def _run_credits(host: Any, source: Any) -> None:
+    while True:
+        await refresh_credits_once(host, source)
+        await asyncio.sleep(CREDITS_REFRESH_S)
+
+
+def start_credits_refresh(host: Any, registry: list[ProviderSource]) -> list[asyncio.Task]:
+    """Keep funding gates current without the full refreshers, which also push
+    prices: one loop per source that publishes `credits()`."""
+    return [asyncio.create_task(_run_credits(host, s))
+            for s in registry if callable(getattr(s, "credits", None))]
