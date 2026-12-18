@@ -7,19 +7,21 @@
 const { pgConfig } = require('./db.js');
 
 // GREATEST: the buyer can briefly save an older total over a newer one.
+// polled_at: when this write happened, which the router needs to trust a row.
 const UPSERT_SELLER_CHANNEL = `INSERT INTO seller_channels
-  (channel_id, utc_day, peer_id, signed_micro_usdc, settled_micro_usdc, status, updated_at, opened_at)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+  (channel_id, utc_day, peer_id, signed_micro_usdc, settled_micro_usdc, status, updated_at, opened_at, polled_at)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
   ON CONFLICT (channel_id, utc_day) DO UPDATE SET
     signed_micro_usdc=GREATEST(seller_channels.signed_micro_usdc, EXCLUDED.signed_micro_usdc),
     settled_micro_usdc=EXCLUDED.settled_micro_usdc,
     status=EXCLUDED.status,
-    updated_at=EXCLUDED.updated_at`;
+    updated_at=EXCLUDED.updated_at,
+    polled_at=EXCLUDED.polled_at`;
 
-function channelRows(dump) {
+function channelRows(dump, polledAt = Date.now()) {
   if (!Array.isArray(dump)) throw new Error('not a channel list');
   return dump.map(c => [c.sessionId, new Date(c.updatedAt).toISOString().slice(0, 10), c.peerId,
-    c.authMax, c.settledAmount ?? null, c.status, c.updatedAt, c.createdAt ?? null]);
+    c.authMax, c.settledAmount ?? null, c.status, c.updatedAt, c.createdAt ?? null, polledAt]);
 }
 
 async function main() {

@@ -730,7 +730,7 @@ def test_x_router_prices_the_call_at_openrouter_list_price(monkeypatch, result, 
     from shim import _build_x_router
 
     monkeypatch.setattr(openrouter, "_reference_rates",
-                        {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))})
+                        {"public": {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))}})
     xr = _build_x_router(result, frozenset({"codex"}))
     assert xr["openrouter_reference_usd_exact"] == expected
     assert xr["openrouter_reference_usd"] == (float(expected) if expected else None)

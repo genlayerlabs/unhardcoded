@@ -395,7 +395,9 @@ _SCHEMA_STATEMENTS = [
     # what is signed between that poll and midnight counts for the next day. WRITTEN
     # by the antseed sidecar (write-channels.js) on the poll loop. settled is NULL
     # when the buyer did not see a settlement. Never pruned: it is a money audit
-    # trail with few rows. updated_at and opened_at in MILLISECONDS.
+    # trail with few rows. updated_at and opened_at in MILLISECONDS. polled_at, also
+    # in MILLISECONDS, is when the sidecar last wrote the row: the channel's own
+    # updated_at does not move while it is idle.
     """CREATE TABLE IF NOT EXISTS seller_channels (
         channel_id         TEXT NOT NULL,
         utc_day            DATE NOT NULL,
@@ -407,6 +409,7 @@ _SCHEMA_STATEMENTS = [
         PRIMARY KEY (channel_id, utc_day)
     )""",
     "ALTER TABLE seller_channels ADD COLUMN IF NOT EXISTS opened_at BIGINT",
+    "ALTER TABLE seller_channels ADD COLUMN IF NOT EXISTS polled_at BIGINT",
     # What each antseed seller charged its other buyers over the last day, relative to
     # its advertised prices, from settlements on the chain, between 1.0 and 1.4. REPLACED daily by the antseed sidecar
     # (write-history.js). updated_at in MILLISECONDS.
@@ -3594,6 +3597,43 @@ def seller_price_ratios(tolerance: Decimal, window_days: int = 7,
                 "history_since": int(now * 1000) - _SELLER_HISTORY_MAX_AGE_MS}).fetchall()}
     except Exception as exc:  # noqa: BLE001 — measurement read is best-effort
         _log.warning("host_store seller_price_ratios failed: %s", exc)
+        return None
+
+
+# The buyer's maximum reserve per channel. It reserves less when the seller asks
+# for less, and the channel list carries neither: headroom assumes the maximum.
+_CHANNEL_RESERVE_MICRO_USDC = 1_000_000
+# Signed totals lag spend by a sidecar poll, so one advance of headroom is not enough.
+_CHANNEL_MIN_HEADROOM_MICRO_USDC = 2 * _SELLER_ADVANCE_MICRO_USDC
+
+_FUNDED_CHANNEL_PEERS_SQL = """
+SELECT peer_id, %(reserve)s - signed_micro_usdc FROM (
+    SELECT DISTINCT ON (peer_id) peer_id, signed_micro_usdc, status, updated_at, polled_at FROM (
+        SELECT DISTINCT ON (channel_id) channel_id, peer_id, signed_micro_usdc, status,
+               updated_at, opened_at, polled_at
+          FROM seller_channels ORDER BY channel_id, updated_at DESC, utc_day DESC
+    ) latest
+     ORDER BY peer_id, opened_at DESC NULLS LAST, updated_at DESC
+) newest
+ WHERE status = 'active' AND updated_at >= %(since)s AND polled_at >= %(polled_since)s
+   AND %(reserve)s - signed_micro_usdc >= %(headroom)s
+"""
+
+
+def funded_channel_peers(idle_ms: int, polled_ms: int) -> "dict[str, int] | None":
+    """{peer_id: micro-USDC left} for sellers whose newest payment channel, the one
+    the buyer pays through, is active, changed within `idle_ms`, was written by the
+    sidecar within `polled_ms` and still covers two request advances. None on a
+    store error. Each channel counts by its newest row."""
+    now_ms = int(time.time() * 1000)
+    try:
+        with _get_pool().connection(timeout=0.3) as conn:
+            conn.execute("SET LOCAL statement_timeout = '500ms'")
+            return {peer: int(left) for peer, left in conn.execute(_FUNDED_CHANNEL_PEERS_SQL, {
+                "reserve": _CHANNEL_RESERVE_MICRO_USDC, "headroom": _CHANNEL_MIN_HEADROOM_MICRO_USDC,
+                "since": now_ms - idle_ms, "polled_since": now_ms - polled_ms}).fetchall()}
+    except Exception as exc:  # noqa: BLE001 — a failed read offers no channel
+        _log.warning("host_store funded_channel_peers failed: %s", exc)
         return None
 
 

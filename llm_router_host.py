@@ -1000,11 +1000,29 @@ end
         # only on an operator-managed route (operator credential and endpoint):
         # BYO gateways/keys are tenant-controlled and could forge peer health,
         # cooldowns or tool capability for everyone.
+        if self._drop_drained_channel(request, result):
+            return result
         if self._tenant_id is None or (
                 self._uses_managed_credentials(request)
                 and result.get("error_kind") not in {"auth_error", "rate_limit", "payment_required"}):
             _fold_route_outcome(request, result, session=session)
         return result
+
+    def _drop_drained_channel(self, request: dict, result: dict) -> bool:
+        """A payment failure through an offer admitted for its open channel means
+        that channel is spent: drop the seller now instead of at the next channel
+        read. It says nothing about the seller, so it is not route evidence."""
+        offer = request.get("offer")
+        if (result.get("ok") or result.get("error_kind") != "payment_required"
+                or not isinstance(offer, dict) or not offer.get("channel_funded")
+                or not offer.get("peer_id")):
+            return False
+        from sources.antseed import channel_drained
+        channel_drained(offer["peer_id"], int(offer.get("channel_headroom_micro_usdc") or 0))
+        provider = self.config.providers[request["provider_id"]] if request.get("provider_id") else None
+        if provider is not None and provider["discovery_id"]:
+            self.invalidate_discovery(provider["discovery_id"])
+        return True
 
     def dump_state(self) -> dict:
         return _to_py(self.router.dump_state())
@@ -1186,6 +1204,7 @@ end
         else:
             resp = self._call_hook(py_req)
         self._observe_provider_outcome(py_req, resp)
+        self._drop_drained_channel(py_req, resp)
         return _to_lua(self.lua, resp)
 
     def _h_discover(self, discovery_id):

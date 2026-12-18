@@ -8,6 +8,7 @@ import asyncio
 from collections import OrderedDict
 import hashlib
 import json
+import logging
 import math
 import time
 
@@ -107,14 +108,16 @@ async def _aws(host):
 
 
 # OpenRouter's /models listing is public and identical for every tenant: one
-# shared snapshot, refreshed on demand by at most one request at a time. It is
-# used only for tenants with their own OpenRouter key; offers carry no operator
-# latency/health, and calls still authenticate with the tenant's key.
+# shared snapshot, refreshed on demand by at most one request at a time. Its
+# offers are used only for tenants with their own OpenRouter key; they carry no
+# operator latency/health, and calls still authenticate with the tenant's key.
+# Without an operator OpenRouter source, it also publishes the reference prices.
 OPENROUTER_CATALOG_TTL_S = 600
 OPENROUTER_CATALOG_STALE_S = 3600
 OPENROUTER_CATALOG_RETRY_S = 60  # after a failed refresh, do not call OpenRouter again for this long
 _openrouter_public = {'at': 0.0, 'value': None, 'failed_at': None}
 _openrouter_lock = None
+_openrouter_warm = None  # background refresh started for reference prices
 
 
 async def _openrouter_catalog(catalog):
@@ -135,8 +138,9 @@ async def _openrouter_catalog(catalog):
                 return _openrouter_public['value']
             raise RuntimeError('OpenRouter catalog recently unavailable')
         from sources.openrouter import OpenRouterSource
+        # No endpoint details: references cannot drop models OpenRouter cannot currently serve.
         source = OpenRouterSource(catalog, env_get=lambda _key: None, route_stats=lambda: {},
-                                  endpoint_details=False, publish_reference=False)
+                                  endpoint_details=False, reference_origin='public')
         try:
             prices = await source.pricing()
             # `:batch` slugs are OpenRouter batch-processing endpoints at a discount: not
@@ -153,6 +157,31 @@ async def _openrouter_catalog(catalog):
                 await source._client.aclose()
         _openrouter_public.update(at=time.monotonic(), value=value, failed_at=None)
         return value
+
+
+def _warm_openrouter_reference(catalog):
+    """Refresh the public listing in the background so calls of tenants without an
+    OpenRouter connection still get reference prices. The request never waits."""
+    global _openrouter_warm
+    from sources.openrouter import reference_origin
+    if reference_origin() == 'operator':
+        return
+    now = time.monotonic()
+    if _openrouter_public['value'] is not None and now - _openrouter_public['at'] < OPENROUTER_CATALOG_TTL_S:
+        return
+    failed_at = _openrouter_public['failed_at']
+    if failed_at is not None and now - failed_at < OPENROUTER_CATALOG_RETRY_S:
+        return
+    if _openrouter_warm is not None and not _openrouter_warm.done():
+        return
+    # Bounded like a BYO caller: a stalled fetch must not hold the shared lock.
+    _openrouter_warm = asyncio.create_task(asyncio.wait_for(_openrouter_catalog(catalog), timeout=35))
+    _openrouter_warm.add_done_callback(_warm_failed)
+
+
+def _warm_failed(task):
+    if not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).warning('OpenRouter reference prices not refreshed: %r', task.exception())
 
 
 async def _openrouter(host):
@@ -173,6 +202,7 @@ async def _openrouter(host):
 async def prepare(host):
     configs = getattr(host, '_tenant_connections', {})
     host._connection_errors = {}
+    _warm_openrouter_reference(host.catalog())
 
     async def one(name, load, ids):
         # Default to no offers before any network I/O: never fall back to the

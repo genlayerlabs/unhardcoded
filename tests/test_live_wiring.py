@@ -438,7 +438,7 @@ def test_discovered_alias_family_is_policy_addressable():
 
 # ---- AntSeed funding admission (the host envelope's third clause) -------------
 
-def _antseed_host(env=None):
+def _antseed_host(env=None, **offer):
     """The live catalog with ONE AntSeed offer available from the discover hook.
     AntSeed needs no key (`auth = none`), so nothing else gates it — the funding
     clause in policy_envelope is the only thing that can keep it out."""
@@ -457,7 +457,7 @@ def _antseed_host(env=None):
              "price_in_usd_per_mtok": 0.01, "price_out_usd_per_mtok": 0.02,
              "peer_id": "peerA",
              "capabilities": {"context": 400000, "supports_tools": True,
-                              "supports_json_mode": True}},
+                              "supports_json_mode": True}, **offer},
         ],
     } if did == "antseed" else {"ok": False, "error": "x"})
     host.init()
@@ -494,6 +494,69 @@ def test_antseed_is_rejected_until_its_escrow_can_pay():
     # Draining back below one channel reserve takes it out again.
     host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 0.4})
     assert "antseed" not in _providers_for(host)
+
+
+def test_a_seller_with_a_funded_open_channel_needs_no_free_escrow():
+    """Calls on an open channel are paid from its reserve: sources/antseed.py
+    stamps such a seller's offers, and the envelope admits them below the floor."""
+    host = _antseed_host(channel_funded=True)
+    host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 0.4})
+    assert "antseed" in _providers_for(host)
+    host = _antseed_host(channel_funded=False)
+    host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 0.4})
+    assert "antseed" not in _providers_for(host)
+
+
+_ANY_ANTSEED = ["policy", ["and", ["meets_req"], ["provider_eq", "antseed"]],
+                ["neg", ["normalize", ["field", "price_in"]]],
+                ["argmax"], ["id"], ["always", {"action": "next_candidate"}]]
+
+
+def test_low_escrow_offers_from_the_source_pass_the_envelope_through_funded_channels(host_store_clean):
+    import json
+    import host_store
+    import time
+    from conftest import seed_buyer_status, seed_peer_offers
+    from sources.antseed import AntSeedSource
+    market = json.loads((ROOT / "tests/fixtures/antseed_market.json").read_text())
+    seed_peer_offers(market["peers"])
+    seed_buyer_status("antseed", deposits_available="0.9", deposits_reserved="9", wallet_address="0x0")
+    host = _antseed_host()
+    source = AntSeedSource(host.catalog())
+    host.set_discover_hook(lambda did: {"ok": True, "fetched_at_ms": 1, "offers": source.offers_sync(did)}
+                           if did == "antseed" else {"ok": False, "error": "x"})
+    host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 0.9})
+
+    def peers():
+        host.invalidate_discovery("antseed")
+        ranked, _ = host.rank({"policy_ir": _ANY_ANTSEED, "requirements": {"context": 8000}})
+        return {r["candidate"]["offer"]["peer_id"] for r in ranked}
+    assert peers() == set()
+    now = int(time.time() * 1000)
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_channels VALUES ('0x1', CURRENT_DATE, %s, 0, NULL, 'active', %s, 1, %s)",
+                     (market["peers"][0]["peerId"], now, now))
+    source._funded_expire = 0
+    assert peers() == {market["peers"][0]["peerId"]}
+
+
+def test_a_payment_failure_on_a_funded_channel_drops_the_seller_and_is_no_route_evidence(host_store_clean):
+    import asyncio
+    import host_store
+    import sources.antseed as antseed
+    host = _antseed_host(channel_funded=True)
+    request = {"provider_id": "antseed", "model_family": "gpt-5-mini",
+               "offer": {"peer_id": "peerA", "channel_funded": True, "channel_headroom_micro_usdc": 700_000}}
+    host.set_mock_response("antseed", "gpt-5-mini",
+                           {"ok": False, "error_kind": "payment_required", "http_status": 402})
+    asyncio.run(host._resolve_call_async(request))
+    assert antseed._drained == {"peerA": 700_000}
+    assert host_store.route_stats() == {}
+    # without the channel stamp it is a provider payment failure, recorded as before
+    antseed._drained.clear()
+    asyncio.run(host._resolve_call_async({**request, "offer": {"peer_id": "peerA"}}))
+    assert antseed._drained == {}
+    assert host_store.route_stats()
 
 
 _ANY_CANDIDATE = ["policy", ["and", ["meets_req"]],
