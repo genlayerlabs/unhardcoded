@@ -2391,6 +2391,7 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
 
 
 EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
+ENDPOINT_COST_FIELDS = ("admission_cost_usd", "cost_difference_usd")
 USAGE_COST_DETAIL_FIELDS = ("credential_origin", "connection_ref", "decision_provider", "decision_cost_usd",
                             "decision_cost_basis", "decision_credential_origin",
                             "openrouter_reference_usd", "openrouter_reference_usd_exact")
@@ -2443,6 +2444,7 @@ def usage_export(caller: str, after_id: int = 0, limit: int = 1000, *, project_i
                      **({"admission_charge_usd": row[-2]} if row[-2] is not None else {})}
                     if row[-4] is not None else {}),
                  **{field: (row[-1] or {}).get(field) for field in USAGE_COST_DETAIL_FIELDS},
+                 **{field: row[-1][field] for field in ENDPOINT_COST_FIELDS if field in (row[-1] or {})},
                  **({"settlement": row[-1]["settlement"]} if "settlement" in (row[-1] or {}) else {})}
                 for row in rows
             ],

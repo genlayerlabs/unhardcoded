@@ -11,12 +11,14 @@ import json
 import math
 import time
 
+import tenant_endpoints
+
 
 _cache = OrderedDict()
 
 
 def configure(catalog, env, connections):
-    allowed = set()
+    allowed = tenant_endpoints.configure(catalog, env, connections)
     aws = connections.get('bedrock') or {}
     if aws.get('access_key_id') and aws.get('secret_access_key') and aws.get('region'):
         env.update(AWS_ACCESS_KEY_ID=aws['access_key_id'], AWS_SECRET_ACCESS_KEY=aws['secret_access_key'],
@@ -196,6 +198,13 @@ async def prepare(host):
             host._connection_errors[name] = 'Could not discover models. Check your connection, permissions and funding.'
 
     tasks = []
+    endpoints = configs.get(tenant_endpoints.GROUP)
+    if endpoints and (error := tenant_endpoints.group_error(host._env, endpoints)):
+        host._connection_errors[tenant_endpoints.GROUP] = error
+    elif endpoints:
+        catalog = host.catalog()
+        for pid in host._endpoint_snapshots:
+            tasks.append(tenant_endpoints.prepare(host, catalog, pid, catalog["providers"][pid]))
     if configs.get('bedrock') and host._env.get('AWS_ACCESS_KEY_ID'):
         ids = [pid for pid, p in host.catalog()['providers'].items() if p.get('api_kind') == 'bedrock']
         tasks.append(one('bedrock', _aws, ids))

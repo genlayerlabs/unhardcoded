@@ -5300,7 +5300,7 @@ def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact
 
 
 def _usage_cost_details(metadata):
-    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS
+    details = {field: metadata[field] for field in host_store.USAGE_COST_DETAIL_FIELDS + host_store.ENDPOINT_COST_FIELDS
                if metadata.get(field) is not None}
     for field in ("credential_origin", "decision_credential_origin"):
         if details.get(field) not in ("managed", "tenant"):
@@ -5314,6 +5314,9 @@ def _usage_cost_details(metadata):
     if isinstance(reference, str) and _EXACT_USD_RE.fullmatch(reference):
         details.update(openrouter_reference_usd=float(reference), openrouter_reference_usd_exact=reference)
     return details
+
+
+_ENDPOINT_STATS_LIMIT = 4096
 
 
 def _record_request(**event: Any) -> None:
@@ -5332,6 +5335,16 @@ def _record_request(**event: Any) -> None:
         cost_usd = max(0.0, cost_usd)  # a call's cost is >= 0; never accumulate negative spend
     key_sha256 = str(event.get("key_sha256") or "").strip().lower()
     key_sha256_prefix = key_sha256[:12] if re.fullmatch(r"[a-f0-9]{64}", key_sha256) else None
+    dynamic = str(event.get("provider") or "").startswith("byo_")
+
+    def counter(group, key):
+        # Endpoint and upstream model names can churn independently of the
+        # operator catalog. Drop new labels at capacity, retaining the ledger.
+        key = str(key or "unknown")
+        if dynamic and key not in group and len(group) >= _ENDPOINT_STATS_LIMIT:
+            return _counter()
+        return group[key]
+
     with _stats_lock:
         _stats["total_requests"] += 1
         if is_error:
@@ -5347,7 +5360,7 @@ def _record_request(**event: Any) -> None:
         # usage_aggregate's family_k fallback for the persistent view).
         family_key = event.get("model_family") or route_key
         for group_name, key in (("by_caller", event.get("caller")), ("by_provider", event.get("provider") or "unknown"), ("by_model_family", family_key), ("by_route", route_key), ("by_served_model", served_key)):
-            c = _stats[group_name][str(key or "unknown")]
+            c = counter(_stats[group_name], key)
             c["requests"] += 1
             if is_error:
                 c["errors"] += 1
@@ -5361,7 +5374,7 @@ def _record_request(**event: Any) -> None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
         caller = str(event.get("caller") or "unknown")
         for group_name, key in (("by_caller_provider", event.get("provider") or "unknown"), ("by_caller_model_family", family_key), ("by_caller_route", route_key), ("by_caller_served_model", served_key)):
-            c = _stats[group_name][caller][str(key or "unknown")]
+            c = counter(_stats[group_name][caller], key)
             c["requests"] += 1
             if is_error:
                 c["errors"] += 1
@@ -5389,7 +5402,7 @@ def _record_request(**event: Any) -> None:
             if cost_usd is not None:
                 c["cost_usd"] = round(float(c.get("cost_usd") or 0.0) + cost_usd, 6)
             for group_name, key in (("by_key_provider", event.get("provider") or "unknown"), ("by_key_model_family", family_key), ("by_key_route", route_key), ("by_key_served_model", served_key)):
-                kc = _stats[group_name][key_sha256][str(key or "unknown")]
+                kc = counter(_stats[group_name][key_sha256], key)
                 kc["requests"] += 1
                 if is_error:
                     kc["errors"] += 1

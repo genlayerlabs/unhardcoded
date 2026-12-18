@@ -9,6 +9,7 @@ import uuid
 from contextlib import AsyncExitStack, suppress
 from typing import Awaitable, Callable, Any
 
+from byo_http import is_endpoint, public_egress
 from provider_adapters.common import (
     mark_peer_response,
     CACHE_CONTROL,
@@ -168,7 +169,7 @@ def _prepare_openai_call(
         base_url.rstrip("/").endswith(":11434/v1")
     )
 
-    if is_ollama:
+    if is_ollama and not is_endpoint(request):
         endpoint = seller_endpoint or base_url
         if endpoint.startswith("https://ollama.com"):
             auth_headers = _resolve_ollama_cloud_auth(
@@ -252,6 +253,8 @@ def make_http_call_provider(
     _extra = dict(extra_headers or {})
 
     def call(request: dict) -> dict:
+        if is_endpoint(request):
+            return _err('unsupported_api_kind', 0, 0, 'Tenant endpoints require guarded async transport')
         if request.get('protocol') == 'decisions':
             return _err('unsupported_api_kind', 0, 0, 'Decision requests require the async decision transport')
         api_kind = request.get("api_kind", "openai_compatible")
@@ -533,8 +536,8 @@ def make_async_call_provider(
                             provider_rules=provider_rules, _timing=timing,
                         )
                     else:
-                        from byo_http import buyer_client, is_byo_buyer
-                        if is_byo_buyer(request, _env_get):
+                        from byo_http import buyer_client
+                        if public_egress(request, _env_get):
                             async with buyer_client() as buyer:
                                 timing.data["phase"] = "connection_pool"
                                 resp = await _post_bounded(buyer, url, json=body, headers=headers, timeout=timeout, **timing.http_options(buyer))
@@ -670,6 +673,8 @@ async def _stream_openai_compatible_impl(
         return err
     url, body, headers, timeout = prep
     body["stream"] = True
+    if is_endpoint(request):
+        body["stream_options"] = {"include_usage": True}
     rules = (provider_rules or {}).get(request.get("provider_id")) or {}
 
     t0 = time.monotonic()
@@ -681,8 +686,8 @@ async def _stream_openai_compatible_impl(
         return _peer_capacity_error(
             str(peer_id or ""), int(cap or 0), gate_error, t0)
 
-    from byo_http import buyer_client, is_byo_buyer
-    _byo = is_byo_buyer(request, env_get or os.environ.get)
+    from byo_http import buyer_client
+    _byo = public_egress(request, env_get or os.environ.get)
     _owns_client = client is None or _byo
     if _owns_client:
         import httpx
@@ -891,6 +896,8 @@ async def call_with_cost_allowance(request, allowance, client, env_get, prepared
     """Dispatch one constrained request without redirects or adapter subcalls."""
     import httpx
 
+    if is_endpoint(request):
+        return _err("unsupported_api_kind", 0, 0, "Tenant endpoints cannot use shared allowances")
     url, body, bound = prepared
     headers, err = _resolve_auth_headers(request, env_get)
     if err is not None:

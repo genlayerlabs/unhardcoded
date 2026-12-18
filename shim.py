@@ -2246,7 +2246,8 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
     resp = result.get("response") or {}
     chosen = result.get("chosen") or {}
     basis = _cost_basis(result, subscription_providers)
-    computed_rates = _computed_token_rates(chosen) if basis == "computed" else None
+    endpoint = (chosen.get("provider_id") or "").startswith("byo_") and result.get("credential_origin") == "tenant"
+    computed_rates = _computed_token_rates(chosen) if basis == "computed" or endpoint else None
     if estimated := resp.get("estimated_rates") if resp.get("cost_estimated") else None:
         computed_rates = decimal_amount(estimated["in"]), decimal_amount(estimated["out"])
     inference_cost = _executed_cost_usd(result, subscription_providers, computed_rates=computed_rates)
@@ -2266,6 +2267,12 @@ def _build_x_router(result: dict, subscription_providers=frozenset(),
         "decision_trace": _trim_trace(result.get("trace")),
         "compact": _compact_suggested(resp),
     }
+    if endpoint and None not in computed_rates and all(
+            type(resp.get(k)) is int and resp[k] >= 0 for k in ("tokens_in", "tokens_out")):
+        admission = token_cost(resp, computed_rates)
+        x_router.update(_cost_fields("admission_cost_usd", admission))
+        if basis == "reported" and x_router["cost_usd"] is not None:
+            x_router["cost_difference_usd"] = float(inference_cost - admission)
     if x_router["provider"] != "flow":
         x_router.update(
             winning_inference_cost_usd=x_router["cost_usd"],

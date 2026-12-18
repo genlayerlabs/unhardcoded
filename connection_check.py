@@ -11,9 +11,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+import byo_http
 import control_plane_client as cp
 import host_store
 import settings
+import tenant_endpoints
 from internal_api import CONNECTION_CHECK_PATH, _gate, connection_check_scope
 from llm_router_host import ManagedProviderUnavailable
 from provider_adapters.anthropic import _anthropic_request
@@ -219,11 +221,37 @@ async def _buyer_probe(env, catalog):
             "reason": reason, "message": message}
 
 
+async def _endpoint_probe(provider, env, config, catalog):
+    try:
+        # Check the current listing with the same rate and family rules as routing.
+        offers = await tenant_endpoints.discover(provider, env, config, catalog, previous=[])
+    except httpx.HTTPStatusError as exc:
+        raise _provider_failure(exc.response.status_code, None) from None
+    state = tenant_endpoints.snapshot(env, provider["discovery_id"], config)
+    eligible = [o for o in offers if state.permits(o["wire_model_id"])]
+    if not eligible:
+        return {"model_count": 0, "reason": "unknown", "message": "No eligible priced models to check."}
+    cheapest = min(eligible, key=lambda o: o["price_in_usd_per_mtok"] + o["price_out_usd_per_mtok"])
+    model = cheapest["wire_model_id"]
+    body = {"model": model, "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}
+    headers = {"Authorization": "Bearer " + env[provider["auth_env"]]}
+    async with byo_http.buyer_client() as client:
+        status, data = await _document(client, "POST", provider["base_url"] + "/chat/completions", headers, body)
+    if status in (403, 404):
+        tenant_endpoints.deny(state, model)
+    _check_document(status, data)
+    if not isinstance(data.get("choices"), list) or not data["choices"]:
+        raise ProbeFailure("unknown")
+    return {"model_count": len(eligible)}
+
+
 async def _probe(host, tenant_id, provider_id, scope):
     catalog = host.catalog()
     provider = catalog.get("providers", {}).get(provider_id)
-    if provider is None:
+    dynamic = provider is None and provider_id.startswith("byo_")
+    if provider is None and not dynamic:
         raise ProbeFailure("unknown")
+    provider = provider or {}
     connection_ref = scope.get("connection_ref")
     if connection_ref is None:
         env, connections, managed, _ = await cp.tenant_connections(
@@ -233,6 +261,8 @@ async def _probe(host, tenant_id, provider_id, scope):
         structured = "bedrock" if provider.get("api_kind") == "bedrock" else None
         if provider_id == "antseed":
             structured = "antseed"
+        if dynamic:
+            structured = tenant_endpoints.GROUP
         env, connections = await cp.probe_connection(
             tenant_id, provider_id, connection_ref,
             auth_env=auth_env(provider), structured=structured,
@@ -242,8 +272,14 @@ async def _probe(host, tenant_id, provider_id, scope):
     env, allowed, _ = host.tenant_provider_config(
         catalog, tenant_id, env, managed, connections, **scope,
     )
+    if dynamic and (error := tenant_endpoints.group_error(env, connections.get(tenant_endpoints.GROUP, {}))):
+        return {"model_count": 0, "reason": "unknown", "message": error}
     if provider_id not in allowed:
         raise ProbeFailure("bad_credential")
+    if dynamic:
+        provider = catalog["providers"][provider_id]
+        config = connections[tenant_endpoints.GROUP][provider["endpoint_name"]]
+        return await _endpoint_probe(provider, env, config, catalog)
     if provider.get("api_kind") == "bedrock":
         return {"model_count": await asyncio.to_thread(_bedrock_probe, env)}
     if provider_id == "antseed":
@@ -288,6 +324,8 @@ def install(app, host):
             try:
                 async with asyncio.timeout(TIMEOUT):
                     result.update(await _probe(host, int(tenant_id), provider_id, scope))
+            except tenant_endpoints.ListingLimitError as exc:
+                result.update(reason="unknown", message=str(exc))
             except ProbeFailure as exc:
                 result.update(reason=exc.reason, message=exc.message)
             except (httpx.RequestError, TimeoutError, cp.RouteUnavailable, ManagedProviderUnavailable):

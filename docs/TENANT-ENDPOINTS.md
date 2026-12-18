@@ -1,0 +1,74 @@
+# Named OpenAI-compatible endpoints
+
+The tenant provider environment can supply up to eight named connections in
+`connections.openai_compatible`. Each name maps to a base URL including the
+API version, a bearer token, and a pricing source. For example, a control
+plane can build the following object using its saved credentials.
+
+```python
+connections = {
+    "openai_compatible": {
+        "Primary": {"base_url": "https://api.together.ai/v1",
+                    "token": primary_token, "pricing": "together"},
+        "Secondary": {"base_url": "https://gateway.example/v1",
+                      "token": secondary_token, "pricing": "openrouter",
+                      "multiplier": 1.2},
+    }
+}
+```
+
+Use the provider ID returned by `/x/saas/connections` for policy targets and
+connection checks. To compute it before discovery, use
+`tenant_endpoints.provider_id(tenant_id, name)`. It prefixes `byo_` to the
+first 32 hex characters of SHA-256 over the ASCII-escaped compact JSON array
+`[integer_tenant_id,name]`. Names are case sensitive. Rotation preserves
+policy targets. Renaming creates a new identity. Pass the opaque usage
+reference in `connection_refs["provider:" + provider_id]`. A saved connection
+probe should return only the named entry for that identity.
+
+## Discovery and checks
+
+The router appends `/models` and `/chat/completions` to the public HTTPS
+base URL. Ordinary discovery only reads the list. An explicit check uses
+fresh discovery and the configured pricing source. It sends one chat request
+with a one-token output limit to the eligible model with the lowest sum of
+input and output rates. If no priced, permitted model remains, the check
+reports zero eligible models and skips generation.
+
+The catalog's `connection_errors` reports a group error under
+`openai_compatible` if the scope has more than eight named endpoints or
+an invalid tenant ID. This disables the group for that scope. A listing
+over 512 rows or 4 MiB is rejected in full and the error appears under the
+provider ID. A previously good snapshot stays available during this error.
+
+Each replica keeps up to 128 snapshots keyed by scope, provider
+ID, URL and token digest. It evicts the least recently used entry first.
+Discovery runs on the request path. On a miss,
+after five minutes, or after a 30-second failure retry delay, callers for
+the same cached identity wait together for a refresh with a 15-second
+deadline. They do not receive stale offers while the refresh is running.
+
+Round-robin traffic across more than 128 identities on a replica can evict
+each snapshot before reuse, causing a `/models` request on every visit.
+OpenRouter pricing also consults the shared reference snapshot, which has
+its own refresh interval. Model-specific 403 and 404 responses suppress the
+wire ID across refreshes for that key. Eviction removes both the rates and
+the denial set. A cold replica or restart can also retry a denied model.
+
+## Rates and usage
+
+- The default `together` reader accepts a top-level array or an OpenAI
+  `data` array with `pricing.input` and `pricing.output` in USD per million
+  tokens. Register additional readers in `tenant_endpoints.PRICE_SOURCES`.
+- `openrouter` scales a unique matching public family rate by a positive
+  multiplier (default 1). Matching removes the vendor path, trims whitespace,
+  folds case and replaces underscores with hyphens. Versions and suffixes
+  must match exactly. An unmatched model requires its own endpoint rates.
+- Both rates must be finite and between 0 and 1,000 inclusive. A failed
+  refresh retains the last good rates. A rejected listing credential clears
+  the offers. Inference uses the original model ID.
+- With input and output token counts, `admission_cost_usd` records the cost
+  at the admitted rates using the router's cached-token convention.
+  A valid numeric `usage.cost`, including zero, takes precedence for
+  `cost_usd`. In that case `cost_difference_usd` records reported minus
+  calculated cost. Existing shared reservation limits remain operator-owned.
