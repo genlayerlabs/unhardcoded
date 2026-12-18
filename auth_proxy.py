@@ -4454,6 +4454,7 @@ async def proxy(path: str, request: Request) -> Response:
     # Budget reservation is the LAST admission step before the capacity permit;
     # from here on every exit path must settle it (see _settle_reservation).
     reservation: dict[str, Any] | None = None
+    own_only, refusal = False, None
     admission_scope = admission_hold = None
     budget_levels = _budget_levels(auth, key_identity, key_limits)
     budget_period = time.strftime("%Y-%m", time.gmtime())
@@ -4554,10 +4555,16 @@ async def proxy(path: str, request: Request) -> Response:
                 for field in ("guidance", "help_url"):
                     if value := (shared_budget or shared_allowance).get(field):
                         error[field] = value
-            _record_reject(reason=code, path="/" + path,
-                           caller=caller, status=402, route=requested_route,
-                           tenant_id=tenant_id, subject=subject, refusal_code=code)
-            return JSONResponse(status_code=402, content={"error": error})
+            if shared_exhausted and exhausted_level is None:
+                # Nothing is left to pay a managed provider with, but the scope's own
+                # credentials cost it nothing: serve the call with those alone.
+                # The organization, project and environment limits were checked above.
+                own_only, reservation, refusal = True, None, (code, error)
+            else:
+                _record_reject(reason=code, path="/" + path,
+                               caller=caller, status=402, route=requested_route,
+                               tenant_id=tenant_id, subject=subject, refusal_code=code)
+                return JSONResponse(status_code=402, content={"error": error})
 
     def _settle_reservation(cost: Decimal | float | None, scope_cost: Decimal | float | None = None) -> None:
         if reservation is None:
@@ -4701,11 +4708,16 @@ async def proxy(path: str, request: Request) -> Response:
                 consume_slot = origin == "tenant" and allowance_id is not None
                 shared_charge = Decimal(0)
                 outcome = "none"
-                if consume_slot:
-                    # A managed attempt that failed before the own key served still cost its charge.
-                    outcome, shared_charge = "request_allowance", attempted_charge
+                # Whatever settles, never more than the hold that authorized the call.
+                lost = min(attempted_charge, admission_hold) if reservation else Decimal(0)
+                if consume_slot and lost:
+                    # A managed attempt failed before the own key served. The slot stays
+                    # unused and the call settles as a fallback at what that attempt cost.
+                    consume_slot, outcome, shared_charge = False, "tenant_fallback", lost
+                elif consume_slot:
+                    outcome = "request_allowance"
                 elif origin == "tenant" and reservation:
-                    outcome, shared_charge = "tenant_fallback", tenant_fallback + attempted_charge
+                    outcome, shared_charge = "tenant_fallback", min(admission_hold, tenant_fallback + attempted_charge)
                 elif origin == "managed" and reservation:
                     measured = exact_costs.get("winning_inference_cost_usd_exact")
                     if measured is not None:
@@ -4713,6 +4725,12 @@ async def proxy(path: str, request: Request) -> Response:
                     else:
                         outcome = "unmeasured"
                 usage_cost_details = {**(usage_cost_details or {}), "settlement": outcome}
+            elif shared_budget and reservation and consume_slot and attempted_charge:
+                if (usage_cost_details or {}).get("credential_origin") == "tenant" and provider:
+                    # Without a fallback amount, an own key that serves after a failed managed attempt
+                    # still owes that attempt's cost.
+                    shared_charge = min(attempted_charge, admission_hold)
+                    usage_cost_details = {**usage_cost_details, "settlement": "tenant_fallback"}
             if ledger_settled:
                 usage_cost_details = {**(usage_cost_details or {}), "ledger_settled": True}
             if published_route:
@@ -4796,7 +4814,7 @@ async def proxy(path: str, request: Request) -> Response:
         # releases the capacity permit and the budget reservation.
         # Select authorization by a private path. Older routers fail closed
         # and callers cannot opt themselves in through a forwarded header.
-        budget_path = shared_cost.ORIGIN_PATH if tenant_fallback is not None else shared_cost.PATH
+        budget_path = shared_cost.ORIGIN_PATH
         upstream_url = UPSTREAM + (budget_path if shared_budget else f"/{path}")
         if request.url.query and not shared_budget:
             upstream_url += f"?{request.url.query}"
@@ -4805,7 +4823,7 @@ async def proxy(path: str, request: Request) -> Response:
             k: v for k, v in request.headers.items()
             if k.lower() not in {"authorization", "host", "connection", "content-length",
                                  "x-llm-router-tenant", "x-internal-secret",
-                                 control_plane_client.MAX_OUTPUT_HEADER, shared_cost.LIMIT_HEADER, shared_cost.EXPIRY_HEADER, shared_cost.CHARGE_HEADER,
+                                 control_plane_client.MAX_OUTPUT_HEADER, control_plane_client.OWN_KEYS_ONLY_HEADER, shared_cost.LIMIT_HEADER, shared_cost.EXPIRY_HEADER, shared_cost.CHARGE_HEADER,
                                  "x-unhardcoded-scope-version", "x-unhardcoded-project", "x-unhardcoded-environment",
                                  "x-unhardcoded-route", "x-unhardcoded-revision", "x-unhardcoded-policy-id", "x-unhardcoded-preference"}
         }
@@ -4836,12 +4854,28 @@ async def proxy(path: str, request: Request) -> Response:
             except Exception:
                 pass
         if shared_budget:
-            headers[shared_cost.LIMIT_HEADER] = str(admission_hold if tenant_fallback is not None else amount)
+            headers[shared_cost.LIMIT_HEADER] = str(admission_hold if tenant_fallback is not None or own_only else amount)
             headers[shared_cost.EXPIRY_HEADER] = str(shared_expiry)
+        if own_only:
+            headers[control_plane_client.OWN_KEYS_ONLY_HEADER] = "1"
         upstream_req = _client.build_request(request.method, upstream_url, content=body, headers=headers)
         upstream_started = True
         r = await _client.send(upstream_req, stream=True)
         status = r.status_code
+        no_own_candidate = False
+        if own_only and not r.headers.get(control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER) and (
+                status >= 500 and r.headers.get("content-type", "").startswith("application/json")):
+            with contextlib.suppress(Exception):
+                code = ((json.loads(await r.aread()).get("error") or {}).get("code"))
+                no_own_candidate = code in ("no_candidates", "exhausted: no_candidates")
+        if own_only and (no_own_candidate or r.headers.get(control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER)):
+            # No own credential can serve it: the call is refused as it would have been.
+            await r.aclose()
+            upstream_started = False
+            _record_reject(reason=refusal[0], path="/" + path, caller=caller, status=402,
+                           route=requested_route, tenant_id=tenant_id, subject=subject, refusal_code=refusal[0])
+            status = 402
+            return JSONResponse(status_code=402, content={"error": refusal[1]})
         if shared_budget:
             try:
                 shared_charge = attempted_charge = shared_cost.amount(r.headers.get(shared_cost.CHARGE_HEADER))

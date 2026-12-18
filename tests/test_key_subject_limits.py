@@ -93,14 +93,21 @@ class _StreamResp:
 
 
 class _Upstream:
-    def __init__(self, make=lambda: _JsonResp()):
-        self.make, self.requests = make, []
+    def __init__(self, make=lambda: _JsonResp(), own_keys=False):
+        # `own_keys`: the router has an own credential that can serve a call it is told to
+        # serve with own credentials only. Without one it refuses, as the real router does.
+        self.make, self.requests, self.own_keys = make, [], own_keys
 
     def build_request(self, method, url, content=None, headers=None):
         self.requests.append({"headers": headers or {}, "body": content, "url": url})
         return object()
 
     async def send(self, req, stream=True):
+        if (self.requests and cpc.OWN_KEYS_ONLY_HEADER in self.requests[-1]["headers"] and not self.own_keys):
+            self.requests.pop()   # nothing was dispatched to a provider
+            refused = _JsonResp(status_code=402, shared_charge=None)
+            refused.headers[cpc.OWN_KEYS_UNAVAILABLE_HEADER] = "1"
+            return refused
         resp = self.make()
         if isinstance(resp, Exception):
             raise resp
@@ -324,7 +331,7 @@ def test_shared_budget_composes_and_updates_on_next_resolve(monkeypatch):
     key_limit = "0.10"
     assert _post(client).status_code == 200
     assert _budget("s:team")["spent_usd"] == _budget()["spent_usd"] == 0.02
-    assert up.requests[0]["url"].endswith(shared_cost.PATH)
+    assert up.requests[0]["url"].endswith(shared_cost.ORIGIN_PATH)
     assert up.requests[0]["headers"][shared_cost.LIMIT_HEADER] == "0.05"
 
     shared["monthly_budget_usd"] = "0"

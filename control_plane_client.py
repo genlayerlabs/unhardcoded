@@ -66,6 +66,11 @@ CONNECTION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # Set only by the ingress, from the published limits.
 MAX_OUTPUT_HEADER = "x-unhardcoded-max-output-tokens"
 MAX_OUTPUT_RE = re.compile(r"[1-9][0-9]{0,18}")
+# Ingress -> router: serve the call with the scope's own credentials only, because
+# the shared scope has nothing left to pay a managed provider with.
+OWN_KEYS_ONLY_HEADER = "x-unhardcoded-own-keys-only"
+# Router -> ingress: the scope has no own credential that can serve this call.
+OWN_KEYS_UNAVAILABLE_HEADER = "x-unhardcoded-own-keys-unavailable"
 # Router -> ingress: "tenant" when the scope has no managed provider, so a call
 # without final metadata is still known to have used tenant credentials.
 CREDENTIAL_ORIGIN_HEADER = "x-unhardcoded-credential-origin"

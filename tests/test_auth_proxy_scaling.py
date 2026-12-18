@@ -1289,3 +1289,37 @@ def test_fixed_fallback_holds_serialize_across_replicas(host_store_clean):
     assert all(ok for _, ok, _, _ in results)
     assert sorted(held for rejected, _, _, held in results if not rejected) == [fixed, Decimal("0.05")]
     assert Decimal(store.shared_budget_account(7, "team")["committed_usd"]) == Decimal("0.07")
+
+
+def test_concurrent_settlements_against_one_shared_hold(host_store_clean):
+    """Calls served by managed providers and by own keys settle against one allowance at once:
+    only the managed ones are charged to it, every hold is returned, a repeated settlement books nothing."""
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+
+    store = host_store_clean
+    store.shared_budget_account(81, "common", change=(0, Decimal("1"), Decimal(0), None))
+    held = Decimal("0.05")
+    period = time.strftime("%Y-%m", time.gmtime())
+
+    def call(i):
+        reservation = f"call-{i}"
+        rejected, ok, *_ = store.reserve_scoped_budget(
+            81, "k:1", None, None, "common", None, held, reservation, 900, flat=True, strict=True, refundable=True)
+        assert (rejected, ok) == (None, True)
+        managed = i % 2 == 0
+        cost = Decimal("0.03")
+        first = store.settle_subject_budget(reservation, cost, (81, period, ["k:1"]),
+                                            scope_cost_usd=cost if managed else Decimal(0))
+        again = store.settle_subject_budget(reservation, cost, (81, period, ["k:1"]),
+                                            scope_cost_usd=cost if managed else Decimal(0))
+        return first, again
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(call, range(40)))
+    assert all(first == (True, True) and again == (False, True) for first, again in outcomes)
+    account = store.shared_budget_account(81, "common")
+    assert Decimal(account["committed_usd"]) == Decimal("0.03") * 20
+    with store._get_pool().connection() as conn:
+        assert conn.execute("SELECT count(*) FROM subject_budget_reservations WHERE NOT released").fetchone()[0] == 0
+    assert store.subject_budgets(81, period, ["k:1"])[0]["spent_usd"] == pytest.approx(0.03 * 40)

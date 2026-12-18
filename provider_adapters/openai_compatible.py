@@ -712,6 +712,9 @@ async def _stream_openai_compatible_impl(
                         usage = chunk["usage"]
                     for choice in chunk.get("choices") or []:
                         delta = choice.get("delta") or {}
+                        if choice.get("error") or choice.get("finish_reason") == "error":
+                            stream_error = choice.get("error") or "stream finished with an error"
+                            break
                         if choice.get("finish_reason"):
                             finish_reason = choice["finish_reason"]
                         for key in ("reasoning", "reasoning_content"):
@@ -740,6 +743,8 @@ async def _stream_openai_compatible_impl(
                                 acc["function"]["name"] = fn["name"]
                             if fn.get("arguments"):
                                 acc["function"]["arguments"] += fn["arguments"]
+                    if stream_error is not None:
+                        break
         except ResponseTooLarge as exc:
             return _err("stream_interrupted" if emitted else "bad_response", 200, _latency(), str(exc))
         except Exception as exc:  # noqa: BLE001 — classified below

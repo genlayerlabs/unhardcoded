@@ -1,4 +1,13 @@
 """An answer without usage data from a model that has no list price."""
+import os
+
+# auth_proxy parses its caller maps at import time. Collected before the dashboard
+# tests, this module must not be the one to import it with the operator's environment.
+os.environ["CALLER_KEYS_JSON"] = '{"internal":"default"}'
+os.environ["CALLER_KEYS_SHA256_JSON"] = "{}"
+os.environ["CALLER_KEYS_BOOTSTRAP_JSON"] = "{}"
+os.environ["DASHBOARD_TRUSTED_USER_HEADER"] = ""
+
 import time
 from decimal import Decimal
 

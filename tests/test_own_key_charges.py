@@ -1,4 +1,4 @@
-"""A managed attempt that fails at a cost is still charged when an own key serves the call."""
+"""Own keys next to managed providers: what the shared scope is charged, and what is served."""
 import asyncio
 import json
 import time
@@ -17,13 +17,26 @@ from shim import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://provider.test"
-MESSAGES = [{"role": "user", "content": "Hi"}]
+BOTH = ["openai|primary", "anthropic|backup"]   # managed first, then the tenant's own key
+OWN = ["anthropic|backup"]
+MANAGED = ["openai|primary"]
 
 
-async def _serve(store, monkeypatch, tmp_path, *, slots, text="Hi"):
-    """One call through ingress and router: `openai` is managed and fails with a 503, which costs its
-    ceiling (unless `text` is too long for it to be sent), then the tenant's own `anthropic` key serves.
-    With no request `slots` left the own key costs the fallback fee."""
+def downstream_debit(row):
+    """What a consumer of the export debits for a row, by the rules of its settlement outcomes."""
+    hold, charge = Decimal(row["admission_hold_usd"]), Decimal(row["admission_charge_usd"])
+    outcome = row.get("settlement")
+    if outcome in ("request_allowance", "none", "unmeasured"):
+        return Decimal(0)
+    assert outcome in ("tenant_fallback", "managed"), row
+    assert row["credential_origin"] == {"tenant_fallback": "tenant", "managed": "managed"}[outcome]
+    return min(charge, hold)   # a call is never debited above its hold
+
+
+async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="Hi", fallback="0.02",
+                 allowance="1", own=True, caps=None, managed_status=503):
+    """One call through ingress and router. `openai` is managed and answers `managed_status`
+    (a 503 costs its ceiling, an input too long to send costs nothing); `anthropic` is the tenant's own."""
     import auth_proxy
 
     config = tmp_path / "router.lua"
@@ -41,24 +54,33 @@ async def _serve(store, monkeypatch, tmp_path, *, slots, text="Hi"):
     monkeypatch.setattr(auth_proxy, "_caller_auth_async", AsyncMock(return_value={
         "ok": True, "tenant_id": 42, "caller": "team", "digest": "a" * 64, "meta": {}}))
     now = int(time.time())
+    shared = {"scope": "prepaid", "monthly_budget_usd": "1", "require_allowance": True, "max_call_cost_usd": "0.05"}
+    if fallback:
+        shared["tenant_fallback_usd"] = fallback
     route = {"route": "route:assistant", "revision": 1, "policy_id": "a" * 64,
-             "policy_ir": compile_intent({"targets": ["openai|primary", "anthropic|backup"]}),
+             "policy_ir": compile_intent({"targets": targets}),
              "key": {"id": 1, "subject": "k:1"},
-             "limits": {"shared_budget": cp._parse_shared_budget({
-                 "scope": "team", "monthly_budget_usd": "1", "require_allowance": True,
-                 "max_call_cost_usd": "0.05", "tenant_fallback_usd": "0.02"})}}
-    route["request_allowance"] = {"period_start": now - 1, "period_end": now + 3600, "request_count": slots}
+             "request_allowance": {"period_start": now - 1, "period_end": now + 3600, "request_count": slots},
+             "limits": {"shared_budget": cp._parse_shared_budget(shared), **({"scope_budgets": caps} if caps else {})}}
     monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=route))
-    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(
-        return_value=({"ANTHROPIC_API_KEY": "own"}, {}, ["openai"], {})))
+    monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(
+        {"ANTHROPIC_API_KEY": "own"} if own else {}, {}, ["openai"], {})))
+    own_calls = []
 
     async def tenant(request):
+        own_calls.append(request["provider_id"])
         return {"ok": True, "response": {"text": "done", "cost_reported": 99}}
 
+    managed_calls = []
+
+    def managed(request):
+        managed_calls.append(request)
+        return httpx.Response(managed_status)
+
     host.set_async_call_hook(tenant)
-    store.shared_budget_account(42, "team", change=(0, Decimal("1"), Decimal(0), None))
+    store.shared_budget_account(42, "prepaid", change=(0, Decimal(allowance), Decimal(0), None))
     async with (
-        httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as provider,
+        httpx.AsyncClient(transport=httpx.MockTransport(managed)) as provider,
         httpx.AsyncClient(transport=httpx.ASGITransport(
             app=create_app(host, shared_cost_http=provider))) as router,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
@@ -70,27 +92,87 @@ async def _serve(store, monkeypatch, tmp_path, *, slots, text="Hi"):
             json={"model": "route:assistant", "max_tokens": 5,
                   "messages": [{"role": "user", "content": text}]})
         await asyncio.to_thread(auth_proxy.drain_settles)
+    rows = store.usage_export("team", now=now + 3600)["rows"]
+    committed = Decimal(store.shared_budget_account(42, "prepaid")["committed_usd"])
+    return response, rows, committed, own_calls, len(managed_calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slots,text,charge", [
+    (0, "Hi", ".05"),          # fallback .02 + failed .04, within the .05 hold
+    (1, "Hi", ".04"),          # the slot is kept; the failed attempt is a fallback settlement
+    (0, "x" * 300, ".02"),     # never sent: only the fallback
+    (1, "x" * 300, "0")])      # never sent: the slot serves it
+async def test_what_is_settled_is_what_is_debited(host_store_clean, monkeypatch, tmp_path, slots, text, charge):
+    response, (row,), committed, own_calls, _ = await _serve(
+        host_store_clean, monkeypatch, tmp_path, slots=slots, text=text)
     assert response.status_code == 200, response.text
-    (row,) = store.usage_export("team", now=now + 3600)["rows"]
-    return row, Decimal(store.shared_budget_account(42, "team")["committed_usd"])
+    assert own_calls == ["anthropic"]
+    assert Decimal(row["admission_charge_usd"]) <= Decimal(row["admission_hold_usd"])
+    assert Decimal(row["admission_charge_usd"]) == Decimal(charge) == committed
+    assert downstream_debit(row) == committed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("slots,settlement,fee", [
-    (0, "tenant_fallback", Decimal(".02")),
-    (1, "request_allowance", Decimal(0))])
-async def test_a_failed_managed_attempt_is_charged_when_an_own_key_serves(
-        host_store_clean, monkeypatch, tmp_path, slots, settlement, fee):
-    row, committed = await _serve(host_store_clean, monkeypatch, tmp_path, slots=slots)
-    assert row["settlement"] == settlement
-    # The failed attempt cost its ceiling; the own key's fee comes on top.
-    assert Decimal(row["admission_charge_usd"]) == Decimal(".04") + fee
-    assert committed == Decimal(".04") + fee
+async def test_a_failed_managed_attempt_keeps_the_request_slot(host_store_clean, monkeypatch, tmp_path):
+    await _serve(host_store_clean, monkeypatch, tmp_path, slots=1)
+    with host_store_clean._get_pool().connection() as conn:
+        assert conn.execute("SELECT coalesce(sum(used), 0) FROM request_allowance_periods").fetchone()[0] == 0
+    await _serve(host_store_clean, monkeypatch, tmp_path, slots=1, text="x" * 300)
+    with host_store_clean._get_pool().connection() as conn:
+        assert conn.execute("SELECT sum(used) FROM request_allowance_periods").fetchone()[0] == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("slots,fee", [(0, Decimal(".02")), (1, Decimal(0))])
-async def test_a_managed_attempt_that_was_never_sent_adds_nothing(
-        host_store_clean, monkeypatch, tmp_path, slots, fee):
-    row, committed = await _serve(host_store_clean, monkeypatch, tmp_path, slots=slots, text="x" * 300)
-    assert Decimal(row["admission_charge_usd"]) == fee == committed
+async def test_without_a_fallback_amount_a_failed_attempt_is_still_debited(host_store_clean, monkeypatch, tmp_path):
+    response, (row,), committed, own_calls, _ = await _serve(
+        host_store_clean, monkeypatch, tmp_path, fallback=None, slots=1)
+    assert response.status_code == 200 and own_calls == ["anthropic"]
+    assert row["settlement"] == "tenant_fallback"
+    assert committed == Decimal(row["admission_charge_usd"]) == Decimal(".04") == downstream_debit(row)
+
+
+@pytest.mark.asyncio
+async def test_an_own_key_is_served_without_a_fallback_amount(host_store_clean, monkeypatch, tmp_path):
+    response, (row,), committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, targets=OWN, fallback=None, slots=1)
+    assert (response.status_code, own_calls, managed_calls) == (200, ["anthropic"], 0)
+    assert committed == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback,slots", [(None, 1), ("0.02", 1)])
+async def test_an_exhausted_scope_serves_own_keys_and_never_a_managed_provider(
+        host_store_clean, monkeypatch, tmp_path, fallback, slots):
+    response, rows, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, fallback=fallback, slots=slots, allowance="0")
+    assert response.status_code == 200, response.text
+    assert (own_calls, managed_calls) == (["anthropic"], 0)
+    assert committed <= Decimal(fallback or 0)
+
+
+@pytest.mark.asyncio
+async def test_an_exhausted_scope_still_refuses_a_call_only_a_managed_provider_could_serve(
+        host_store_clean, monkeypatch, tmp_path):
+    response, rows, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, targets=MANAGED, fallback=None, slots=1, allowance="0")
+    assert response.status_code == 402
+    assert (own_calls, managed_calls, committed) == ([], 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_an_exhausted_scope_without_own_keys_gives_the_usual_refusal(host_store_clean, monkeypatch, tmp_path):
+    response, _, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, fallback=None, slots=1, allowance="0", own=False)
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "shared_allowance_exhausted"
+    assert (own_calls, managed_calls, committed) == ([], 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_own_keys_do_not_bypass_an_exhausted_monthly_limit(host_store_clean, monkeypatch, tmp_path):
+    response, _, _, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, fallback=None, slots=1, allowance="0", caps={"organization": "0"})
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "organization_budget_exhausted"
+    assert (own_calls, managed_calls) == ([], 0)

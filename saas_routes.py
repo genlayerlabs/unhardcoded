@@ -362,12 +362,18 @@ def install(app, scoped, handle_chat, chat_request):
         try:
             env, connections_config, managed, refs = await cp.tenant_connections(
                 tenant_id, credential_names(scoped.base.catalog()), **scope)
+            if request.headers.get(cp.OWN_KEYS_ONLY_HEADER) == "1":
+                managed = ()
             child = await asyncio.to_thread(
                 scoped.base.for_tenant, tenant_id, env, managed, connections_config,
                 connection_refs=refs, **scope)
             child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
+        if request.headers.get(cp.OWN_KEYS_ONLY_HEADER) == "1" and not child._tenant_allowed:
+            return JSONResponse({"error": {"message": "No own credential can serve this call",
+                                           "type": "budget_error", "code": "own_keys_unavailable"}},
+                                status_code=402, headers={cp.OWN_KEYS_UNAVAILABLE_HEADER: "1"})
         if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:
             from tenant_providers import prepare
             await prepare(child)

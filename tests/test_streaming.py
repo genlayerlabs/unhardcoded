@@ -378,3 +378,65 @@ def test_error_inside_the_stream_before_output_is_classified(error, kind):
     resp, deltas, _ = _run_stream(["data: " + json.dumps({"error": error}), "data: [DONE]"])
     assert deltas == []
     assert (resp["ok"], resp["error_kind"]) == (False, kind)
+
+
+CHOICE_ERRORS = [
+    {"choices": [{"delta": {}, "finish_reason": "error", "error": {"message": "overloaded", "code": 529}}]},
+    {"choices": [{"delta": {}, "finish_reason": "error"}]},
+    {"choices": [{"delta": {}, "error": {"message": "overloaded"}}]},
+]
+
+
+@pytest.mark.parametrize("final", CHOICE_ERRORS)
+def test_error_in_a_choice_after_output_is_interrupted(final):
+    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": "par"}}]}),
+             "data: " + json.dumps(final), "data: [DONE]"]
+    resp, deltas, _ = _run_stream(lines)
+    assert deltas == ["par"]
+    assert (resp["ok"], resp["error_kind"]) == (False, "stream_interrupted")
+
+
+def test_error_in_a_choice_before_output_is_a_provider_error():
+    resp, deltas, _ = _run_stream(["data: " + json.dumps(CHOICE_ERRORS[0]), "data: [DONE]"])
+    assert deltas == []
+    assert (resp["ok"], resp["error_kind"]) == (False, "server_error")
+
+
+def test_an_interrupted_stream_counts_against_the_provider():
+    from llm_router_host import LLMRouterHost
+
+    config = ROOT / "tests/fixtures/saas.lua"
+    outcomes = {}
+
+    async def run(final):
+        host = LLMRouterHost(ROOT / "core/router.lua", config, env={"OPENAI_API_KEY": "test"})
+        host.init()
+        lines = ["data: " + json.dumps({"choices": [{"delta": {"content": "par"}}]})]
+        if final:
+            lines += ["data: " + json.dumps(final), "data: [DONE]"]
+        else:
+            lines += ["data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}), "data: [DONE]"]
+
+        async def provider(request, emit):
+            client = FakeStreamClient(FakeStreamResponse(200, lines=lines))
+            return await streaming.stream_openai_compatible(
+                {**request, "auth": {"kind": "none"}}, emit, client=client)
+
+        async def unary(request):
+            return await provider(request, _noop)
+        host.set_async_call_hook(unary)
+        from saas_routes import compile_intent
+        result = await host.execute_async({"policy_ir": compile_intent({"targets": ["openai|primary"]}),
+                                           "messages": [{"role": "user", "content": "hi"}]})
+        state = host.dump_state()
+        outcomes[bool(final)] = (result["ok"], state)
+
+    async def _noop(_):
+        pass
+
+    asyncio.run(run(None))
+    asyncio.run(run(CHOICE_ERRORS[0]))
+    breakers = {k: v[1].get("circuit_breakers", {}).get("openai", {}).get("consecutive_failures", 0)
+                for k, v in outcomes.items()}
+    assert breakers == {False: 0, True: 1}
+    assert outcomes[False][0] is True and outcomes[True][0] is False
