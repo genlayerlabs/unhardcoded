@@ -225,6 +225,8 @@ async def _endpoint_probe(provider, env, config, catalog):
     try:
         # Check the current listing with the same rate and family rules as routing.
         offers = await tenant_endpoints.discover(provider, env, config, catalog, previous=[])
+    except tenant_endpoints.ReferenceUnavailable as exc:
+        return {"model_count": 0, "reason": "unknown", "message": str(exc)}
     except httpx.HTTPStatusError as exc:
         raise _provider_failure(exc.response.status_code, None) from None
     state = tenant_endpoints.snapshot(env, provider["discovery_id"], config)

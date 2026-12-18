@@ -114,18 +114,99 @@ async def test_guarded_probe_and_stream_pin_destination(base, service, monkeypat
 
 @pytest.mark.asyncio
 async def test_exact_family_prices_and_last_good(base, service, monkeypatch):
-    service["rows"] = {"data": [MODEL, {"id": "vendor/model-v1-plus"}, {"id": "vendor/other",
+    service["rows"] = {"data": [MODEL, {"id": "vendor/model-v1-plus"}, {"id": "vendor/model-v1-turbo",
         "pricing": {"input": 2, "output": 3}}, {"id": "bad", "pricing": {"input": -1, "output": 4}}]}
     monkeypatch.setattr(endpoints, "reference_prices", AsyncMock(return_value={"model-v1": ("model-v1", 2, 6)}))
     host = child(base, pricing="openrouter", multiplier=1.5)
     await prepare(host)
     rows = {r["family"]: (r["price_in"], r["price_out"]) for r in choices(host)}
-    assert rows == {"model-v1": (3, 9), "other": (2, 3)}
+    assert rows == {"model-v1": (3, 9)}
+    from saas_routes import preview
+    ranked = preview(host, {"targets": [PID + "|model-v1", PID + "|model-v1-turbo"]})["ranked"]
+    assert [r["family"] for r in ranked] == ["model-v1"]
     host._endpoint_snapshots[PID].refresh = 0
     service["get"] = 503
     await prepare(host)
-    assert len(choices(host)) == 2
+    assert choices(host)[0]["price_in"] == 3
     assert len(service["calls"]) == 2
+
+    service["get"] = 200
+    scrape = child(base, pricing="together")
+    await prepare(scrape)
+    assert {r["family"]: (r["price_in"], r["price_out"]) for r in choices(scrape)} == {
+        "model-v1": (1, 4), "model-v1-turbo": (2, 3)}
+
+
+@pytest.mark.asyncio
+async def test_reference_outage_never_uses_endpoint_rates(base, service, monkeypatch):
+    reference = AsyncMock(return_value={"model-v1": ("model-v1", 2, 6)})
+    monkeypatch.setattr(endpoints, "reference_prices", reference)
+    host = child(base, pricing="openrouter", multiplier=1.5)
+    await prepare(host)
+    reference.side_effect = httpx.HTTPStatusError(
+        "unavailable", request=httpx.Request("GET", "https://reference.invalid"), response=httpx.Response(403))
+    host._endpoint_snapshots[PID].refresh = 0
+    await prepare(host)
+    row, = choices(host)
+    assert (row["price_in"], row["price_out"]) == (3, 9)
+    cold = child(base, pricing="openrouter", multiplier=2)
+    await prepare(cold)
+    assert not choices(cold)
+    config = {**CONFIG, "pricing": "openrouter"}
+    monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": config}})))
+    result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
+    assert result["model_count"] == 0
+    assert "OpenRouter" in result["message"]
+    assert all(not body for _, _, body in service["calls"])
+
+
+@pytest.mark.asyncio
+async def test_cold_reference_failure_retries_after_30_seconds(base, service, monkeypatch):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(endpoints, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    reference = AsyncMock(side_effect=[RuntimeError(), {"model-v1": ("model-v1", 2, 6)}])
+    monkeypatch.setattr(endpoints, "reference_prices", reference)
+    for elapsed in (0, 29):
+        clock.now = 100 + elapsed
+        host = child(base, pricing="openrouter", multiplier=1.5)
+        await prepare(host)
+        assert not choices(host)
+        assert "OpenRouter" in host._connection_errors[PID]
+        assert reference.await_count == 1
+
+    clock.now = 130
+    await prepare(host)
+    row, = choices(host)
+    assert (row["price_in"], row["price_out"]) == (3, 9)
+    assert PID not in host._connection_errors
+    assert reference.await_count == 2
+
+
+RATE = {"model_family": "model-v1", "price_in_usd_per_mtok": 2, "price_out_usd_per_mtok": 6}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refs", [
+    [RATE, dict(RATE, price_in_usd_per_mtok=3)],
+    [RATE, dict(RATE, model_family="Model_V1")],
+    [dict(RATE, price_out_usd_per_mtok=-1)],
+    [{"model_family": "model-v1"}],
+    [],
+])
+async def test_successful_refresh_drops_ineligible_reference_rates(base, service, monkeypatch, refs):
+    import tenant_providers
+
+    public = AsyncMock(return_value=({}, [RATE, RATE]))
+    monkeypatch.setattr(tenant_providers, "_openrouter_catalog", public)
+    host = child(base, pricing="openrouter")
+    await prepare(host)
+    assert choices(host)[0]["price_in"] == 2
+    public.return_value = ({}, refs)
+    host._endpoint_snapshots[PID].refresh = 0
+    await prepare(host)
+    assert not choices(host)
 
 
 @pytest.mark.asyncio
@@ -247,14 +328,15 @@ async def test_oversized_listing_reports_limit_through_retry_window(base, servic
 
 
 @pytest.mark.asyncio
-async def test_probe_uses_eligible_models_and_scaled_reference_rates(base, service, monkeypatch):
-    config = {**CONFIG, "pricing": "openrouter", "multiplier": 3}
+@pytest.mark.parametrize("pricing,count,model", [("openrouter", 1, MODEL["id"]), ("together", 2, "other")])
+async def test_probe_uses_eligible_models_and_scaled_reference_rates(base, service, monkeypatch, pricing, count, model):
+    config = {**CONFIG, "pricing": pricing, "multiplier": 3}
     monkeypatch.setattr(cp, "probe_connection", AsyncMock(return_value=({}, {endpoints.GROUP: {"A B": config}})))
     monkeypatch.setattr(endpoints, "reference_prices", AsyncMock(return_value={"model-v1": ("model-v1", 1, 1)}))
-    service["rows"] = [{"id": "unpriced"}, MODEL, {"id": "other", "pricing": {"input": 2, "output": 3.5}}]
+    service["rows"] = [{"id": "unpriced"}, MODEL, {"id": "other", "pricing": {"input": 2, "output": 1}}]
     result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
-    assert result == {"model_count": 2}
-    assert service["calls"][-1][2]["model"] == "other"
+    assert result == {"model_count": count}
+    assert service["calls"][-1][2]["model"] == model
     service["rows"] = [{"id": "unpriced"}]
     result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
     assert result["model_count"] == 0 and result["reason"] == "unknown"
