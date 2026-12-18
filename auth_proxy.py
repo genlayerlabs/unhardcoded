@@ -4664,6 +4664,9 @@ async def proxy(path: str, request: Request) -> Response:
         nonlocal cost_usd, cost_basis, winning_inference_cost_usd, winning_inference_cost_basis, usage_cost_details
         estimate = _stream_estimate(payload, output_bytes, price)
         usage_cost_details = {**(credential or {}), **(usage_cost_details or {})}
+        # Savings are only meaningful against a known cost.
+        usage_cost_details.pop("openrouter_reference_usd", None)
+        usage_cost_details.pop("openrouter_reference_usd_exact", None)
         winning_inference_cost_usd, winning_inference_cost_basis = float(estimate), basis
         cost_usd = float(estimate + (decimal_amount(usage_cost_details.get("decision_cost_usd")) or 0))
         cost_basis = basis
@@ -5273,12 +5276,15 @@ def _parse_stream_tail(tail: bytes) -> dict[str, Any]:
     return out
 
 
+_EXACT_USD_RE = re.compile(r"[0-9]{1,18}\.[0-9]{12}")
+
+
 def _exact_costs(metadata):
     # Only accept the shim's fixed-scale strings. Bad optional metadata must
     # never cause a ledger insert to fail or be rounded by PostgreSQL.
     return {field: value for field in host_store.EXACT_COST_FIELDS
             if isinstance(value := metadata.get(field), str)
-            and re.fullmatch(r"[0-9]{1,18}\.[0-9]{12}", value)}
+            and _EXACT_USD_RE.fullmatch(value)}
 
 
 def _ledger_costs(total, cost_usd, cost_basis, winning_usd, winning_basis, exact, details):
@@ -5303,6 +5309,10 @@ def _usage_cost_details(metadata):
     if (details.get("credential_origin") != "tenant" or not isinstance(ref, str)
             or not control_plane_client.CONNECTION_REF_RE.fullmatch(ref)):
         details.pop("connection_ref", None)
+    reference = details.pop("openrouter_reference_usd_exact", None)
+    details.pop("openrouter_reference_usd", None)
+    if isinstance(reference, str) and _EXACT_USD_RE.fullmatch(reference):
+        details.update(openrouter_reference_usd=float(reference), openrouter_reference_usd_exact=reference)
     return details
 
 
