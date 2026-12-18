@@ -2391,7 +2391,8 @@ def usage_groups(group_by: str, since_ts: "int | None" = None, caller: "str | No
 
 EXACT_COST_FIELDS = ("cost_usd_exact", "winning_inference_cost_usd_exact", "decision_cost_usd_exact")
 USAGE_COST_DETAIL_FIELDS = ("credential_origin", "connection_ref", "decision_provider", "decision_cost_usd",
-                            "decision_cost_basis", "decision_credential_origin")
+                            "decision_cost_basis", "decision_credential_origin",
+                            "openrouter_reference_usd", "openrouter_reference_usd_exact")
 
 
 _EXPORT_COLS = ("id", "ts", "key_sha256", "subject", "route", "model_family", "provider",

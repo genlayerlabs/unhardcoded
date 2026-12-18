@@ -134,7 +134,7 @@ async def _openrouter_catalog(catalog):
             raise RuntimeError('OpenRouter catalog recently unavailable')
         from sources.openrouter import OpenRouterSource
         source = OpenRouterSource(catalog, env_get=lambda _key: None, route_stats=lambda: {},
-                                  endpoint_details=False)
+                                  endpoint_details=False, publish_reference=False)
         try:
             prices = await source.pricing()
             # `:batch` slugs are OpenRouter batch-processing endpoints at a discount: not

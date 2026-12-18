@@ -705,7 +705,8 @@ def test_export_cursor_pages_in_id_order_with_watermark(monkeypatch):
                         "winning_inference_cost_usd", "winning_inference_cost_basis",
                         "served_model_id", "latency_ms", "credential_origin", "connection_ref",
                         "decision_provider", "decision_cost_usd", "decision_cost_basis",
-                        "decision_credential_origin"}
+                        "decision_credential_origin", "openrouter_reference_usd",
+                        "openrouter_reference_usd_exact"}
     assert row["credential_origin"] is None
     assert row["decision_cost_usd"] is None
     assert row["decision_provider"] is None
@@ -1040,18 +1041,7 @@ def test_route_outcomes_and_usage_for_responses_stream(monkeypatch, host_store_c
     assert (usage["cost_usd"], usage["cost_source"]) == (0.02, "reported")
 
 
-@pytest.mark.parametrize("surface", ["json", "chat_stream", "responses_stream"])
-@pytest.mark.parametrize("fallback,inference_cost,decision_cost,expected_total", [
-    (False, 0.01, 0.001, 0.011),
-    (True, 0.01, 0.001, None),
-    (False, 0.01, None, None),
-    (False, None, 0.001, None),
-    (False, 0.01, 0.0, 0.01),
-])
-def test_scoped_export_preserves_automatic_cost_components(
-        monkeypatch, host_store_clean, surface, fallback, inference_cost, decision_cost, expected_total):
-    from shim import _build_x_router
-
+def _export_through_ingress(monkeypatch, host_store_clean, surface, metadata):
     scope = {"project_id": 8, "environment_id": 9}
 
     def resolve(request):
@@ -1059,16 +1049,6 @@ def test_scoped_export_preserves_automatic_cost_components(
         if request.url.path == "/internal/keys/resolve":
             return httpx.Response(200, json={"active": True, "consumer": "app-a", **scoped})
         return httpx.Response(200, json={**ROUTE, "key": KEY, **scoped})
-
-    metadata = _build_x_router({
-        "chosen": {"provider_id": "openrouter"},
-        "credential_origin": "managed",
-        "response": {"cost_reported": inference_cost},
-        "trace": {"automatic": {"cost_usd": decision_cost, "provider": "typesafe",
-                                "cost_basis": "reported" if decision_cost is not None else None,
-                                "credential_origin": "tenant"},
-                  "decision_path": [{"event": "attempted", "error_kind": "timeout"}] if fallback else []},
-    })
 
     class Stream(_StreamResp):
         async def aiter_raw(self):
@@ -1098,6 +1078,32 @@ def test_scoped_export_preserves_automatic_cost_components(
                         params={"caller": "app-a", **scope})
     assert export.status_code == 200
     row, = export.json()["rows"]
+    return row
+
+
+@pytest.mark.parametrize("surface", ["json", "chat_stream", "responses_stream"])
+@pytest.mark.parametrize("fallback,inference_cost,decision_cost,expected_total", [
+    (False, 0.01, 0.001, 0.011),
+    (True, 0.01, 0.001, None),
+    (False, 0.01, None, None),
+    (False, None, 0.001, None),
+    (False, 0.01, 0.0, 0.01),
+])
+def test_scoped_export_preserves_automatic_cost_components(
+        monkeypatch, host_store_clean, surface, fallback, inference_cost, decision_cost, expected_total):
+    from shim import _build_x_router
+
+    metadata = _build_x_router({
+        "chosen": {"provider_id": "openrouter"},
+        "credential_origin": "managed",
+        "response": {"cost_reported": inference_cost},
+        "trace": {"automatic": {"cost_usd": decision_cost, "provider": "typesafe",
+                                "cost_basis": "reported" if decision_cost is not None else None,
+                                "credential_origin": "tenant"},
+                  "decision_path": [{"event": "attempted", "error_kind": "timeout"}] if fallback else []},
+    })
+
+    row = _export_through_ingress(monkeypatch, host_store_clean, surface, metadata)
     assert row["subject"] == KEY["subject"]
     assert row["provider"] == "openrouter"
     for field, value in (("cost_usd_exact", expected_total),
@@ -1114,6 +1120,42 @@ def test_scoped_export_preserves_automatic_cost_components(
     assert row["decision_credential_origin"] == "tenant"
     assert row["winning_inference_cost_usd"] == inference_cost
     assert row["winning_inference_cost_basis"] == ("reported" if inference_cost is not None else None)
+
+
+@pytest.mark.parametrize("surface", ["json", "chat_stream", "responses_stream"])
+@pytest.mark.parametrize("family,expected", [
+    ("deepseek-v4-1-flash", "0.000282000000"),
+    ("unknown-model", None),
+])
+def test_export_carries_the_openrouter_reference_cost(
+        monkeypatch, host_store_clean, surface, family, expected):
+    import sources.openrouter as openrouter
+    from shim import _build_x_router
+
+    monkeypatch.setattr(openrouter, "_reference_rates",
+                        {"deepseek-v4-1-flash": (Decimal("0.1"), Decimal("0.4"))})
+    metadata = _build_x_router({
+        "chosen": {"provider_id": "antseed", "model_family": family, "price_in": 0.05, "price_out": 0.2},
+        "response": {"tokens_in": 1000, "tokens_cached": 200, "tokens_out": 500},
+    })
+    row = _export_through_ingress(monkeypatch, host_store_clean, surface, metadata)
+    assert row["winning_inference_cost_usd_exact"] == "0.000141000000"
+    assert row["openrouter_reference_usd_exact"] == expected
+    assert row["openrouter_reference_usd"] == (float(expected) if expected else None)
+
+
+@pytest.mark.parametrize("reference", [
+    {"openrouter_reference_usd": 1.0, "openrouter_reference_usd_exact": "not money"},
+    {"openrouter_reference_usd": "1", "openrouter_reference_usd_exact": None},
+    {"openrouter_reference_usd": 9.0, "openrouter_reference_usd_exact": "0.500000000000"},
+])
+def test_ingress_records_only_a_well_formed_reference_cost(reference):
+    details = auth_proxy._usage_cost_details(reference)
+    exact = reference["openrouter_reference_usd_exact"]
+    if exact == "0.500000000000":
+        assert details == {"openrouter_reference_usd": 0.5, "openrouter_reference_usd_exact": exact}
+    else:
+        assert details == {}
 
 
 @pytest.mark.parametrize("options", [{"stream": True}, {"tools": [{"type": "function"}]},
