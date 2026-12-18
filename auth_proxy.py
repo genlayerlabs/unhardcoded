@@ -4559,7 +4559,32 @@ async def proxy(path: str, request: Request) -> Response:
                 # Nothing is left to pay a managed provider with, but the scope's own
                 # credentials cost it nothing: serve the call with those alone.
                 # The organization, project and environment limits were checked above.
-                own_only, reservation, refusal = True, None, (code, error)
+                # Their cost still counts against the key and the monthly caps, which the shared
+                # refusal did not check: hold it there, atomically, before anything is dispatched.
+                if budget_limit is None and not scope_caps:
+                    kept, store_ok, spent_usd = None, True, Decimal(0)   # nothing limits the call
+                    reservation = None
+                else:
+                    kept, store_ok, spent_usd, _reserved = await _admit(
+                        host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
+                        budget_period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
+                        scope_caps=scope_caps)
+                if not store_ok:
+                    _metric_store_error("key_budget")
+                    _record_reject(reason="key_budget_unavailable", path="/" + path,
+                                   caller=caller, status=503, route=requested_route)
+                    return JSONResponse(status_code=503, content={"error": {
+                        "message": "key budget state is temporarily unavailable",
+                        "type": "server_error", "code": "key_budget_unavailable"}})
+                if kept is not None:
+                    kind = _LEVEL_BY_PREFIX.get(kept[:2]) or "key"
+                    code = f"{kind}_budget_exhausted"
+                    _record_reject(reason=code, path="/" + path, caller=caller, status=402,
+                                   route=requested_route, tenant_id=tenant_id, subject=subject, refusal_code=code)
+                    return JSONResponse(status_code=402, content={"error": {
+                        "message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
+                        "budget_usd": float(budget_limits.get(kept) or 0), "spent_usd": round(float(spent_usd), 6)}})
+                own_only, refusal = True, (code, error)
             else:
                 _record_reject(reason=code, path="/" + path,
                                caller=caller, status=402, route=requested_route,
@@ -4780,8 +4805,15 @@ async def proxy(path: str, request: Request) -> Response:
                 settled_cost = (decimal_amount(exact_costs["cost_usd_exact"])
                                 if "cost_usd_exact" in exact_costs else cost_usd)
                 if shared_budget:
-                    # Missing accounting after forwarding keeps the precharge.
-                    _settle_reservation(shared_charge if upstream_started else 0.0)
+                    # Missing accounting after forwarding keeps the precharge. The monthly limits
+                    # count what the call spent, an own key's cost included; the shared scope pays
+                    # only what managed providers charged.
+                    spent = shared_charge
+                    if (tenant_fallback is None and upstream_started and settled_cost is not None
+                            and (usage_cost_details or {}).get("credential_origin") == "tenant"):
+                        spent = attempted_charge + (decimal_amount(settled_cost) or Decimal(0))
+                    _settle_reservation(spent if upstream_started else 0.0,
+                                        scope_cost=None if own_only else shared_charge if upstream_started else None)
                 elif ledger_settled:
                     debit, spent = _ledger_costs(
                         settled_cost, cost_usd, cost_basis, winning_inference_cost_usd,
@@ -4815,7 +4847,8 @@ async def proxy(path: str, request: Request) -> Response:
         # Select authorization by a private path. Older routers fail closed
         # and callers cannot opt themselves in through a forwarded header.
         budget_path = shared_cost.ORIGIN_PATH
-        upstream_url = UPSTREAM + (budget_path if shared_budget else f"/{path}")
+        upstream_url = UPSTREAM + (control_plane_client.OWN_KEYS_PREFIX if own_only else "") + (
+            budget_path if shared_budget else f"/{path}")
         if request.url.query and not shared_budget:
             upstream_url += f"?{request.url.query}"
 
@@ -4864,10 +4897,13 @@ async def proxy(path: str, request: Request) -> Response:
         status = r.status_code
         no_own_candidate = False
         if own_only and not r.headers.get(control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER) and (
-                status >= 500 and r.headers.get("content-type", "").startswith("application/json")):
+                status >= 500 or status == 404) and r.headers.get("content-type", "").startswith("application/json"):
             with contextlib.suppress(Exception):
-                code = ((json.loads(await r.aread()).get("error") or {}).get("code"))
-                no_own_candidate = code in ("no_candidates", "exhausted: no_candidates")
+                body_json = json.loads(await r.aread())
+                code = (body_json.get("error") or {}).get("code")
+                # A 404 without an error object is a router that has no own-keys-only route.
+                no_own_candidate = (code in ("no_candidates", "exhausted: no_candidates")
+                                    or (status == 404 and "error" not in body_json))
         if own_only and (no_own_candidate or r.headers.get(control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER)):
             # No own credential can serve it: the call is refused as it would have been.
             await r.aclose()

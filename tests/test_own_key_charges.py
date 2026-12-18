@@ -33,8 +33,21 @@ def downstream_debit(row):
     return min(charge, hold)   # a call is never debited above its hold
 
 
+def _without_own_keys_routes(app):
+    """A router from before own-keys-only routes: it knows no such path, and ignores the header."""
+    async def old(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith(cp.OWN_KEYS_PREFIX):
+            body = b'{"detail":"Not Found"}'
+            await send({"type": "http.response.start", "status": 404,
+                        "headers": [(b"content-type", b"application/json")]})
+            return await send({"type": "http.response.body", "body": body})
+        return await app(scope, receive, send)
+    return old
+
+
 async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="Hi", fallback="0.02",
-                 allowance="1", own=True, caps=None, managed_status=503):
+                 allowance="1", own=True, caps=None, managed_status=503,
+                 key_cap=None, subject="k:1", own_cost="0.04", old_router=False):
     """One call through ingress and router. `openai` is managed and answers `managed_status`
     (a 503 costs its ceiling, an input too long to send costs nothing); `anthropic` is the tenant's own."""
     import auth_proxy
@@ -59,9 +72,10 @@ async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="H
         shared["tenant_fallback_usd"] = fallback
     route = {"route": "route:assistant", "revision": 1, "policy_id": "a" * 64,
              "policy_ir": compile_intent({"targets": targets}),
-             "key": {"id": 1, "subject": "k:1"},
+             "key": {"id": 1, "subject": subject},
              "request_allowance": {"period_start": now - 1, "period_end": now + 3600, "request_count": slots},
-             "limits": {"shared_budget": cp._parse_shared_budget(shared), **({"scope_budgets": caps} if caps else {})}}
+             "limits": {"shared_budget": cp._parse_shared_budget(shared), **({"scope_budgets": {k: Decimal(v) for k, v in caps.items()}} if caps else {}),
+                        **({"monthly_budget_usd": Decimal(key_cap)} if key_cap is not None else {})}}
     monkeypatch.setattr(cp, "resolve_route", AsyncMock(return_value=route))
     monkeypatch.setattr(cp, "tenant_connections", AsyncMock(return_value=(
         {"ANTHROPIC_API_KEY": "own"} if own else {}, {}, ["openai"], {})))
@@ -69,7 +83,7 @@ async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="H
 
     async def tenant(request):
         own_calls.append(request["provider_id"])
-        return {"ok": True, "response": {"text": "done", "cost_reported": 99}}
+        return {"ok": True, "response": {"text": "done", "cost_reported": float(own_cost)}}
 
     managed_calls = []
 
@@ -82,7 +96,8 @@ async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="H
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(managed)) as provider,
         httpx.AsyncClient(transport=httpx.ASGITransport(
-            app=create_app(host, shared_cost_http=provider))) as router,
+            app=_without_own_keys_routes(create_app(host, shared_cost_http=provider)) if old_router
+            else create_app(host, shared_cost_http=provider))) as router,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=auth_proxy.app),
                           base_url="http://ingress.test") as ingress,
     ):
@@ -95,6 +110,12 @@ async def _serve(store, monkeypatch, tmp_path, *, targets=BOTH, slots=0, text="H
     rows = store.usage_export("team", now=now + 3600)["rows"]
     committed = Decimal(store.shared_budget_account(42, "prepaid")["committed_usd"])
     return response, rows, committed, own_calls, len(managed_calls)
+
+
+def _month_spent(store, *subjects):
+    period = time.strftime("%Y-%m", time.gmtime())
+    rows = store.subject_budgets(42, period, list(subjects))
+    return {subject: Decimal(str(row["spent_usd"])) for subject, row in zip(subjects, rows)}
 
 
 @pytest.mark.asyncio
@@ -176,3 +197,57 @@ async def test_own_keys_do_not_bypass_an_exhausted_monthly_limit(host_store_clea
     assert response.status_code == 402
     assert response.json()["error"]["code"] == "organization_budget_exhausted"
     assert (own_calls, managed_calls) == ([], 0)
+
+
+# ---- the key's and the group's monthly limits, and the monthly totals -------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subject", ["k:1", "g:7"])
+async def test_a_zero_key_or_group_limit_refuses_own_keys_when_the_scope_is_empty(
+        host_store_clean, monkeypatch, tmp_path, subject):
+    response, _, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, fallback=None, slots=1, allowance="0",
+        key_cap="0", subject=subject)
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "key_budget_exhausted"
+    assert (own_calls, managed_calls, committed) == ([], 0, 0)
+    assert _month_spent(host_store_clean, subject) == {subject: 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowance", ["0", "1"])
+async def test_own_key_spend_counts_against_monthly_limits_not_the_shared_scope(
+        host_store_clean, monkeypatch, tmp_path, allowance):
+    kwargs = dict(targets=OWN, fallback=None, slots=1, allowance=allowance, caps={"organization": "0.05"})
+    first, _, committed, own_calls, managed_calls = await _serve(host_store_clean, monkeypatch, tmp_path, **kwargs)
+    assert (first.status_code, own_calls, managed_calls) == (200, ["anthropic"], 0)
+    assert _month_spent(host_store_clean, "o:42") == {"o:42": Decimal("0.04")}
+    second, _, committed, own_calls, managed_calls = await _serve(host_store_clean, monkeypatch, tmp_path, **kwargs)
+    assert second.status_code == 402
+    assert second.json()["error"]["code"] == "organization_budget_exhausted"
+    assert (own_calls, managed_calls, committed) == ([], 0, 0)
+    assert _month_spent(host_store_clean, "o:42") == {"o:42": Decimal("0.04")}
+
+
+def test_the_last_monthly_capacity_goes_to_one_of_two_concurrent_own_key_calls(host_store_clean):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = host_store_clean
+    caps = [("o:42", Decimal("0.05"))]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda i: store.reserve_subject_budget(
+            42, "k:1", "2030-01", None, Decimal("0.05"), f"call-{i}", 900, scope_caps=caps)[:2], range(2)))
+    assert sorted(outcome[0] or "" for outcome in outcomes) == ["", "o:42"]
+    assert all(ok for _, ok in outcomes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("targets", [MANAGED, BOTH])
+async def test_an_older_router_never_dispatches_a_managed_call_for_an_empty_scope(
+        host_store_clean, monkeypatch, tmp_path, targets):
+    response, _, committed, own_calls, managed_calls = await _serve(
+        host_store_clean, monkeypatch, tmp_path, targets=targets, fallback=None,
+        slots=1, allowance="0", old_router=True)
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "shared_allowance_exhausted"
+    assert (own_calls, managed_calls, committed) == ([], 0, 0)

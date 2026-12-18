@@ -332,6 +332,10 @@ def install(app, scoped, handle_chat, chat_request):
                 raise ValueError()
         except ValueError:
             return JSONResponse({"error": {"message": "Invalid tenant"}}, status_code=400)
+        own_keys_only = request.scope["path"].startswith(cp.OWN_KEYS_PREFIX + "/")
+        if own_keys_only:
+            request.scope["path"] = request.scope["path"][len(cp.OWN_KEYS_PREFIX):]
+        request.scope["own_keys_only"] = own_keys_only
         scope = {}
         if any(value is not None for value in scope_headers):
             try:
@@ -362,7 +366,7 @@ def install(app, scoped, handle_chat, chat_request):
         try:
             env, connections_config, managed, refs = await cp.tenant_connections(
                 tenant_id, credential_names(scoped.base.catalog()), **scope)
-            if request.headers.get(cp.OWN_KEYS_ONLY_HEADER) == "1":
+            if own_keys_only:
                 managed = ()
             child = await asyncio.to_thread(
                 scoped.base.for_tenant, tenant_id, env, managed, connections_config,
@@ -370,7 +374,7 @@ def install(app, scoped, handle_chat, chat_request):
             child.max_output_tokens = int(output_cap) if output_cap else None
         except (cp.RouteUnavailable, ManagedProviderUnavailable):
             return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
-        if request.headers.get(cp.OWN_KEYS_ONLY_HEADER) == "1" and not child._tenant_allowed:
+        if own_keys_only and not child._tenant_allowed:
             return JSONResponse({"error": {"message": "No own credential can serve this call",
                                            "type": "budget_error", "code": "own_keys_unavailable"}},
                                 status_code=402, headers={cp.OWN_KEYS_UNAVAILABLE_HEADER: "1"})

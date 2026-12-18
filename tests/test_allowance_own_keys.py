@@ -86,3 +86,24 @@ def test_own_keys_do_not_pass_an_exhausted_monthly_limit(monkeypatch, client, le
     _empty(client)
     assert _post(client).json()["error"]["code"] == f"{level}_budget_exhausted"
     assert up.requests == []
+
+
+@pytest.mark.parametrize("allowance", [ALLOWANCE, CREDIT])
+def test_a_zero_key_limit_is_not_bypassed_by_an_empty_scope(monkeypatch, client, allowance):
+    from decimal import Decimal as D
+    up = _nested(monkeypatch, CAPS, monthly_budget_usd=D("0"), shared_allowance=allowance,
+                 upstream=_Upstream(reply(**OWN_KEY), own_keys=True))
+    _empty(client)
+    answer = _post(client)
+    assert (answer.status_code, answer.json()["error"]["code"]) == (402, "key_budget_exhausted")
+    assert up.dispatched == [] and up.requests == []
+    assert _spent() == _everywhere(0)
+
+
+def test_an_empty_scope_holds_the_monthly_limits_before_dispatching(monkeypatch, client):
+    up = _nested(monkeypatch, {"organization": "0.05"}, shared_allowance=CREDIT,
+                 upstream=_Upstream(reply(**OWN_KEY), own_keys=True))
+    _empty(client)
+    assert _post(client).status_code == 200
+    assert _post(client).json()["error"]["code"] == "organization_budget_exhausted"
+    assert len(up.dispatched) == 1

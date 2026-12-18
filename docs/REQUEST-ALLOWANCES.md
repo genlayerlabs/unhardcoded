@@ -92,9 +92,14 @@ is exported the same way; one that no managed attempt preceded has no
 
 When the shared scope has nothing left (or cannot afford the hold), the
 ingress still serves the call with the scope's own credentials: it sends
-`x-unhardcoded-own-keys-only: 1`, and the router drops every managed
-provider from that request. The organization, project and environment limits
-are checked first and still apply. A scope without an own credential that can
+`x-unhardcoded-own-keys-only: 1` on the path prefixed with
+`/_internal/own-keys-only`, and the router drops every managed provider from
+that request. Routers that predate the prefix answer 404, which the ingress
+treats as "no own key can serve", so a mixed-version rollout never dispatches
+a managed provider for an empty scope. The key's, the group's and the
+organization, project and environment monthly limits are held atomically
+before dispatch, and the call's actual spend is booked against them, never
+against the shared scope. A scope without an own credential that can
 serve the call is refused with the usual budget error.
 
 The original cost fields still describe usage. A decision can appear before

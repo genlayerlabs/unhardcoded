@@ -96,7 +96,8 @@ class _Upstream:
     def __init__(self, make=lambda: _JsonResp(), own_keys=False):
         # `own_keys`: the router has an own credential that can serve a call it is told to
         # serve with own credentials only. Without one it refuses, as the real router does.
-        self.make, self.requests, self.own_keys = make, [], own_keys
+        # `requests` is everything the ingress forwarded; `dispatched` is what reached a provider.
+        self.make, self.requests, self.own_keys, self.dispatched = make, [], own_keys, []
 
     def build_request(self, method, url, content=None, headers=None):
         self.requests.append({"headers": headers or {}, "body": content, "url": url})
@@ -104,10 +105,10 @@ class _Upstream:
 
     async def send(self, req, stream=True):
         if (self.requests and cpc.OWN_KEYS_ONLY_HEADER in self.requests[-1]["headers"] and not self.own_keys):
-            self.requests.pop()   # nothing was dispatched to a provider
             refused = _JsonResp(status_code=402, shared_charge=None)
             refused.headers[cpc.OWN_KEYS_UNAVAILABLE_HEADER] = "1"
             return refused
+        self.dispatched.append(self.requests[-1] if self.requests else None)
         resp = self.make()
         if isinstance(resp, Exception):
             raise resp
@@ -343,7 +344,7 @@ def test_shared_budget_composes_and_updates_on_next_resolve(monkeypatch):
         "guidance": shared["guidance"], "help_url": shared["help_url"],
     }
     assert _budget()["spent_usd"] == 0.02
-    assert len(route_reads) == 3 and len(up.requests) == 1
+    assert len(route_reads) == 3 and len(up.dispatched) == 1
 
 
 @pytest.mark.parametrize("cost,status,expected", [(None, 200, 0.05), (None, 500, 0.05), (0.0, 200, 0.0)])
@@ -380,7 +381,7 @@ def test_shared_allowance_endpoint_and_ingress(monkeypatch):
     assert denied.status_code == 402
     assert denied.json()["error"]["code"] == "shared_allowance_exhausted"
     assert denied.json()["error"]["guidance"] == "Contact your administrator."
-    assert len(upstream.requests) == 1
+    assert len(upstream.dispatched) == 1
     auth_proxy.drain_settles()
     state = client.get(path, headers=headers).json()
     assert state["settled_usd"] == state["committed_usd"] == "0.020000000000"
@@ -1218,7 +1219,7 @@ def test_shared_allowance_refuses_when_exhausted_and_follows_changes(monkeypatch
     assert denied.json()["error"]["guidance"] == "Contact your administrator."
     state = _set_allowance(client, "0")
     assert _post(client).status_code == 402
-    assert upstream.requests == []
+    assert upstream.dispatched == []
     assert Decimal(_allowance_state(client)["precharged_usd"]) == 0
     # A balance below the flat reservation reserves only what remains.
     state = _set_allowance(client, "0.03", revision=state["revision"])
@@ -1232,7 +1233,11 @@ def test_shared_allowance_refuses_when_exhausted_and_follows_changes(monkeypatch
     state = _set_allowance(client, "0.10", revision=state["revision"])
     assert _post(client).status_code == 200
     assert _allowance_state(client)["committed_usd"] == "0.040000000000"
-    assert len(upstream.requests) == 2
+    assert len(upstream.dispatched) == 2
+    # Every refused call was still forwarded as own-keys-only, on a route older routers lack.
+    refused = [r for r in upstream.requests if r not in upstream.dispatched]
+    assert refused and all(cpc.OWN_KEYS_ONLY_HEADER in r["headers"]
+                           and r["url"].startswith("http://router:18080" + cpc.OWN_KEYS_PREFIX) for r in refused)
 
 
 @pytest.mark.parametrize("cost,status,expected", [
@@ -1385,7 +1390,7 @@ def test_strict_shared_budget_fails_closed_on_missing_null_and_expired_allowance
     state = _put_shared(client, state["revision"]).json()
     assert state["expires_at"] is None
     assert _post(client).status_code == 200
-    assert len(upstream.requests) == 3
+    assert len(upstream.dispatched) == 3
     auth_proxy.drain_settles()
 
 

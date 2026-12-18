@@ -1399,7 +1399,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if allowance.denial and not allowance.dispatched:
             reply = _openai_error("No provider attempt fits the shared cost envelope",
                                   "budget_error", 402, code=allowance.denial)
-            if request.headers.get(control_plane_client.OWN_KEYS_ONLY_HEADER) == "1":
+            if request.scope.get("own_keys_only"):
                 reply.headers[control_plane_client.OWN_KEYS_UNAVAILABLE_HEADER] = "1"
         if isinstance(reply, dict):
             reply = JSONResponse(reply)
