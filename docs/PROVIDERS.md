@@ -98,25 +98,36 @@ The seller's other families are not affected. Models that AntSeed does not audit
 keep the passive check only.
 
 The sidecar reads the verdicts once an hour (`ANTSEED_VERDICT_INTERVAL`, seconds)
-in `antseed/write-verdicts.js`, never on the request path, and keeps the live ones in
-`seller_verdicts` with the time of the read in `seller_verdict_reads`. It takes the RPC
-URL from the AntSeed config, as `write-channels.js` does, and refuses a chain other
-than Base. Per poll it reads the `agentStatus` counts of at most 200 sellers (the longest
-unread first) through Multicall3, and `serviceStatus` only for the services of
-sellers whose counts are not both 0, at most 400 calls, each request with a 10 second
-timeout. Errors are logged by class only, never with the URL.
+in `antseed/write-verdicts.js`, never on the request path, and keeps one row per seller
+and service name in `seller_verdicts`: `SAME`, `DIFF`, `UNDETERMINED` or `NONE`
+(nothing live), each with the time it was read. It takes the RPC URL from the AntSeed
+config, as `write-channels.js` does, and refuses a chain other than Base. Reads go
+through Multicall3, 100 calls per request with a 10 second timeout, and are bounded per
+poll: the `agentStatus` counts of at most 200 sellers (the longest unread first), then at
+most 1000 `serviceStatus` calls. Their order is: every service of a seller with a live
+`SAME` or `DIFF` count, then every name already flagged, also one the seller no longer
+advertises (so a `DIFF` cannot be shed by dropping an alias; it is rechecked until it is
+cleared or expires), then the rest, never read first and then the longest unread. Each
+service keeps its own read time, so a seller with more services than one poll reads is
+covered over successive polls, and sellers with an inconclusive audit only are found the
+same way. Errors are logged by class only, never with the URL.
 
-A read replaces a seller's stored verdicts in one transaction, so a cleared or
-expired verdict is gone after the next complete read. A failed or partial read
-changes nothing for the sellers it did not finish: the router keeps using their
-last good read for at most 24 hours, and after that the verdicts have no effect. An
-RPC failure never blocks a request or empties the market. Rows older than 48 hours
-are removed.
+A service read replaces its row, so a cleared or expired verdict becomes `NONE` at the
+next read. A failed or partial read changes nothing for what it did not finish: the router
+keeps using the last good row for at most 24 hours, and after that it has no effect. An
+RPC failure never blocks a request or empties the market. Rows not read for 48 hours are
+removed.
 
-`/x/market` shows `published_verdict` for each AntSeed row: the live `verdict` for
-that exact name (or null), whether it `excluded` the seller for the family, its
-`valid_until_epoch`, and `read_at`, the time in milliseconds the seller was last
-read. Excluded offers stay listed, with `tradable` false and trust 0.
+The router never queries for verdicts while ranking. Each source takes the live rows
+(at most 20,000) from the store into memory at start and in its 5 minute refresh, and
+checks their age again at every use. A buyer's snapshot (the gateway's `/snapshot`) carries
+the verdicts and their read times, so the same rules apply on that path.
+
+`/x/market` shows `published_verdict` for each AntSeed row: the `verdict` for that exact
+name (`SAME`, `DIFF`, `UNDETERMINED` or null), whether the seller is `excluded` for the
+family (by a `DIFF` on any name of it, advertised or not), its `valid_until_epoch`, and
+`read_at`, the time in milliseconds the seller was last read. `UNDETERMINED` changes no
+trust. Excluded offers stay listed, with `tradable` false and trust 0.
 
 ### Local dev wallet (testing)
 

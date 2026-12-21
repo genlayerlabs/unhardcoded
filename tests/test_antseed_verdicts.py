@@ -157,7 +157,7 @@ def test_seller_verdicts_returns_live_reads_within_the_age_limit():
     got = host_store.seller_verdicts()
     assert set(got["verdicts"]) == {("fresh", "m")}
     assert got["verdicts"][("fresh", "m")]["verdict"] == "SAME"
-    assert got["reads"]["old"] == now - DAY_MS - 1000       # shown, though it has no effect
+    assert host_store.seller_verdict_reads()["old"] == now - DAY_MS - 1000   # shown, though it has no effect
 
 
 def test_market_book_shows_the_published_verdict_and_read_time_also_for_an_excluded_offer():
@@ -176,3 +176,90 @@ def test_market_book_shows_the_published_verdict_and_read_time_also_for_an_exclu
     assert book["good"]["model_verification"]["antseed"]["trust"] == 1
     assert book["unknown"]["published_verdict"] == {
         "verdict": None, "excluded": False, "valid_until_epoch": None, "read_at": now - 9000}
+
+
+def test_a_cleared_verdict_row_is_not_returned():
+    seed_verdicts([("a", "m", "SAME", 38)])
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE seller_verdicts SET verdict = 'NONE'")
+    assert host_store.seller_verdicts()["verdicts"] == {}
+
+
+def test_the_source_checks_the_age_of_its_cached_verdicts_at_every_use():
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    now = int(time.time() * 1000)
+    seed_verdicts([("cheap", FAMILY, "DIFF", 38)], read_at=now - DAY_MS + 5_000)
+    source = AntSeedSource(CATALOG)
+    assert _peers(source.offers_sync("antseed")) == ["other"]
+    # no refresh happens, yet 24 hours after the read the verdict stops counting
+    source._verdict_cache = {k: {**v, "read_at": now - DAY_MS - 1} for k, v in source._verdict_cache.items()}
+    assert set(_peers(source.offers_sync("antseed"))) == {"cheap", "other"}
+
+
+def test_a_new_read_reaches_the_source_only_through_its_refresh():
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    source = AntSeedSource(CATALOG)
+    seed_verdicts([("cheap", FAMILY, "DIFF", 38)])
+    assert set(_peers(source.offers_sync("antseed"))) == {"cheap", "other"}
+    source.refresh_verdicts()
+    assert _peers(source.offers_sync("antseed")) == ["other"]
+
+
+def test_a_dropped_alias_keeps_excluding_the_seller_in_routing_and_in_the_market():
+    # the DIFF is on a name the seller no longer advertises: only the other name is listed
+    _seed_market([_peer("twice", 0, FAMILY), _peer("other", 2)])
+    seed_verdicts([("twice", "qwen3_235b_a22b", "DIFF", 38)])
+    from conftest import seed_buyer_status
+    seed_buyer_status("antseed", pinned_peer_id="twice")
+    source = AntSeedSource(CATALOG)
+    assert _peers(source.offers_sync("antseed")) == []     # pinned to the excluded seller
+    row = next(r for r in source.market_book()["rows"] if r["seller"] == "twice")
+    assert row["published_verdict"]["excluded"] is True and row["published_verdict"]["verdict"] is None
+    assert row["tradable_via"] == [] and row["model_verification"]["antseed"]["trust"] == 0
+
+
+def test_an_inconclusive_audit_is_shown_with_its_read_time_and_changes_nothing():
+    _seed_market([_peer("unsure", 1), _peer("plain", 1)])
+    now = int(time.time() * 1000)
+    seed_verdicts([("unsure", FAMILY, "UNDETERMINED", 38)], read_at=now - 3000)
+    source = AntSeedSource(CATALOG)
+    assert set(_peers(source.offers_sync("antseed"))) == {"unsure", "plain"}
+    assert _peers(source.offers_sync("antseed")) == ["plain", "unsure"]       # as without it: by name
+    book = {r["seller"]: r for r in source.market_book()["rows"]}
+    assert book["unsure"]["published_verdict"] == {
+        "verdict": "UNDETERMINED", "excluded": False, "valid_until_epoch": 38, "read_at": now - 3000}
+    assert book["unsure"]["model_verification"]["antseed"]["trust"] is None
+
+
+# ---- a buyer's snapshot carries the verdicts too -----------------------------------------
+
+def _snapshot(peers, verdicts, read_at=None):
+    from tenant_providers import BuyerSnapshot
+    now = int(time.time() * 1000)
+    at = now if read_at is None else read_at
+    offers = [{"peer_id": p["peerId"], "service": s, "price_in": sp["inputUsdPerMillion"],
+               "price_out": sp["outputUsdPerMillion"], "price_cached_in": None, "max_concurrency": 5,
+               "reputation": None, "last_seen": 1, "last_reached_at": None, "observed_at": now}
+              for p in peers for pr in p["providerPricing"].values() for s, sp in pr["services"].items()]
+    return BuyerSnapshot({"peer_offers": offers, "buyer_status": None, "seller_verdicts": [
+        {"peer_id": peer, "service": service, "verdict": verdict, "valid_until_epoch": 38, "read_at": at}
+        for peer, service, verdict in verdicts]})
+
+
+def test_a_snapshot_excludes_a_diff_seller_and_ranks_an_exact_same():
+    peers = [_peer("cheap", 0), _peer("other", 2), _peer("plain", 1), _peer("zz-audited", 1)]
+    plain = AntSeedSource(CATALOG, store=_snapshot(peers, []))
+    assert _peers(plain.offers_sync("antseed"))[:2] == ["cheap", "plain"]
+    store = _snapshot(peers, [("cheap", FAMILY, "DIFF"), ("zz-audited", FAMILY, "SAME")])
+    offers = _peers(AntSeedSource(CATALOG, store=store).offers_sync("antseed"))
+    assert "cheap" not in offers
+    assert offers.index("zz-audited") < offers.index("plain")
+
+
+def test_a_snapshot_verdict_works_for_the_exact_name_and_expires_after_24_hours():
+    peers = [_peer("p", 1, "qwen3_235b_a22b", FAMILY), _peer("q", 1)]
+    # a DIFF on the other name of one family excludes the seller for the family
+    store = _snapshot(peers, [("p", "qwen3_235b_a22b", "DIFF")])
+    assert _peers(AntSeedSource(CATALOG, store=store).offers_sync("antseed")) == ["q"]
+    stale = _snapshot(peers, [("p", "qwen3_235b_a22b", "DIFF")], read_at=int(time.time() * 1000) - DAY_MS - 1000)
+    assert set(_peers(AntSeedSource(CATALOG, store=stale).offers_sync("antseed"))) == {"p", "q"}

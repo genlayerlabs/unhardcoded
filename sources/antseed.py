@@ -14,6 +14,7 @@ from __future__ import annotations
 from decimal import Decimal
 from amounts import decimal_amount, usdc
 
+import asyncio
 import logging
 import os
 import re
@@ -414,6 +415,8 @@ class AntSeedSource:
         self._stale_warned: set[str] = set()
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
+        self._verdict_cache: dict = {}
+        self.refresh_verdicts()
 
     def bind_trait_source(self, source: Any) -> None:
         """Hand this source a live model-metadata oracle: any source exposing
@@ -444,13 +447,34 @@ class AntSeedSource:
         self._stats["stale"] = not rows
         return rows
 
-    def _verdicts(self) -> "tuple[dict, dict]":
-        """The live published verdicts, {(peer, service): {...}}, and when each
-        seller was read, {peer: ms}. A read older than 24 hours is not among the
-        verdicts. The sidecar writes them; here they are only read."""
-        read = getattr(self._store, "seller_verdicts", None)
-        data = (read() if read else None) or {}
-        return data.get("verdicts") or {}, data.get("reads") or {}
+    VERDICT_MAX_AGE_MS = 24 * 3600 * 1000
+
+    def refresh_verdicts(self) -> None:
+        """Take the published verdicts from the store into memory. Blocking: call it
+        from the refresh task or at start, never from ranking, which only reads
+        what this left. A failed read keeps the earlier ones, which stop counting
+        after 24 hours whatever happens here."""
+        try:
+            read = getattr(self._store, "seller_verdicts", None)
+            data = read() if read else None
+        except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
+            _log.warning("antseed verdict refresh failed: %s", exc)
+            return
+        if data is not None:
+            self._verdict_cache = dict(list((data.get("verdicts") or {}).items())[:20_000])
+
+    def _verdicts(self) -> dict:
+        """{(peer, service): {verdict, valid_until_epoch, read_at}}: the cached
+        verdicts that were read within 24 hours, checked here at every use."""
+        now = int(time.time() * 1000)
+        floor = now - self.VERDICT_MAX_AGE_MS
+        return {key: v for key, v in self._verdict_cache.items()
+                if isinstance(v.get("read_at"), (int, float)) and floor <= v["read_at"] <= now + 5000}
+
+    def _verdict_reads(self) -> dict:
+        """{peer: ms} the sellers were last read, for the dashboard (not ranking)."""
+        read = getattr(self._store, "seller_verdict_reads", None)
+        return (read() if read else None) or {}
 
     def _diff_families(self, cfg: dict, verdicts: dict) -> set:
         """{(peer, family)} that a DIFF excludes: the family of every service name
@@ -916,7 +940,7 @@ class AntSeedSource:
             # suppressed provider is exactly when the numbers stop being refreshed.
             self._reset_market_stats()
             return []
-        verdicts, _ = self._verdicts()
+        verdicts = self._verdicts()
         diff_families = self._diff_families(cfg, verdicts)
         excluded_by_verdict = 0
         rep_min = float(settings.get("antseed.reputation_min"))
@@ -1197,7 +1221,7 @@ class AntSeedSource:
             if peer:
                 pinned.setdefault(peer, []).append(pid)
 
-        verdicts, reads = self._verdicts()
+        verdicts, reads = self._verdicts(), self._verdict_reads()
         by_family: dict[str, list[dict]] = {}
         for row in self._load_market():
             family = None
@@ -1211,8 +1235,8 @@ class AntSeedSource:
             by_family.setdefault(family, []).append(row)
 
         # a DIFF excludes the seller for the family of any name it carries
-        excluded = {(r["peer_id"], family) for family, rows in by_family.items() for r in rows
-                    if (verdicts.get((r["peer_id"], r["service"])) or {}).get("verdict") == "DIFF"}
+        # (the same exclusions as offers_sync: also for a name no longer advertised)
+        excluded = set().union(*(self._diff_families(cfg, verdicts) for cfg in self._providers.values()))
         rows_out: list[dict] = []
         families: dict[str, dict] = {}
         for family, rows in by_family.items():
@@ -1290,6 +1314,7 @@ class AntSeedSource:
 
     async def pricing(self) -> list[Price]:
         await self._refresh_decisions()
+        await asyncio.to_thread(self.refresh_verdicts)
         prices: list[Price] = []
         for pid in self.provider_ids:
             for o in self.offers_sync(pid):

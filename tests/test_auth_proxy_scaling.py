@@ -281,6 +281,34 @@ def test_fact_policy_adds_no_database_queries(host_store_clean, monkeypatch):
     assert attempts == ["comput3"]
 
 
+def test_discovery_adds_no_synchronous_verdict_queries(host_store_clean, monkeypatch):
+    """Ranking reads the verdicts that the source keeps in memory. Only the refresh,
+    which is not on the request path, reads the store, and it is bounded."""
+    from conftest import seed_peer_offers, seed_verdicts
+    from sources.antseed import AntSeedSource
+
+    family = "qwen3-235b-a22b"
+    catalog = {"providers": {"antseed": {"discovery": "marketplace", "discovery_id": "antseed",
+                                         "base_url": "http://antseed:8378/v1",
+                                         "market_price_cap": {"input": 1000, "output": 1000}}},
+               "models": {family: {"capabilities": {"context": 32000}, "static_quality_hint": 0.9}}}
+    seed_peer_offers([{"peerId": p, "providerPricing": {"x": {"services": {
+        family: {"inputUsdPerMillion": 1, "outputUsdPerMillion": 2}}}}} for p in ("a", "b", "c")])
+    seed_verdicts([("a", family, "DIFF", 38), ("b", family, "SAME", 38), ("c", family, "UNDETERMINED", 38)])
+    source = AntSeedSource(catalog)
+
+    asked = []
+    for name in ("seller_verdicts", "seller_verdict_reads"):
+        real = getattr(host_store, name)
+        monkeypatch.setattr(host_store, name, lambda *a, _real=real, _name=name, **k: asked.append(_name) or _real(*a, **k))
+    for _ in range(3):
+        offers = source.offers_sync("antseed")
+    assert [o["peer_id"] for o in offers][0] == "b" and "a" not in {o["peer_id"] for o in offers}
+    assert asked == []
+    source.refresh_verdicts()
+    assert asked == ["seller_verdicts"]                     # the refresh reads once, without the display table
+
+
 def _allowance(start, end, count):
     return {"period_start": start, "period_end": end, "request_count": count}
 

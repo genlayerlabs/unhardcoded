@@ -77,40 +77,86 @@ function fakeRpc(chain, seen = []) {
     }));
   };
 }
-const seller = (peerId, agentId, services, readAt = null) => ({ peerId, agentId: String(agentId), services, readAt });
+// A seller as the poll builds it: services are names, or { service, verdict, readAt }.
+const seller = (peerId, agentId, services, readAt = null) => ({ peerId, agentId: String(agentId), readAt,
+  services: services.map(x => typeof x === 'string' ? { service: x, verdict: null, readAt: null } : x) });
+const rowsOf = out => Object.fromEntries(out.rows.map(r => [r.peerId + '/' + r.service, r.verdict]));
 
-test('SAME and DIFF count while live; UNDETERMINED, none and expired do not', async () => {
-  const chain = { epoch: 36, agents: { 1: [1, 1], 2: [0, 0], 3: [0, 1] }, services: {
+// What the store would hold after a poll, to build the next one from.
+function applied(sellers, out) {
+  const stored = new Map(sellers.flatMap(s => s.services.map(x => [s.peerId + '/' + x.service, x])));
+  const state = new Map();
+  for (const s of sellers) for (const x of s.services) state.set(s.peerId + '/' + x.service, { ...x });
+  out.rows.forEach((r, i) => { state.set(r.peerId + '/' + r.service, { service: r.service, verdict: r.verdict, readAt: 1000 + i }); });
+  void stored;
+  return state;
+}
+// the next poll's sellers: what is advertised now, plus every service the store flagged
+function nextSellers(state, agents, advertised) {
+  return agents.map(([peerId, agentId]) => seller(peerId, agentId, [...new Set([
+    ...advertised[peerId] ?? [],
+    ...[...state].filter(([k, x]) => k.startsWith(peerId + '/') && x.verdict && x.verdict !== 'NONE').map(([, x]) => x.service)])]
+    .map(name => state.get(peerId + '/' + name) ?? { service: name, verdict: null, readAt: null })));
+}
+
+test('SAME, DIFF and UNDETERMINED are kept while live; none and expired are not', async () => {
+  const chain = { epoch: 36, agents: { 1: [1, 1], 2: [0, 0], 3: [0, 1], 4: [0, 0] }, services: {
     '1/mimo-v2.6-pro': [1, 38], '1/claude-sonnet-5.5': [2, 38], '1/claude-sonnet-5-5': [3, 38],
     '1/gpt-x': [0, 0],
     '3/claude-opus-5.5': [2, 36],            // valid until the current epoch: expired
+    '4/inconclusive': [3, 38],               // only this: not counted in agentStatus
   } };
   const out = await v.readVerdicts(fakeRpc(chain), [
     seller('a', 1, ['mimo-v2.6-pro', 'claude-sonnet-5.5', 'claude-sonnet-5-5', 'gpt-x']),
     seller('b', 2, ['mimo-v2.6-pro']),
-    seller('c', 3, ['claude-opus-5.5'])]);
-  const by = Object.fromEntries(out.map(r => [r.peerId, r.rows]));
-  assert.deepEqual(by.a, [
-    { service: 'mimo-v2.6-pro', verdict: 'SAME', validUntilEpoch: 38, epoch: 36 },
-    { service: 'claude-sonnet-5.5', verdict: 'DIFF', validUntilEpoch: 38, epoch: 36 }]);
-  assert.deepEqual(by.b, []);            // read completely, nothing live: stored rows are cleared
-  assert.deepEqual(by.c, []);
+    seller('c', 3, ['claude-opus-5.5']),
+    seller('d', 4, ['inconclusive'])]);
+  assert.deepEqual(rowsOf(out), {
+    'a/mimo-v2.6-pro': 'SAME', 'a/claude-sonnet-5.5': 'DIFF', 'a/claude-sonnet-5-5': 'UNDETERMINED', 'a/gpt-x': 'NONE',
+    'b/mimo-v2.6-pro': 'NONE', 'c/claude-opus-5.5': 'NONE', 'd/inconclusive': 'UNDETERMINED' });
+  assert.deepEqual(out.rows.find(r => r.service === 'claude-sonnet-5.5'), { peerId: 'a', service: 'claude-sonnet-5.5',
+    verdict: 'DIFF', validUntilEpoch: 38, epoch: 36 });
+  assert.deepEqual(out.reads.map(r => r.peerId), ['a', 'b', 'c', 'd']);
 });
 
-test('services are asked only for sellers with a live verdict', async () => {
+test('a flagged name is rechecked after the seller drops it, until it is cleared or expires', async () => {
+  const chain = { epoch: 36, agents: { 1: [0, 1] }, services: { '1/qwen3_235b_a22b': [2, 38] } };
+  const advertised = { s: ['qwen3-235b-a22b', 'qwen3_235b_a22b'] };
+  let state = applied([], await v.readVerdicts(fakeRpc(chain), [seller('s', 1, advertised.s)]));
+  const first = await v.readVerdicts(fakeRpc(chain), [seller('s', 1, advertised.s)]);
+  state = applied([seller('s', 1, advertised.s)], first);
+  assert.equal(state.get('s/qwen3_235b_a22b').verdict, 'DIFF');
+  // the seller advertises only one name from now on, the chain is unchanged
+  advertised.s = ['qwen3-235b-a22b'];
+  for (let poll = 0; poll < 3; poll++) {
+    const sellers = nextSellers(state, [['s', 1]], advertised);
+    assert.deepEqual(sellers[0].services.map(x => x.service).sort(), ['qwen3-235b-a22b', 'qwen3_235b_a22b']);
+    state = applied(sellers, await v.readVerdicts(fakeRpc(chain), sellers));
+    assert.equal(state.get('s/qwen3_235b_a22b').verdict, 'DIFF');
+  }
+  // the chain moves past the verdict: cleared on the next poll, and not read again after
+  chain.epoch = 38;
+  let sellers = nextSellers(state, [['s', 1]], advertised);
+  state = applied(sellers, await v.readVerdicts(fakeRpc(chain), sellers));
+  assert.equal(state.get('s/qwen3_235b_a22b').verdict, 'NONE');
+  assert.deepEqual(nextSellers(state, [['s', 1]], advertised)[0].services.map(x => x.service), ['qwen3-235b-a22b']);
+});
+
+test('the counts clear a stored verdict without reading its service', async () => {
   const seen = [];
-  const chain = { epoch: 1, agents: { 1: [0, 0], 2: [1, 0] }, services: {} };
-  await v.readVerdicts(fakeRpc(chain, seen), [seller('a', 1, ['x', 'y', 'z']), seller('b', 2, ['x'])]);
-  assert.deepEqual(seen, [3, 2]);        // epoch + 2 agents, then epoch + 1 service
+  const out = await v.readVerdicts(fakeRpc({ epoch: 40, agents: { 1: [0, 0] }, services: {} }, seen),
+    [seller('s', 1, [{ service: 'x', verdict: 'DIFF', readAt: 5 }])]);
+  assert.equal(rowsOf(out)['s/x'], 'NONE');
 });
 
-test('a failed read leaves a seller out, so what is stored for it stays', async () => {
+test('a failed read keeps what is stored: the seller or the service is left out', async () => {
   const chain = { epoch: 36, agents: { 1: [1, 0], 2: [1, 0], 3: [1, 0] }, services: { '1/m': [1, 38], '2/m': [1, 38] },
     broken: new Set(['3']) };
   const rpc = fakeRpc(chain);
   let out = await v.readVerdicts(rpc, [seller('a', 1, ['m']), seller('c', 3, ['m'])]);
-  assert.deepEqual(out.map(r => r.peerId), ['a']);
-  // a service call that fails leaves only its seller out
+  assert.deepEqual(out.reads.map(r => r.peerId), ['a']);
+  assert.deepEqual(Object.keys(rowsOf(out)), ['a/m']);
+  // one service call that fails leaves only its row out
   const flaky = async (m, p) => {
     const calls = parseAggregate3(p[0].data);
     const raw = await rpc(m, p);
@@ -120,7 +166,7 @@ test('a failed read leaves a seller out, so what is stored for it stays', async 
     return encodeResults(results);
   };
   out = await v.readVerdicts(flaky, [seller('a', 1, ['m']), seller('b', 2, ['m'])]);
-  assert.deepEqual(out.map(r => r.peerId), ['a']);
+  assert.deepEqual(Object.keys(rowsOf(out)), ['a/m']);
 });
 
 test('an RPC that is down gives nothing, and its URL is not logged', async () => {
@@ -129,7 +175,7 @@ test('an RPC that is down gives nothing, and its URL is not logged', async () =>
   process.stderr.write = s => { written.push(String(s)); return true; };
   try {
     const out = await v.readVerdicts(fakeRpc({ down: true }), [seller('a', 1, ['m'])]);
-    assert.deepEqual(out, []);
+    assert.deepEqual(out, { reads: [], rows: [] });
   } finally { process.stderr.write = orig; }
   assert.ok(written.length > 0);
   assert.ok(written.every(s => !/example|KEY|https?:/.test(s)), written.join());
@@ -141,41 +187,60 @@ test('a poll reads a bounded number of sellers, the longest unread first, in bat
   const sellers = Array.from({ length: v.MAX_AGENTS + 50 }, (_, i) => seller('p' + i, i + 1, ['m'], i < 50 ? 1000 + i : null));
   const seen = [];
   const out = await v.readVerdicts(fakeRpc({ epoch: 1, agents: {}, services: {} }, seen), sellers);
-  assert.equal(out.length, v.MAX_AGENTS);
+  assert.equal(out.reads.length, v.MAX_AGENTS);
   assert.ok(seen.every(n => n <= v.BATCH + 1));
-  // the 50 already read are the ones left for the next poll
-  assert.equal(out.filter(r => Number(r.peerId.slice(1)) < 50).length, 0);
+  assert.equal(out.reads.filter(r => Number(r.peerId.slice(1)) < 50).length, 0);
 });
 
-test('a seller with more services than a poll may read is left for later', async () => {
-  const names = Array.from({ length: v.MAX_SERVICE_CALLS + 1 }, (_, i) => 's' + i);
-  const out = await v.readVerdicts(fakeRpc({ epoch: 1, agents: { 1: [1, 0], 2: [0, 0] }, services: {} }),
-    [seller('big', 1, names), seller('small', 2, ['m'])]);
-  assert.deepEqual(out.map(r => r.peerId), ['small']);
+test('a seller with more services than a poll may read is covered over successive polls', async () => {
+  const names = Array.from({ length: v.MAX_SERVICE_CALLS + 1 }, (_, i) => 's' + String(i).padStart(4, '0'));
+  const last = names[names.length - 1];
+  const chain = { epoch: 1, agents: { 1: [0, 1] }, services: { ['1/' + last]: [2, 9] } };
+  const seen = [];
+  let sellers = [seller('big', 1, names)];
+  let state = new Map();
+  let found = null;
+  for (let poll = 0; poll < 3 && !found; poll++) {
+    const out = await v.readVerdicts(fakeRpc(chain, seen), sellers);
+    assert.ok(out.rows.length <= v.MAX_SERVICE_CALLS);
+    state = applied(sellers, out);
+    sellers = nextSellers(state, [['big', 1]], { big: names });
+    found = state.get('big/' + last)?.verdict === 'DIFF';
+  }
+  assert.ok(found, 'the DIFF on the last name is found by the second poll');
+  assert.ok([...state.values()].every(x => x.verdict));      // and every name has been read
 });
 
-test('the sellers to read are grouped from the browsed offers', () => {
-  const rows = [{ peer_id: 'a', agent_id: '7', service: 'x', read_at: '5' }, { peer_id: 'a', agent_id: '7', service: 'y', read_at: '5' },
-    { peer_id: 'b', agent_id: '8', service: 'x', read_at: null }];
-  assert.deepEqual(v.groupSellers(rows), [seller('a', 7, ['x', 'y'], 5), seller('b', 8, ['x'], null)]);
+test('the flagged and live services are read before the others when the budget is short', async () => {
+  const names = Array.from({ length: v.MAX_SERVICE_CALLS + 10 }, (_, i) => 's' + String(i).padStart(4, '0'));
+  const out = await v.readVerdicts(fakeRpc({ epoch: 1, agents: { 1: [0, 0], 2: [0, 0] }, services: { '2/z': [3, 9] } }),
+    [seller('quiet', 1, names), seller('flag', 2, [{ service: 'z', verdict: 'UNDETERMINED', readAt: 9 }])]);
+  assert.equal(out.rows.length, v.MAX_SERVICE_CALLS);
+  assert.equal(rowsOf(out)['flag/z'], 'UNDETERMINED');
 });
 
-test('a poll replaces a seller\'s rows in one transaction and writes nothing when the read failed', async () => {
+test('the sellers to read are grouped from the browsed offers and the stored flags', () => {
+  const rows = [{ peer_id: 'a', agent_id: '7', service: 'x', verdict: 'DIFF', service_read_at: '4', read_at: '5' },
+    { peer_id: 'a', agent_id: '7', service: 'y', verdict: null, service_read_at: null, read_at: '5' },
+    { peer_id: 'b', agent_id: '8', service: 'x', verdict: null, service_read_at: null, read_at: null }];
+  assert.deepEqual(v.groupSellers(rows), [
+    seller('a', 7, [{ service: 'x', verdict: 'DIFF', readAt: 4 }, 'y'], 5), seller('b', 8, ['x'], null)]);
+});
+
+test('a poll writes the rows it read in one transaction, and nothing when the read failed', async () => {
   const queries = [];
   const client = { async query(sql, params) {
     queries.push([sql.trim().split(/\s+/).slice(0, sql.includes('seller_verdict') ? 3 : 1).join(' ').replace(/^(BEGIN|COMMIT|ROLLBACK).*/, '$1'), params]);
     return { rows: sql.includes('FROM peer_offers') ? [
-      { peer_id: 'a', agent_id: '1', service: 'm', read_at: null }] : [] };
+      { peer_id: 'a', agent_id: '1', service: 'm', verdict: null, service_read_at: null, read_at: null }] : [] };
   } };
   const chain = { epoch: 36, agents: { 1: [1, 0] }, services: { '1/m': [1, 38] } };
   assert.equal(await v.poll(client, fakeRpc(chain), 5000), 1);
-  const verbs = queries.map(q => q[0]);
-  assert.deepEqual(verbs.slice(1, 6), ['BEGIN', 'DELETE FROM seller_verdicts', 'INSERT INTO seller_verdicts',
-    'INSERT INTO seller_verdict_reads', 'COMMIT']);
+  assert.deepEqual(queries.slice(1, 5).map(q => q[0]), ['BEGIN', 'INSERT INTO seller_verdicts', 'INSERT INTO seller_verdict_reads', 'COMMIT']);
   assert.deepEqual(queries.find(q => q[0] === 'INSERT INTO seller_verdicts')[1], ['a', 'm', 'SAME', 38, 36, 5000]);
 
   queries.length = 0;
   const orig = process.stderr.write; process.stderr.write = () => true;
   try { assert.equal(await v.poll(client, fakeRpc({ down: true }), 6000), 0); } finally { process.stderr.write = orig; }
-  assert.ok(!queries.some(q => /BEGIN|DELETE FROM seller_verdicts WHERE peer_id|INSERT/.test(q[0] + ' ' + q[0])), JSON.stringify(queries));
+  assert.ok(!queries.some(q => /BEGIN|INSERT/.test(q[0])), JSON.stringify(queries));
 });

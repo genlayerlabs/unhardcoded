@@ -356,14 +356,15 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS seller_stake_observed_at BIGINT",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS agent_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_peer_offers_observed ON peer_offers(observed_at)",
-    # The live model verification verdicts that the AntSeed auditors publish on the
-    # chain, one row per seller and advertised service (the name as announced), only
-    # SAME and DIFF. REPLACED per seller by the antseed sidecar (write-verdicts.js)
-    # at every complete read, so a cleared or expired verdict is gone. valid_until_epoch
-    # and epoch are the chain's, epoch being the one the read saw; read_at is in
-    # MILLISECONDS. Bounded: at most the services of the sellers browsed, and rows
-    # older than 48 hours are pruned. seller_verdict_reads holds when each seller was
-    # last read completely, also when it has no verdict.
+    # What the AntSeed auditors publish on the chain about a seller's model, one row
+    # per seller and service name (as announced) that the antseed sidecar
+    # (write-verdicts.js) has read: verdict SAME, DIFF, UNDETERMINED or NONE (nothing
+    # live). A row is REPLACED at each read of its service, which also gives its
+    # read_at (MILLISECONDS), so a cleared or expired verdict becomes NONE and a failed
+    # read leaves the row and its time. valid_until_epoch and epoch are the chain's,
+    # epoch being the one the read saw. Bounded: the services of the sellers browsed
+    # and those flagged, and rows not read for 48 hours are pruned.
+    # seller_verdict_reads holds when each seller's counts were last read.
     """CREATE TABLE IF NOT EXISTS seller_verdicts (
         peer_id           TEXT NOT NULL,
         service           TEXT NOT NULL,
@@ -3495,26 +3496,38 @@ _PEER_OFFER_FIELDS = ("peer_id", "service", "price_in", "price_out",
 
 
 VERDICT_MAX_AGE_MS = 24 * 3600 * 1000
+VERDICT_MAX_ROWS = 20_000
 
 
 def seller_verdicts(max_age_ms: int = VERDICT_MAX_AGE_MS) -> dict[str, Any]:
-    """The published verdicts the router may use: {"verdicts": {(peer, service):
-    {verdict, valid_until_epoch, read_at}} of those read within `max_age_ms`, and
-    "reads": {peer: read_at} for every seller read at all, for the dashboard}.
-    Fail-soft: a store error gives no verdicts, which is the passive check alone."""
+    """The published verdicts the router may use, {(peer, service): {verdict,
+    valid_until_epoch, read_at}} (verdict SAME, DIFF or UNDETERMINED), of those read
+    within `max_age_ms`, at most VERDICT_MAX_ROWS. Fail-soft: a store error gives
+    none, which is the passive check alone. Not for a request path: the source reads
+    it in its refresh and keeps the result."""
     try:
         cutoff = int(time.time() * 1000) - max(0, max_age_ms)
         with _get_pool().connection() as conn:
-            verdicts = {(peer, service): {"verdict": verdict, "valid_until_epoch": valid_until,
-                                          "read_at": read_at}
-                        for peer, service, verdict, valid_until, read_at in conn.execute(
-                            "SELECT peer_id, service, verdict, valid_until_epoch, read_at"
-                            " FROM seller_verdicts WHERE read_at >= %s", (cutoff,)).fetchall()}
-            reads = dict(conn.execute("SELECT peer_id, read_at FROM seller_verdict_reads").fetchall())
-        return {"verdicts": verdicts, "reads": reads}
+            rows = conn.execute(
+                "SELECT peer_id, service, verdict, valid_until_epoch, read_at FROM seller_verdicts"
+                " WHERE verdict <> 'NONE' AND read_at >= %s LIMIT %s", (cutoff, VERDICT_MAX_ROWS)).fetchall()
+        return {"verdicts": {(peer, service): {"verdict": verdict, "valid_until_epoch": valid_until,
+                                               "read_at": read_at}
+                             for peer, service, verdict, valid_until, read_at in rows}}
     except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
         _log.warning("host_store seller_verdicts failed: %s", exc)
-        return {"verdicts": {}, "reads": {}}
+        return {"verdicts": {}}
+
+
+def seller_verdict_reads() -> dict[str, int]:
+    """{peer: ms} when each seller was last read from the chain, for the dashboard only."""
+    try:
+        with _get_pool().connection() as conn:
+            return dict(conn.execute("SELECT peer_id, read_at FROM seller_verdict_reads LIMIT %s",
+                                     (VERDICT_MAX_ROWS,)).fetchall())
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("host_store seller_verdict_reads failed: %s", exc)
+        return {}
 
 
 def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
