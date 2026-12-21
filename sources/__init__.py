@@ -222,3 +222,31 @@ def start_credits_refresh(host: Any, registry: list[ProviderSource]) -> list[asy
     prices: one loop per source that publishes `credits()`."""
     return [asyncio.create_task(_run_credits(host, s))
             for s in registry if callable(getattr(s, "credits", None))]
+
+
+# The sidecar reads verdicts once an hour. Rereading them this often bounds how late a
+# router notices, and lets one that started before the first poll catch up.
+VERDICTS_REFRESH_S = 300
+
+
+async def refresh_verdicts_once(host: Any, source: Any) -> None:
+    """Reread one source's model verdicts and nothing else. Never raises: a failed
+    read keeps the last ones, which the source stops counting after 24 hours."""
+    try:
+        await asyncio.to_thread(source.refresh_verdicts)
+        for pid in source.provider_ids:
+            host.invalidate_discovery(pid)   # cached offers carry `model_verified`
+    except Exception as exc:  # noqa: BLE001 — isolation is the contract
+        _log.warning("verdicts refresh failed for %s: %s", source.name, exc)
+
+
+async def _run_verdicts(host: Any, source: Any) -> None:
+    while True:
+        await refresh_verdicts_once(host, source)
+        await asyncio.sleep(VERDICTS_REFRESH_S)
+
+
+def start_verdicts_refresh(host: Any, registry: list[ProviderSource]) -> list[asyncio.Task]:
+    """Keep model verdicts current without the full refreshers, which reread them too."""
+    return [asyncio.create_task(_run_verdicts(host, s))
+            for s in registry if callable(getattr(s, "refresh_verdicts", None))]
