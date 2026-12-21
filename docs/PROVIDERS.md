@@ -121,8 +121,8 @@ another of its names is cheaper. Policies without the field see the added seller
 candidates.
 
 The router caches offers for about a minute, so each offer also carries the end of its
-verdict's 24 hours: `model_verified` turns false at that time even from a cached offer, and a
-refresh that ends or changes a live `SAME` drops the cached offers. Ordinary policies keep the
+verdict's 24 hours: `model_verified` turns false at that time even from a cached offer, and every
+successful refresh of the source (its poll interval) drops the cached offers. Ordinary policies keep the
 seller either way. Each seller of a family is scored once per rebuild of its offers, whatever
 the size of the two groups.
 

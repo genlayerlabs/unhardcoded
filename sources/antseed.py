@@ -418,7 +418,6 @@ class AntSeedSource:
         self._verdict_cache: dict = {}
         self._verdict_epoch: int | None = None
         self._verdicts_changed = False
-        self._eligibility: frozenset | None = None
         self.refresh_verdicts()
 
     def bind_trait_source(self, source: Any) -> None:
@@ -471,10 +470,9 @@ class AntSeedSource:
             self._verdict_epoch = epoch
 
     def take_verdicts_changed(self) -> bool:
-        """Whether the last refresh changed which sellers are eligible or verified, and
-        until when (a seller excluded by a DIFF or by our own mismatches, a SAME that
-        began, ended or was renewed). The caller then drops the discovery cache, which
-        carries the offers and `model_verified`."""
+        """Whether a pricing refresh finished since the last call. The caller then drops
+        the discovery cache, which carries the offers, their eligibility and
+        `model_verified`, so that no cached shortlist outlives the data it was built from."""
         changed, self._verdicts_changed = self._verdicts_changed, False
         return changed
 
@@ -1345,11 +1343,8 @@ class AntSeedSource:
         await self._refresh_decisions()
         await asyncio.to_thread(self.refresh_verdicts)
         prices: list[Price] = []
-        eligibility = set()
         for pid in self.provider_ids:
             for o in self.offers_sync(pid):
-                eligibility.add((pid, o["peer_id"], o["wire_model_id"], o["model_family"],
-                                 o["model_verified"], o["model_verified_until_ms"]))
                 prices.append({
                     "provider_id": pid,
                     "served_model_id": o["wire_model_id"],
@@ -1357,10 +1352,9 @@ class AntSeedSource:
                     "price_in_usd_per_mtok": o["price_in_usd_per_mtok"],
                     "price_out_usd_per_mtok": o["price_out_usd_per_mtok"],
                 })
-        eligibility = frozenset(eligibility)
-        if eligibility != self._eligibility:
-            self._verdicts_changed = True
-        self._eligibility = eligibility
+        # A request may have cached a shortlist that differs from the one just built, so
+        # comparing refreshes cannot tell what the cache holds: drop it every time.
+        self._verdicts_changed = True
         return prices
 
     # `fetched_at` is the SIDECAR's clock, so a little future is ordinary

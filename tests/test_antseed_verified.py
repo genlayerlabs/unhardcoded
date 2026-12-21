@@ -266,3 +266,26 @@ def test_scoring_work_is_bounded_when_the_groups_overlap(monkeypatch, verified_s
     rows = [_row(f"p{i}", 1 + i / 1000, verdict="SAME" if verified_share else None) for i in range(1000)]
     assert len(seller_score.select(rows, 3)) == 3
     assert len(calls) == 1000  # one score per seller, whatever the groups are
+
+
+@pytest.mark.parametrize("cause", ["diff", "mismatches"])
+def test_a_seller_that_appears_between_refreshes_is_dropped_by_the_next_one(cause):
+    import asyncio
+    import sources as sources_mod
+    _seed_market([_peer("b", 1)])
+    seed_buyer_status("antseed", deposits_available="5", deposits_reserved="0", wallet_address="0x0")
+    seed_verdicts([("a", FAMILY, "SAME", 38)])
+    source = AntSeedSource(CATALOG)
+    host = _host(source)
+    refresh = lambda: asyncio.run(sources_mod.refresh_once(host, CATALOG, source))  # noqa: E731
+    refresh()  # a is not in the market yet: the background shortlist omits it
+    _seed_market([_peer("a", 5), _peer("b", 1)])
+    assert _rank(host, STRICT) == ["a"]  # a request caches a shortlist that holds it
+    if cause == "diff":
+        with host_store._get_pool().connection() as conn:
+            conn.execute("UPDATE seller_verdicts SET verdict = 'DIFF'")
+    else:
+        _mismatches("a")
+    refresh()  # the background shortlist omits a again, equal to the previous one
+    assert _rank(host, STRICT, invalidate=False) == []
+    assert _rank(host, PLAIN, invalidate=False) == ["b"]
