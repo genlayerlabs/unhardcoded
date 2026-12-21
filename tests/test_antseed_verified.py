@@ -250,11 +250,11 @@ def test_a_renewed_verdict_replaces_the_deadline_of_the_cached_offers():
     skew = [0]
     host, _, refresh = _warm([_peer("a", 5), _peer("b", 1)], [("a", FAMILY, "SAME", 38)],
                              clock=lambda: int(time.time() * 1000) + skew[0],
-                             read_at=int(time.time() * 1000) - DAY_MS + 3000)
+                             read_at=int(time.time() * 1000) - DAY_MS + 60_000)
     with host_store._get_pool().connection() as conn:
         conn.execute("UPDATE seller_verdicts SET read_at = %s", (int(time.time() * 1000),))  # renewed
     refresh()
-    skew[0] = 3500  # past the old deadline
+    skew[0] = 60_500  # past the old deadline
     assert _rank(host, STRICT, invalidate=False) == ["a"]
 
 
