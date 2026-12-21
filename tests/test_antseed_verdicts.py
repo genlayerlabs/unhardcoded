@@ -340,3 +340,53 @@ def test_the_market_shows_when_the_verdict_was_read_not_when_the_seller_was():
     row = AntSeedSource(CATALOG).market_book()["rows"][0]
     assert row["published_verdict"]["verdict"] == "DIFF"
     assert row["published_verdict"]["read_at"] == now - 3_600_000
+
+
+@pytest.mark.parametrize(("refreshers", "expected"), [("0", ["other"]), ("1", ["cheap", "other"])])
+def test_a_running_router_rereads_verdicts_without_the_full_refreshers(monkeypatch, refreshers, expected):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import serve
+    import sources
+
+    class Host:
+        invalidated = []
+
+        def set_discover_hook(self, hook):
+            self.discover = hook
+
+        def update_metrics(self, *_args):
+            pass
+
+        def invalidate_discovery(self, discovery_id):
+            self.invalidated.append(discovery_id)
+
+    monkeypatch.setenv("RUN_SOURCE_REFRESHERS", refreshers)
+    monkeypatch.setenv("RUN_WALLET_KEEPER", "0")
+    monkeypatch.setattr(sources, "VERDICTS_REFRESH_S", 0.01)
+    monkeypatch.setattr(sources, "start_refresh_tasks", lambda *_a: [])   # they reread verdicts themselves
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    source, host, app = AntSeedSource(CATALOG), Host(), FastAPI()
+    serve.attach_sources(app, host, catalog=CATALOG, registry=[source])
+    with TestClient(app):
+        assert set(_peers(source.offers_sync("antseed"))) == {"cheap", "other"}
+        seed_verdicts([("cheap", FAMILY, "DIFF", 38)])   # the first poll of the sidecar comes later
+        deadline = time.time() + 1
+        while time.time() < deadline and _peers(source.offers_sync("antseed")) != ["other"]:
+            time.sleep(0.02)
+        assert sorted(_peers(source.offers_sync("antseed"))) == expected
+    assert ("antseed" in host.invalidated) is (refreshers == "0")
+
+
+def test_a_failed_verdict_refresh_does_not_stop_the_loop():
+    import asyncio
+    import sources
+
+    class Source:
+        name, provider_ids = "antseed", ["antseed"]
+
+        def refresh_verdicts(self):
+            raise RuntimeError("store down")
+
+    asyncio.run(sources.refresh_verdicts_once(None, Source()))
+    assert sources.start_verdicts_refresh(None, [object()]) == []
