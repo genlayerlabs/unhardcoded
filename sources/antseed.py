@@ -444,6 +444,25 @@ class AntSeedSource:
         self._stats["stale"] = not rows
         return rows
 
+    def _verdicts(self) -> "tuple[dict, dict]":
+        """The live published verdicts, {(peer, service): {...}}, and when each
+        seller was read, {peer: ms}. A read older than 24 hours is not among the
+        verdicts. The sidecar writes them; here they are only read."""
+        read = getattr(self._store, "seller_verdicts", None)
+        data = (read() if read else None) or {}
+        return data.get("verdicts") or {}, data.get("reads") or {}
+
+    def _diff_families(self, cfg: dict, verdicts: dict) -> set:
+        """{(peer, family)} that a DIFF excludes: the family of every service name
+        that carries one, so that a seller listing a model under two names is
+        excluded for it whichever name was audited. Its other families stay."""
+        out = set()
+        for (peer, service), found in verdicts.items():
+            if found.get("verdict") == "DIFF":
+                bound = self._bind(cfg, service)
+                out.add((peer, bound["family"] if bound else service))
+        return out
+
     def _pinned_peer(self, provider_id: str) -> str | None:
         """An optional buyer-side *session* pin (buyer_status' pinned_peer_id).
         Browse mode leaves it null and the host pins per request instead (the
@@ -897,6 +916,9 @@ class AntSeedSource:
             # suppressed provider is exactly when the numbers stop being refreshed.
             self._reset_market_stats()
             return []
+        verdicts, _ = self._verdicts()
+        diff_families = self._diff_families(cfg, verdicts)
+        excluded_by_verdict = 0
         rep_min = float(settings.get("antseed.reputation_min"))
         allowlist = set(settings.get("antseed.peer_allowlist") or [])
         denylist = set(settings.get("antseed.peer_denylist") or [])
@@ -963,6 +985,10 @@ class AntSeedSource:
                 uncurated += 1
                 unbound.setdefault(row["service"], set()).add(row["peer_id"])
             family = bound["family"]
+            if (row["peer_id"], family) in diff_families:
+                # published as not serving this model: no traffic, whatever it charges
+                excluded_by_verdict += 1
+                continue
             rhealth = _shared_family_health(
                 route_health, provider_id, family, row["peer_id"])
             phealth = peer_health.get(row["peer_id"])
@@ -985,6 +1011,7 @@ class AntSeedSource:
                 "_price_ratio": ratios.get(row["peer_id"], 1.0),
                 "_health_tier": health_tier,
                 "_route_health": rhealth,
+                "_verdict": (verdicts.get((row["peer_id"], row["service"])) or {}).get("verdict"),
                 "_peer_health": phealth,
                 "_reachability_tier": reachability_tier,
             })
@@ -1000,6 +1027,7 @@ class AntSeedSource:
         self._stats["rejected_by_buyer"] = rejected_by_buyer
         self._stats["rejected_by_reputation"] = rejected_by_reputation
         self._stats["denied"] = denied
+        self._stats["excluded_by_verdict"] = excluded_by_verdict
         self._stats["cooling_down"] = cooling_down
         self._stats["half_open"] = half_open
         self._stats["stale_reachability"] = stale_reachability
@@ -1169,6 +1197,7 @@ class AntSeedSource:
             if peer:
                 pinned.setdefault(peer, []).append(pid)
 
+        verdicts, reads = self._verdicts()
         by_family: dict[str, list[dict]] = {}
         for row in self._load_market():
             family = None
@@ -1181,6 +1210,9 @@ class AntSeedSource:
                 family = row["service"]
             by_family.setdefault(family, []).append(row)
 
+        # a DIFF excludes the seller for the family of any name it carries
+        excluded = {(r["peer_id"], family) for family, rows in by_family.items() for r in rows
+                    if (verdicts.get((r["peer_id"], r["service"])) or {}).get("verdict") == "DIFF"}
         rows_out: list[dict] = []
         families: dict[str, dict] = {}
         for family, rows in by_family.items():
@@ -1213,6 +1245,14 @@ class AntSeedSource:
                     "last_reached_at": r.get("last_reached_at"),
                     "pinned_by": pinned.get(r["peer_id"], []),
                     "tradable_via": tradable_via,
+                    # what the auditors published, also for an offer it excludes
+                    "published_verdict": {
+                        "verdict": (verdicts.get((r["peer_id"], r["service"])) or {}).get("verdict"),
+                        "excluded": (r["peer_id"], family) in excluded,
+                        "valid_until_epoch": (verdicts.get((r["peer_id"], r["service"])) or {}).get(
+                            "valid_until_epoch"),
+                        "read_at": reads.get(r["peer_id"]),
+                    },
                 })
         from decision_protocol import known_decision_model
         rows_out = [r for r in rows_out if not known_decision_model(r['wire_model_id'])
@@ -1224,7 +1264,8 @@ class AntSeedSource:
                 if row.get("category") == "decision":
                     continue
                 route = routes.get(_route_reliability.route_key(pid, row["model_family"], row["seller"])) or {}
-                trust = model_trust(route)
+                published = row["published_verdict"]
+                trust = 0 if published["excluded"] else model_trust(route, published["verdict"])
                 if trust == 0 and pid in row["tradable_via"]:
                     row["tradable_via"].remove(pid)
                 row.setdefault("model_verification", {})[pid] = {

@@ -118,7 +118,7 @@ def seed_peer_offers(peers, observed_at=None):
                     sp.get("cachedInputUsdPerMillion"),
                     maxc, rep, last_seen, last_reached_at, obs, obs, obs,
                     ((peer.get('providerServiceApiProtocols') or {}).get(provider) or {}).get('services', {}).get(service),
-                    None, None))
+                    None, None, peer.get("onChainAgentId")))
     with host_store._get_pool().connection() as conn:
         if rows:
             # UPSERT, mirroring the real writer (antseed/write-market.js): a peer
@@ -127,8 +127,8 @@ def seed_peer_offers(peers, observed_at=None):
                 "INSERT INTO peer_offers (peer_id, service, price_in, price_out,"
                 " price_cached_in, max_concurrency, reputation, last_seen,"
                 " last_reached_at, observed_at, first_seen, fetched_at, protocols,"
-                " seller_stake_ants, seller_stake_observed_at)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " seller_stake_ants, seller_stake_observed_at, agent_id)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
                 " ON CONFLICT (peer_id, service) DO UPDATE SET"
                 " price_in=EXCLUDED.price_in, price_out=EXCLUDED.price_out,"
                 " price_cached_in=EXCLUDED.price_cached_in,"
@@ -138,8 +138,28 @@ def seed_peer_offers(peers, observed_at=None):
                 " observed_at=EXCLUDED.observed_at, fetched_at=EXCLUDED.fetched_at,"
                 " protocols=COALESCE(EXCLUDED.protocols, peer_offers.protocols),"
                 " seller_stake_ants=EXCLUDED.seller_stake_ants,"
-                " seller_stake_observed_at=EXCLUDED.seller_stake_observed_at",
+                " seller_stake_observed_at=EXCLUDED.seller_stake_observed_at,"
+                " agent_id=COALESCE(EXCLUDED.agent_id, peer_offers.agent_id)",
                 rows)
+
+
+def seed_verdicts(verdicts, read_at=None, reads=None):
+    """Seed the published model verdicts as the sidecar's write-verdicts.js leaves
+    them: `verdicts` is [(peer, service, "SAME"|"DIFF", valid_until_epoch)], all read
+    at `read_at` (default now, epoch ms). Every peer named is also recorded as read
+    at that time, unless `reads` ({peer: ms}) says otherwise."""
+    import time
+    at = int(time.time() * 1000) if read_at is None else read_at
+    reads = {peer: at for peer, *_ in verdicts} | (reads or {})
+    with host_store._get_pool().connection() as conn:
+        cur = conn.cursor()
+        cur.executemany(
+            "INSERT INTO seller_verdicts (peer_id, service, verdict, valid_until_epoch, epoch, read_at)"
+            " VALUES (%s,%s,%s,%s,%s,%s)",
+            [(peer, service, verdict, until, 36, at) for peer, service, verdict, until in verdicts])
+        cur.executemany(
+            "INSERT INTO seller_verdict_reads (peer_id, agent_id, read_at) VALUES (%s,1,%s)",
+            list(reads.items()))
 
 
 def seed_call(session=None, provider=None, family=None, served_by=None, status=200,

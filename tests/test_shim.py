@@ -569,6 +569,22 @@ def test_x_market_merges_book_rows_with_seller_totals(client, host):
     src.SOURCE_STATE.clear()
 
 
+def test_x_market_shows_the_published_verdict_of_a_seller(client, host):
+    import sources as src
+    fam = next(iter((host.catalog().get("models") or {}).keys()))
+    src.SOURCE_STATE.clear()
+    verdict = {"verdict": "DIFF", "excluded": True, "valid_until_epoch": 38, "read_at": 1781091000000}
+    src.SOURCE_STATE["antseed"] = {"book": {
+        "rows": [{"model_family": fam, "seller": "1d90f467689d499dc435e5744b4613c3203eb0aa",
+                  "wire_model_id": "x-wire", "price_in": 0.0, "price_out": 0.0,
+                  "published_verdict": verdict, "pinned_by": [], "tradable_via": []}],
+        "families": {fam: {"sellers_total": 1}}, "fetched_at": 1781090000}}
+    entry = next(f for f in client.get("/x/market").json()["families"] if f["family"] == fam)
+    ant = next(row for row in entry["rows"] if row["source"] == "antseed")
+    assert ant["published_verdict"] == verdict and ant["tradable"] is False
+    src.SOURCE_STATE.clear()
+
+
 def test_x_market_attaches_model_meta_and_book_last_seen(client, host):
     import sources as src
     fam = next(iter((host.catalog().get("models") or {}).keys()))

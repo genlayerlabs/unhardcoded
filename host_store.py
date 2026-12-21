@@ -347,13 +347,37 @@ _SCHEMA_STATEMENTS = [
         protocols       TEXT[],
         seller_stake_ants DOUBLE PRECISION,
         seller_stake_observed_at BIGINT,
+        agent_id        BIGINT,
         PRIMARY KEY (peer_id, service)
     )""",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS last_reached_at BIGINT",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS protocols TEXT[]",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS seller_stake_ants DOUBLE PRECISION",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS seller_stake_observed_at BIGINT",
+    "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS agent_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_peer_offers_observed ON peer_offers(observed_at)",
+    # The live model verification verdicts that the AntSeed auditors publish on the
+    # chain, one row per seller and advertised service (the name as announced), only
+    # SAME and DIFF. REPLACED per seller by the antseed sidecar (write-verdicts.js)
+    # at every complete read, so a cleared or expired verdict is gone. valid_until_epoch
+    # and epoch are the chain's, epoch being the one the read saw; read_at is in
+    # MILLISECONDS. Bounded: at most the services of the sellers browsed, and rows
+    # older than 48 hours are pruned. seller_verdict_reads holds when each seller was
+    # last read completely, also when it has no verdict.
+    """CREATE TABLE IF NOT EXISTS seller_verdicts (
+        peer_id           TEXT NOT NULL,
+        service           TEXT NOT NULL,
+        verdict           TEXT NOT NULL,
+        valid_until_epoch BIGINT NOT NULL,
+        epoch             BIGINT NOT NULL,
+        read_at           BIGINT NOT NULL,
+        PRIMARY KEY (peer_id, service)
+    )""",
+    """CREATE TABLE IF NOT EXISTS seller_verdict_reads (
+        peer_id  TEXT PRIMARY KEY,
+        agent_id BIGINT NOT NULL,
+        read_at  BIGINT NOT NULL
+    )""",
     # The antseed buyer's status (escrow + session pin + wallet), one row per
     # buyer pid. WRITTEN by the antseed sidecar (write-status.js on the poll loop
     # + control.js after a wallet op), READ by sources/antseed (_pinned_peer +
@@ -3470,6 +3494,29 @@ _PEER_OFFER_FIELDS = ("peer_id", "service", "price_in", "price_out",
                       "seller_stake_observed_at")
 
 
+VERDICT_MAX_AGE_MS = 24 * 3600 * 1000
+
+
+def seller_verdicts(max_age_ms: int = VERDICT_MAX_AGE_MS) -> dict[str, Any]:
+    """The published verdicts the router may use: {"verdicts": {(peer, service):
+    {verdict, valid_until_epoch, read_at}} of those read within `max_age_ms`, and
+    "reads": {peer: read_at} for every seller read at all, for the dashboard}.
+    Fail-soft: a store error gives no verdicts, which is the passive check alone."""
+    try:
+        cutoff = int(time.time() * 1000) - max(0, max_age_ms)
+        with _get_pool().connection() as conn:
+            verdicts = {(peer, service): {"verdict": verdict, "valid_until_epoch": valid_until,
+                                          "read_at": read_at}
+                        for peer, service, verdict, valid_until, read_at in conn.execute(
+                            "SELECT peer_id, service, verdict, valid_until_epoch, read_at"
+                            " FROM seller_verdicts WHERE read_at >= %s", (cutoff,)).fetchall()}
+            reads = dict(conn.execute("SELECT peer_id, read_at FROM seller_verdict_reads").fetchall())
+        return {"verdicts": verdicts, "reads": reads}
+    except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
+        _log.warning("host_store seller_verdicts failed: %s", exc)
+        return {"verdicts": {}, "reads": {}}
+
+
 def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
     """The antseed market book: one raw row per (peer, service) observed within
     the last `window_ms` of OUR browsing (the sliding window, as a read-time
@@ -4021,7 +4068,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, seller_verdicts, seller_verdict_reads, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")
