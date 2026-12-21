@@ -251,6 +251,26 @@ test('capacity is kept for services without live counts, so an inconclusive audi
   assert.equal(v.RESERVED_CALLS > 0, true);
 });
 
+test('a new DIFF is found within the call limit while flags and unflagged services use their shares', async () => {
+  const flagged = Array.from({ length: 800 }, (_, i) => ({ service: 'f' + String(i).padStart(3, '0'), verdict: 'UNDETERMINED', readAt: 100 + i }));
+  const quiet = Array.from({ length: 300 }, (_, i) => 'q' + String(i).padStart(3, '0'));
+  const chain = { epoch: 1, agents: { 1: [0, 0], 2: [0, 0], 3: [0, 1] },
+    services: { '3/only': [2, 9], ...Object.fromEntries(flagged.map(f => ['1/' + f.service, [3, 9]])) } };
+  const agents = [['flags', 1], ['quiet', 2], ['fresh', 3]];
+  const advertised = { flags: flagged.map(f => f.service), quiet, fresh: ['only'] };
+  let state = new Map();
+  for (const f of flagged) state.set('flags/' + f.service, f);
+  let found = null;
+  for (let poll = 0; poll < 4 && !found; poll++) {
+    const sellers = nextSellers(state, agents, advertised);
+    const out = await v.readVerdicts(fakeRpc(chain), sellers);
+    assert.ok(out.rows.length <= v.MAX_SERVICE_CALLS);
+    state = applied(sellers, out);
+    found = state.get('fresh/only')?.verdict === 'DIFF';
+  }
+  assert.ok(found, 'the DIFF of the seller with positive counts is read');
+});
+
 test('a SAME that became UNDETERMINED is checked against the service, not cleared by the counts', async () => {
   const chain = { epoch: 36, agents: { 1: [0, 0] }, services: { '1/m': [3, 38] } };
   let sellers = [seller('a', 1, [{ service: 'm', verdict: 'SAME', readAt: 1 }])];
@@ -295,4 +315,30 @@ test('a poll writes the rows it read in one transaction, and nothing when the re
   const orig = process.stderr.write; process.stderr.write = () => true;
   try { assert.equal(await v.poll(client, fakeRpc({ down: true }), 6000), 0); } finally { process.stderr.write = orig; }
   assert.ok(!queries.some(q => /BEGIN|INSERT/.test(q[0])), JSON.stringify(queries));
+});
+
+test('the epoch of a successful call counts when its results do not, and only expired rows change', async () => {
+  const queries = [];
+  const client = { async query(sql, params) {
+    queries.push([sql.trim().split(/\s+/).slice(0, 3).join(' '), params]);
+    return { rows: sql.includes('FROM peer_offers') ? [
+      { peer_id: 'a', agent_id: '1', service: 'm', verdict: 'DIFF', service_read_at: '10', read_at: '10' }] : [] };
+  } };
+  // the agent batch is read at epoch 37; the service batch at 38, and its only call fails
+  const rpc = fakeRpc({ epoch: 37, agents: { 1: [0, 1] }, services: {} });
+  let calls = 0;
+  const failing = async (m, p) => {
+    calls += 1;
+    if (calls === 1) return rpc(m, p);
+    const raw = await fakeRpc({ epoch: 38, agents: {}, services: {} })(m, p);
+    const results = v.decodeAggregate3(raw).map(r => [r.ok, r.data]);
+    results[1] = [false, Buffer.alloc(0)];
+    return encodeResults(results);
+  };
+  await v.poll(client, failing, 9000);
+  const update = queries.find(q => q[0] === 'UPDATE seller_verdicts SET');
+  assert.deepEqual(update[1], ['38', 9000]);              // only rows valid until 38 or less
+  assert.ok(!queries.some(q => q[0] === 'INSERT INTO seller_verdicts'));   // the failed call wrote nothing
+  assert.match(require('node:fs').readFileSync(__dirname + '/write-verdicts.js', 'utf8'),
+    /WHERE verdict <> 'NONE' AND valid_until_epoch <= \$1/);
 });

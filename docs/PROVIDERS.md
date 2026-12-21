@@ -108,14 +108,16 @@ most 1000 `serviceStatus` calls. Their order is: every name already flagged, als
 seller no longer advertises (so a `DIFF` cannot be shed by dropping an alias; it is
 rechecked until it is cleared or expires, and the service is read to see a change to
 `UNDETERMINED`, which the counts do not show), then every service of a seller with a live
-`SAME` or `DIFF` count, then the rest, never read first and then the longest unread, for
-which 200 of the calls are always kept. Each
+`SAME` or `DIFF` count, then the rest. Each group goes never read first and then the longest
+unread, and each of the last two always keeps 200 of the calls, so a new `DIFF`, a large
+seller and an inconclusive audit are all found over successive polls. Each
 service keeps its own read time, so a seller with more services than one poll reads is
 covered over successive polls, and sellers with an inconclusive audit only are found the
 same way. Errors are logged by class only, never with the URL.
 
 A service read replaces its row, so a cleared or expired verdict becomes `NONE` at the
-next read. Every poll also records the latest chain epoch it observed (it never moves
+next read. Every poll also records the latest chain epoch any successful call observed, whatever
+became of its individual results, (it never moves
 back) and ends every stored verdict that this epoch has expired, whether the poll read
 its service or not; the router applies the same epoch to the verdicts it holds. A failed or partial read changes nothing for what it did not finish: the router
 keeps using the last good row for at most 24 hours, and after that it has no effect. An

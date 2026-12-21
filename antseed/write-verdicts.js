@@ -157,21 +157,24 @@ async function multicall(rpc, calls) {
 // Order of work, within MAX_SERVICE_CALLS per poll: the names already flagged (to see
 // them cleared, changed or expired, also when the seller no longer advertises the name;
 // the counts cover SAME and DIFF only, so they cannot tell a transition to UNDETERMINED);
-// then every service of a seller whose counts show a live SAME or DIFF; then the rest,
-// never read first and then the longest unread. RESERVED_CALLS of the budget are kept
-// for that last group, so a seller with more services than one poll can read, and the
-// search for UNDETERMINED results, always make progress. `epoch` is the latest the poll
+// then every service of a seller whose counts show a live SAME or DIFF; then the rest.
+// Each group is taken never read first and then the longest unread, and each of the
+// last two keeps RESERVED_CALLS of the budget whatever the first group holds, so that a
+// new DIFF, a seller with more services than one poll can read, and the search for
+// UNDETERMINED results all make progress. `epoch` is the latest the poll
 // observed, which the caller applies to every stored verdict, read this poll or not.
 async function readVerdicts(rpc, sellers) {
   const queue = [...sellers].sort((a, b) => (a.readAt ?? 0) - (b.readAt ?? 0)).slice(0, MAX_AGENTS);
   const started = Date.now();
   const statuses = [];
+  let epoch = 0n;       // the latest observed by any successful call, whatever its results
   for (let i = 0; i < queue.length; i += BATCH) {
     if (Date.now() - started > POLL_TIMEOUT_MS) break;
     const chunk = queue.slice(i, i + BATCH);
     let status;
     try { status = await multicall(rpc, chunk.map(s => callAgentStatus(s.agentId))); }
     catch (e) { process.stderr.write(`write-verdicts: agent status: ${safeError(e)}\n`); continue; }
+    if (status.epoch > epoch) epoch = status.epoch;
     chunk.forEach((seller, k) => {
       try {
         if (!status.results[k].ok) return;
@@ -179,8 +182,7 @@ async function readVerdicts(rpc, sellers) {
       } catch { /* left out: read again next poll */ }
     });
   }
-  const out = { reads: statuses.map(({ seller }) => ({ peerId: seller.peerId, agentId: seller.agentId })), rows: [],
-    epoch: statuses.reduce((m, st) => st.epoch > m ? st.epoch : m, 0n) };
+  const out = { reads: statuses.map(({ seller }) => ({ peerId: seller.peerId, agentId: seller.agentId })), rows: [], epoch };
   const work = [];
   for (const st of statuses) {
     const live = st.same + st.diff > 0;
@@ -191,8 +193,10 @@ async function readVerdicts(rpc, sellers) {
   }
   work.sort((a, b) => a.priority - b.priority || (a.svc.readAt ?? 0) - (b.svc.readAt ?? 0)
     || (a.svc.service < b.svc.service ? -1 : a.svc.service > b.svc.service ? 1 : 0));
-  const first = work.filter(w => w.priority < 2), rest = work.filter(w => w.priority === 2);
-  const wanted = first.slice(0, MAX_SERVICE_CALLS - Math.min(rest.length, RESERVED_CALLS));
+  const [flagged, live, rest] = [0, 1, 2].map(n => work.filter(w => w.priority === n));
+  const keepLive = Math.min(live.length, RESERVED_CALLS), keepRest = Math.min(rest.length, RESERVED_CALLS);
+  const wanted = flagged.slice(0, MAX_SERVICE_CALLS - keepLive - keepRest);
+  wanted.push(...live.slice(0, MAX_SERVICE_CALLS - wanted.length - keepRest));
   wanted.push(...rest.slice(0, MAX_SERVICE_CALLS - wanted.length));
   for (let i = 0; i < wanted.length; i += BATCH) {
     if (Date.now() - started > POLL_TIMEOUT_MS) break;
@@ -200,12 +204,12 @@ async function readVerdicts(rpc, sellers) {
     let read;
     try { read = await multicall(rpc, chunk.map(w => callServiceStatus(w.st.seller.agentId, w.svc.service))); }
     catch (e) { process.stderr.write(`write-verdicts: service status: ${safeError(e)}\n`); continue; }
+    if (read.epoch > out.epoch) out.epoch = read.epoch;
     chunk.forEach((w, k) => {
       try {
         if (!read.results[k].ok) return;
         const s = decodeServiceStatus(read.results[k].data);
         // live only while currentEpoch < validUntilEpoch
-        if (read.epoch > out.epoch) out.epoch = read.epoch;
         const live = VERDICT[s.verdict] && read.epoch < s.validUntilEpoch;
         out.rows.push({ peerId: w.st.seller.peerId, service: w.svc.service,
           verdict: live ? VERDICT[s.verdict] : 'NONE', validUntilEpoch: live ? Number(s.validUntilEpoch) : 0,
