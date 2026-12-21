@@ -288,6 +288,12 @@ throughput, credits and context to 0; booleans to false. `success_rate` defaults
 to **1**, optimistically, so a new unmeasured route may pass a reliability floor.
 `quality` and `quality_hint` are not observable fields in this schema.
 
+`model_verified` is true only for an AntSeed offer whose service has a live published
+`SAME` verdict, and false for everything else. To use AntSeed only for verified sellers
+while keeping other providers, gate with
+`["or", ["not", ["provider_eq", "antseed"]], ["is", "model_verified"]]`. It turns AntSeed
+off for models AntSeed does not audit, such as `gpt-6.1-sol`.
+
 On this host, route success and mean successful latency use a recent observation
 window; they do not measure task correctness or p95. AntSeed reputation is an
 additional signal, not an SLA. Advertised concurrency is a capacity limit, not

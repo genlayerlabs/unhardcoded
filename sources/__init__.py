@@ -151,6 +151,11 @@ async def refresh_once(host: Any, catalog: dict, source: ProviderSource) -> None
     try:
         prices = await source.pricing()
         state["prices_pushed"] = push_prices(host, catalog, prices)
+        take = getattr(source, "take_verdicts_changed", None)
+        if take is not None and take():
+            # offers cached by the core carry `model_verified`: it must not outlive its verdict
+            for pid in source.provider_ids:
+                host.invalidate_discovery(pid)
         balances = await source.balances()
         # SOURCE_STATE is served directly as JSON. FastAPI's default Decimal
         # encoder would silently turn fractional amounts back into floats.

@@ -140,6 +140,10 @@
           "description": "In video. Defaults to false when absent."
         },
         {
+          "const": "model_verified",
+          "description": "Model verified. Defaults to false when absent."
+        },
+        {
           "const": "no_log",
           "description": "No log. Defaults to false when absent."
         },

@@ -25,7 +25,7 @@ import host_store
 import route_reliability as _route_reliability
 import settings
 from seller_bills import COST_TOLERANCE
-from seller_score import model_trust, select as _select_sellers
+from seller_score import model_trust, select as _select_sellers, verified as _verified
 from sources import Balance, Price
 
 _log = logging.getLogger("unhardcoded.sources.antseed")
@@ -417,6 +417,7 @@ class AntSeedSource:
         self._trait_source: Any = None
         self._verdict_cache: dict = {}
         self._verdict_epoch: int | None = None
+        self._verdicts_changed = False
         self.refresh_verdicts()
 
     def bind_trait_source(self, source: Any) -> None:
@@ -467,6 +468,13 @@ class AntSeedSource:
         epoch = data.get("epoch")
         if isinstance(epoch, int) and epoch > (self._verdict_epoch or 0):
             self._verdict_epoch = epoch
+
+    def take_verdicts_changed(self) -> bool:
+        """Whether a pricing refresh finished since the last call. The caller then drops
+        the discovery cache, which carries the offers, their eligibility and
+        `model_verified`, so that no cached shortlist outlives the data it was built from."""
+        changed, self._verdicts_changed = self._verdicts_changed, False
+        return changed
 
     def _verdicts(self) -> dict:
         """{(peer, service): {verdict, valid_until_epoch, read_at}}: the cached
@@ -1045,6 +1053,7 @@ class AntSeedSource:
                 "_health_tier": health_tier,
                 "_route_health": rhealth,
                 "_verdict": (verdicts.get((row["peer_id"], row["service"])) or {}).get("verdict"),
+                "_verdict_read_at": (verdicts.get((row["peer_id"], row["service"])) or {}).get("read_at"),
                 "_peer_health": phealth,
                 "_reachability_tier": reachability_tier,
             })
@@ -1133,6 +1142,13 @@ class AntSeedSource:
                 # read pointwise by the algebra as `field reputation_score`
                 # (config.live.lua). None when unreported -> field default.
                 "reputation_score": row.get("reputation"),
+                # a live published SAME for this name that our own check does not
+                # override; read by the algebra as `field model_verified`
+                "model_verified": _verified(row),
+                # the discovery cache keeps the offer for a while: the field stops
+                # counting at the end of the verdict's 24 hours, whatever the cache holds
+                "model_verified_until_ms": (row["_verdict_read_at"] + self.VERDICT_MAX_AGE_MS
+                                            if _verified(row) else None),
                 "seller_stake_ants": _fresh_seller_stake(row, now_ms),
                 # host-measured reliability for THIS route, stamped like price and
                 # read pointwise by the algebra (offer.success_rate, llm-router
@@ -1336,6 +1352,9 @@ class AntSeedSource:
                     "price_in_usd_per_mtok": o["price_in_usd_per_mtok"],
                     "price_out_usd_per_mtok": o["price_out_usd_per_mtok"],
                 })
+        # A request may have cached a shortlist that differs from the one just built, so
+        # comparing refreshes cannot tell what the cache holds: drop it every time.
+        self._verdicts_changed = True
         return prices
 
     # `fetched_at` is the SIDECAR's clock, so a little future is ordinary

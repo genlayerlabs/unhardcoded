@@ -97,6 +97,40 @@ that lists one model as `claude-opus-5.5` and `claude-opus-5-5` is out under bot
 The seller's other families are not affected. Models that AntSeed does not audit
 keep the passive check only.
 
+### Requiring verified sellers
+
+A policy can use only the sellers with a published `SAME` through the boolean field
+`model_verified`. This keeps the other providers and allows only verified AntSeed sellers:
+
+```json
+["or", ["not", ["provider_eq", "antseed"]], ["is", "model_verified"]]
+```
+
+`model_verified` is true only when the offered service name has a live published `SAME`
+(under the expiry and 24 hour rules above) and our own check has fewer than 2 mismatches.
+Our own matches never make it true; an `UNDETERMINED` or expired verdict, no verdict, a
+read older than 24 hours, and every offer of another provider make it false. It is each
+policy's choice: a policy that does not use the field is not filtered by it.
+
+The shortlist keeps the best `antseed.offers_top_n` sellers of each family as before and
+adds the best `antseed.offers_top_n` sellers that have a verified name, ranked by the same
+formula, so a strict policy can reach a verified seller behind cheaper unverified ones. A
+seller in both groups counts once, so a family has at most twice `offers_top_n` offers, and
+a seller is offered once per family: under its verified name when it has one, even if
+another of its names is cheaper. Policies without the field see the added sellers as extra
+candidates.
+
+The router caches offers for about a minute, so each offer also carries the end of its
+verdict's 24 hours: `model_verified` turns false at that time even from a cached offer, and every
+successful refresh of the source (its poll interval) drops the cached offers. Ordinary policies keep the
+seller either way. Each seller of a family is scored once per rebuild of its offers, whatever
+the size of the two groups.
+
+Because AntSeed publishes verdicts only for the models its auditors cover, a strict policy
+turns AntSeed off for any other model, such as `gpt-6.1-sol`: none of its sellers is
+verified. With no other provider for that model the call fails with the usual "no
+candidates" error.
+
 The sidecar reads the verdicts once an hour (`ANTSEED_VERDICT_INTERVAL`, seconds)
 in `antseed/write-verdicts.js`, never on the request path, and keeps one row per seller
 and service name in `seller_verdicts`: `SAME`, `DIFF`, `UNDETERMINED` or `NONE`
