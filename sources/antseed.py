@@ -418,6 +418,7 @@ class AntSeedSource:
         self._verdict_cache: dict = {}
         self._verdict_epoch: int | None = None
         self._verdicts_changed = False
+        self._eligibility: frozenset | None = None
         self.refresh_verdicts()
 
     def bind_trait_source(self, source: Any) -> None:
@@ -464,20 +465,16 @@ class AntSeedSource:
             return
         if data is None:
             return          # unreadable is not empty: a live exclusion must not lapse
-        before = self._same_keys()
         self._verdict_cache = dict(list((data.get("verdicts") or {}).items())[:20_000])
         epoch = data.get("epoch")
         if isinstance(epoch, int) and epoch > (self._verdict_epoch or 0):
             self._verdict_epoch = epoch
-        if self._same_keys() != before:
-            self._verdicts_changed = True
-
-    def _same_keys(self) -> frozenset:
-        return frozenset(k for k, v in self._verdicts().items() if v.get("verdict") == "SAME")
 
     def take_verdicts_changed(self) -> bool:
-        """Whether a refresh changed which services have a live SAME since the last
-        call. The caller then drops the discovery cache, which carries `model_verified`."""
+        """Whether the last refresh changed which sellers are eligible or verified, and
+        until when (a seller excluded by a DIFF or by our own mismatches, a SAME that
+        began, ended or was renewed). The caller then drops the discovery cache, which
+        carries the offers and `model_verified`."""
         changed, self._verdicts_changed = self._verdicts_changed, False
         return changed
 
@@ -1348,8 +1345,11 @@ class AntSeedSource:
         await self._refresh_decisions()
         await asyncio.to_thread(self.refresh_verdicts)
         prices: list[Price] = []
+        eligibility = set()
         for pid in self.provider_ids:
             for o in self.offers_sync(pid):
+                eligibility.add((pid, o["peer_id"], o["wire_model_id"], o["model_family"],
+                                 o["model_verified"], o["model_verified_until_ms"]))
                 prices.append({
                     "provider_id": pid,
                     "served_model_id": o["wire_model_id"],
@@ -1357,6 +1357,10 @@ class AntSeedSource:
                     "price_in_usd_per_mtok": o["price_in_usd_per_mtok"],
                     "price_out_usd_per_mtok": o["price_out_usd_per_mtok"],
                 })
+        eligibility = frozenset(eligibility)
+        if eligibility != self._eligibility:
+            self._verdicts_changed = True
+        self._eligibility = eligibility
         return prices
 
     # `fetched_at` is the SIDECAR's clock, so a little future is ordinary

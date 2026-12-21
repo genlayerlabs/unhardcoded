@@ -197,23 +197,65 @@ def test_a_cached_offer_stops_being_verified_at_the_read_deadline_and_ordinary_p
     assert set(_rank(host, PLAIN, invalidate=False)) == {"a", "b"}
 
 
-def test_a_refresh_that_ends_a_verdict_drops_the_cached_offers():
+def _warm(peers, verdicts, clock=None, read_at=None):
+    """A host whose discovery cache is warm after an initial refresh, so that a missed
+    invalidation by the next refresh cannot be hidden by the constructor's own state."""
     import asyncio
     import sources as sources_mod
-    _seed_market([_peer("a", 5), _peer("b", 1)])
+    _seed_market(peers)
     seed_buyer_status("antseed", deposits_available="5", deposits_reserved="0", wallet_address="0x0")
-    seed_verdicts([("a", FAMILY, "SAME", 38)])
+    seed_verdicts(verdicts, read_at=read_at)
+    source = AntSeedSource(CATALOG)
+    host = _host(source, clock=clock)
+    asyncio.run(sources_mod.refresh_once(host, CATALOG, source))
+    assert _rank(host, STRICT) == [verdicts[0][0]]
+    return host, source, lambda: asyncio.run(sources_mod.refresh_once(host, CATALOG, source))
+
+
+def test_a_refresh_that_ends_a_verdict_drops_the_cached_offers():
     with host_store._get_pool().connection() as conn:
         conn.execute("INSERT INTO seller_verdict_epoch (id, epoch, observed_at) VALUES (TRUE, 37, 0)")
-    source = AntSeedSource(CATALOG)
-    host = _host(source)
-    assert _rank(host, STRICT) == ["a"]
+    host, _, refresh = _warm([_peer("a", 5), _peer("b", 1)], [("a", FAMILY, "SAME", 38)])
     with host_store._get_pool().connection() as conn:
         conn.execute("UPDATE seller_verdict_epoch SET epoch = 38")
     assert _rank(host, STRICT, invalidate=False) == ["a"]  # the cache still holds it until a refresh
-    asyncio.run(sources_mod.refresh_once(host, CATALOG, source))
+    refresh()
     assert _rank(host, STRICT, invalidate=False) == []
     assert set(_rank(host, PLAIN, invalidate=False)) == {"a", "b"}
+
+
+def test_a_refresh_that_excludes_a_seller_drops_the_cached_offers_whatever_the_cause():
+    two_names = [_peer("a", 5, FAMILY, "qwen3_235b_a22b"), _peer("b", 1)]
+    host, _, refresh = _warm(two_names, [("a", FAMILY, "SAME", 38)])
+    _mismatches("a")  # 2 of our own mismatches override the SAME
+    assert _rank(host, STRICT, invalidate=False) == ["a"]
+    refresh()
+    assert _rank(host, STRICT, invalidate=False) == []
+    assert _rank(host, PLAIN, invalidate=False) == ["b"]
+
+
+def test_a_refresh_that_adds_a_diff_on_another_name_drops_the_cached_offers():
+    two_names = [_peer("a", 5, FAMILY, "qwen3_235b_a22b"), _peer("b", 1)]
+    host, _, refresh = _warm(two_names, [("a", FAMILY, "SAME", 38)])
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_verdicts (peer_id, service, verdict, valid_until_epoch, epoch, read_at)"
+                     " VALUES ('a', 'qwen3_235b_a22b', 'DIFF', 38, 0, %s)", (int(time.time() * 1000),))
+    assert _rank(host, STRICT, invalidate=False) == ["a"]
+    refresh()
+    assert _rank(host, STRICT, invalidate=False) == []
+    assert _rank(host, PLAIN, invalidate=False) == ["b"]
+
+
+def test_a_renewed_verdict_replaces_the_deadline_of_the_cached_offers():
+    skew = [0]
+    host, _, refresh = _warm([_peer("a", 5), _peer("b", 1)], [("a", FAMILY, "SAME", 38)],
+                             clock=lambda: int(time.time() * 1000) + skew[0],
+                             read_at=int(time.time() * 1000) - DAY_MS + 3000)
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE seller_verdicts SET read_at = %s", (int(time.time() * 1000),))  # renewed
+    refresh()
+    skew[0] = 3500  # past the old deadline
+    assert _rank(host, STRICT, invalidate=False) == ["a"]
 
 
 @pytest.mark.parametrize("verified_share", [0, 1])

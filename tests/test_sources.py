@@ -33,6 +33,10 @@ CATALOG = {
 class FakeHost:
     def __init__(self):
         self.pushed = []
+        self.invalidated = []
+
+    def invalidate_discovery(self, discovery_id):
+        self.invalidated.append(discovery_id)
 
     def update_metrics(self, provider, family, delta):
         self.pushed.append((provider, family, delta))
@@ -1923,6 +1927,9 @@ class _CreditHost:
 
     def __init__(self):
         self.metrics: dict[tuple[str, str], dict] = {}
+
+    def invalidate_discovery(self, discovery_id):
+        pass
 
     def update_metrics(self, provider, model, delta):
         self.metrics.setdefault((provider, model), {}).update(delta)
