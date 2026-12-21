@@ -120,6 +120,12 @@ a seller is offered once per family: under its verified name when it has one, ev
 another of its names is cheaper. Policies without the field see the added sellers as extra
 candidates.
 
+The router caches offers for about a minute, so each offer also carries the end of its
+verdict's 24 hours: `model_verified` turns false at that time even from a cached offer, and a
+refresh that ends or changes a live `SAME` drops the cached offers. Ordinary policies keep the
+seller either way. Each seller of a family is scored once per rebuild of its offers, whatever
+the size of the two groups.
+
 Because AntSeed publishes verdicts only for the models its auditors cover, a strict policy
 turns AntSeed off for any other model, such as `gpt-6.1-sol`: none of its sellers is
 verified. With no other provider for that model the call fails with the usual "no

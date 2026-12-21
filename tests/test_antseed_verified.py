@@ -139,10 +139,10 @@ def test_select_unit_rules():
 
 # ---- the policy ------------------------------------------------------------------------
 
-def _host(source, other=None):
+def _host(source, clock=None):
     host = LLMRouterHost(router_path=ROOT / "core" / "router.lua", config_path=ROOT / "config.live.lua",
                          metrics_path=ROOT / "metrics.live.lua",
-                         env=__import__("test_live_wiring").LIVE_TEST_ENV.copy(), now_ms=lambda: int(time.time() * 1000))
+                         env=__import__("test_live_wiring").LIVE_TEST_ENV.copy(), now_ms=clock or (lambda: int(time.time() * 1000)))
 
     def discover(did):
         if did == "antseed":
@@ -154,8 +154,9 @@ def _host(source, other=None):
     return host
 
 
-def _rank(host, policy):
-    host.invalidate_discovery("antseed")
+def _rank(host, policy, invalidate=True):
+    if invalidate:
+        host.invalidate_discovery("antseed")
     ranked, _ = host.rank({"policy_ir": policy, "requirements": {"context": 8000}})
     return [r["candidate"]["offer"]["peer_id"] for r in ranked
             if (r["candidate"].get("offer") or {}).get("model_family") == FAMILY]
@@ -182,3 +183,44 @@ def test_the_field_is_in_the_vocabulary_and_admitted_in_a_route_policy():
         in policy_schema.policy_schema(host)["$defs"]["BoolField"]["oneOf"]
     normalized, _ = raw_policy.admit(host, {"policy_ir": STRICT})
     assert normalized["policy_ir"][0] == "policy"
+
+
+def test_a_cached_offer_stops_being_verified_at_the_read_deadline_and_ordinary_policies_keep_it():
+    _seed_market([_peer("a", 5), _peer("b", 1)])
+    seed_buyer_status("antseed", deposits_available="5", deposits_reserved="0", wallet_address="0x0")
+    seed_verdicts([("a", FAMILY, "SAME", 38)], read_at=int(time.time() * 1000) - DAY_MS + 3000)
+    skew = [0]
+    host = _host(AntSeedSource(CATALOG), clock=lambda: int(time.time() * 1000) + skew[0])
+    assert _rank(host, STRICT) == ["a"]
+    skew[0] = 3500  # the same host and discovery cache; the verdict is now over 24 hours old
+    assert _rank(host, STRICT, invalidate=False) == []
+    assert set(_rank(host, PLAIN, invalidate=False)) == {"a", "b"}
+
+
+def test_a_refresh_that_ends_a_verdict_drops_the_cached_offers():
+    import asyncio
+    import sources as sources_mod
+    _seed_market([_peer("a", 5), _peer("b", 1)])
+    seed_buyer_status("antseed", deposits_available="5", deposits_reserved="0", wallet_address="0x0")
+    seed_verdicts([("a", FAMILY, "SAME", 38)])
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_verdict_epoch (id, epoch, observed_at) VALUES (TRUE, 37, 0)")
+    source = AntSeedSource(CATALOG)
+    host = _host(source)
+    assert _rank(host, STRICT) == ["a"]
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE seller_verdict_epoch SET epoch = 38")
+    assert _rank(host, STRICT, invalidate=False) == ["a"]  # the cache still holds it until a refresh
+    asyncio.run(sources_mod.refresh_once(host, CATALOG, source))
+    assert _rank(host, STRICT, invalidate=False) == []
+    assert set(_rank(host, PLAIN, invalidate=False)) == {"a", "b"}
+
+
+@pytest.mark.parametrize("verified_share", [0, 1])
+def test_scoring_work_is_bounded_when_the_groups_overlap(monkeypatch, verified_share):
+    calls = []
+    real = seller_score._surcharge
+    monkeypatch.setattr(seller_score, "_surcharge", lambda row: calls.append(1) or real(row))
+    rows = [_row(f"p{i}", 1 + i / 1000, verdict="SAME" if verified_share else None) for i in range(1000)]
+    assert len(seller_score.select(rows, 3)) == 3
+    assert len(calls) == 1000  # one score per seller, whatever the groups are
