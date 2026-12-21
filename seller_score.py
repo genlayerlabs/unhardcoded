@@ -53,6 +53,12 @@ def _trust(row: dict) -> int | None:
     return model_trust(row.get("_route_health") or {}, row.get("_verdict"))
 
 
+def verified(row: dict) -> bool:
+    """True only for a live published SAME on the offered name that our own check
+    does not override. Matches of our own check never make it true."""
+    return row.get("_verdict") == "SAME" and _trust(row) == 1
+
+
 def _surcharge(row: dict) -> float:
     reputation = min(max(row.get("reputation") or 0, 0), 100) / 100
     prior = _UNKNOWN_SUCCESS_RATE + (1 - _UNKNOWN_SUCCESS_RATE) * reputation
@@ -67,25 +73,43 @@ def _surcharge(row: dict) -> float:
     return identity_risk * slow * stale / max(rate, _MIN_SUCCESS_RATE) ** _FAILURE_EXPONENT
 
 
-def select(rows: list[dict], top_n: int) -> list[dict]:
-    """The cheapest row of each of at most `top_n` sellers, lowest expected cost
-    first. A third of the places goes to proven sellers, then to the least risky
-    untried ones, so that cheap dead sellers cannot hide every working one."""
-    cheapest: dict[str, dict] = {}
-    for row in sorted(rows, key=lambda r: (_price(r), r["service"])):
-        if _trust(row) == 0:
-            continue
-        cheapest.setdefault(row["peer_id"], row)
-    if not cheapest:
-        return []
+def _rank(cheapest: dict[str, dict], floor: float, surcharge: dict[str, float]) -> list[str]:
+    return sorted(cheapest, key=lambda p: (
+        max(_price(cheapest[p]), floor) * surcharge[p], surcharge[p], _price(cheapest[p]), p))
+
+
+def _pick(cheapest: dict[str, dict], top_n: int) -> set[str]:
+    """The `top_n` places among sellers (one row each): a third to proven
+    sellers, the rest by expected cost."""
     floor = _PRICE_FLOOR * median(map(_price, cheapest.values()))
     surcharge = {peer: _surcharge(row) for peer, row in cheapest.items()}
-    ranked = sorted(cheapest, key=lambda p: (
-        max(_price(cheapest[p]), floor) * surcharge[p], surcharge[p], _price(cheapest[p]), p))
+    ranked = _rank(cheapest, floor, surcharge)
     places = max(1, top_n // 3) if top_n > 1 else 0
     safe = sorted((p for p in ranked if cheapest[p]["_health_tier"] != _FAILED_TIER),
                   key=lambda p: (_trust(cheapest[p]) != 1,
                                  cheapest[p]["_health_tier"], 0 if cheapest[p]["_health_tier"] == 0 else surcharge[p]))
     reserved = set(safe[:places])
-    kept = reserved | set([p for p in ranked if p not in reserved][:top_n - len(reserved)])
-    return [cheapest[p] for p in ranked if p in kept]
+    return reserved | set([p for p in ranked if p not in reserved][:top_n - len(reserved)])
+
+
+def select(rows: list[dict], top_n: int) -> list[dict]:
+    """One row of each of at most `top_n` sellers, lowest expected cost first,
+    plus the best `top_n` sellers with a verified row, ranked the same way: a
+    family has at most twice `top_n` offers. A seller is offered once, under a
+    verified name when it has one, else under its cheapest. A third of the places
+    of each group goes to proven sellers, then to the least risky untried ones,
+    so that cheap dead sellers cannot hide every working one."""
+    cheapest: dict[str, dict] = {}
+    for row in sorted(rows, key=lambda r: (not verified(r), _price(r), r["service"])):
+        if _trust(row) == 0:
+            continue
+        cheapest.setdefault(row["peer_id"], row)
+    if not cheapest:
+        return []
+    kept = _pick(cheapest, top_n)
+    strict = {p: r for p, r in cheapest.items() if verified(r)}
+    if strict:
+        kept |= _pick(strict, top_n)
+    floor = _PRICE_FLOOR * median(map(_price, cheapest.values()))
+    surcharge = {peer: _surcharge(row) for peer, row in cheapest.items()}
+    return [cheapest[p] for p in _rank(cheapest, floor, surcharge) if p in kept]

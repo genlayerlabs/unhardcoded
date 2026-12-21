@@ -25,7 +25,7 @@ import host_store
 import route_reliability as _route_reliability
 import settings
 from seller_bills import COST_TOLERANCE
-from seller_score import model_trust, select as _select_sellers
+from seller_score import model_trust, select as _select_sellers, verified as _verified
 from sources import Balance, Price
 
 _log = logging.getLogger("unhardcoded.sources.antseed")
@@ -1133,6 +1133,9 @@ class AntSeedSource:
                 # read pointwise by the algebra as `field reputation_score`
                 # (config.live.lua). None when unreported -> field default.
                 "reputation_score": row.get("reputation"),
+                # a live published SAME for this name that our own check does not
+                # override; read by the algebra as `field model_verified`
+                "model_verified": _verified(row),
                 "seller_stake_ants": _fresh_seller_stake(row, now_ms),
                 # host-measured reliability for THIS route, stamped like price and
                 # read pointwise by the algebra (offer.success_rate, llm-router

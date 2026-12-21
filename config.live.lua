@@ -807,6 +807,15 @@ return {
                 if o ~= nil and o.reputation_score ~= nil then return o.reputation_score end
                 return nil
             end },
+        -- True only for an offer whose service has a live published SAME verdict
+        -- that our own check does not override, stamped by sources/antseed.py.
+        -- False for every other offer and provider.
+        model_verified = { sort = "Bool", default = false, group = "route",
+            get = function(c)
+                local o = c.offer
+                if o ~= nil and o.model_verified ~= nil then return o.model_verified end
+                return nil
+            end },
         -- An AntSeed seller with an open payment channel that can still pay a
         -- call, stamped by sources/antseed.py only while escrow is below one
         -- reserve. Read by the policy_envelope funding clause.
