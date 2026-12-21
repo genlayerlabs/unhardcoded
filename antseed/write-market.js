@@ -63,6 +63,9 @@ for (const peer of fresh.peers) {
   // so host admission never mistakes a repeatedly re-announced dead seller for
   // an inference-ready one.
   const lastReachedAt = numOrNull(peer.lastReachedAt);
+  // The seller's on-chain agent id, which the published verdicts are keyed by.
+  const agentId = Number.isSafeInteger(peer.onChainAgentId) && peer.onChainAgentId > 0
+    ? peer.onChainAgentId : null;
   for (const [provider, pricing] of Object.entries(peer.providerPricing || {})) {
     for (const [service, sp] of Object.entries((pricing || {}).services || {})) {
       if (!validId(SERVICE_RE, service)) continue;
@@ -74,7 +77,7 @@ for (const peer of fresh.peers) {
         numOr0(sp.inputUsdPerMillion), numOr0(sp.outputUsdPerMillion),
         numOrNull(sp.cachedInputUsdPerMillion),
         maxc, rep, lastSeen, lastReachedAt, now, now, now, protocols,
-        stake, stake === null ? null : peer.onChainStatsFetchedAt,
+        stake, stake === null ? null : peer.onChainStatsFetchedAt, agentId,
       ]);
     }
   }
@@ -83,8 +86,8 @@ for (const peer of fresh.peers) {
 const UPSERT = `INSERT INTO peer_offers
   (peer_id, service, price_in, price_out, price_cached_in, max_concurrency,
    reputation, last_seen, last_reached_at, observed_at, first_seen, fetched_at, protocols,
-   seller_stake_ants, seller_stake_observed_at)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+   seller_stake_ants, seller_stake_observed_at, agent_id)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
   ON CONFLICT (peer_id, service) DO UPDATE SET
     price_in=EXCLUDED.price_in, price_out=EXCLUDED.price_out,
     price_cached_in=EXCLUDED.price_cached_in,
@@ -95,6 +98,7 @@ const UPSERT = `INSERT INTO peer_offers
     protocols=COALESCE(EXCLUDED.protocols, peer_offers.protocols),
     seller_stake_ants=EXCLUDED.seller_stake_ants,
     seller_stake_observed_at=EXCLUDED.seller_stake_observed_at,
+    agent_id=COALESCE(EXCLUDED.agent_id, peer_offers.agent_id),
     fetched_at=EXCLUDED.fetched_at`;  // first_seen preserved across conflicts
 
 (async () => {

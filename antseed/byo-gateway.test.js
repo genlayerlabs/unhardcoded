@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createGateway } = require('./byo-gateway.js');
+const { createGateway, readSnapshot } = require('./byo-gateway.js');
 
 test('BYO token permits snapshot/inference, never wallet ops or unpinned traffic', async () => {
   const received = [];
@@ -61,4 +61,24 @@ test('only a buyer that could not be reached is reported unavailable', async () 
   } finally {
     await new Promise(resolve => buyer.close(resolve));
   }
+});
+
+test('the snapshot carries the live published verdicts with their read times, bounded', async () => {
+  const asked = [];
+  const pool = { async query(sql, params) {
+    asked.push([sql, params]);
+    if (sql.includes('FROM seller_verdicts')) return { rows: [{ peer_id: 'p', service: 's', verdict: 'DIFF', valid_until_epoch: '38', read_at: '99' }] };
+    if (sql.includes('FROM seller_verdict_epoch')) return { rows: [{ epoch: '36' }] };
+    if (sql.includes('FROM seller_verdict_reads')) return { rows: [{ peer_id: 'p', read_at: '99' }] };
+    return { rows: [] };
+  } };
+  const now = 10 * 24 * 3600 * 1000;
+  const snapshot = await readSnapshot(pool, 'antseed', now);
+  assert.deepEqual(snapshot.seller_verdicts, [{ peer_id: 'p', service: 's', verdict: 'DIFF', valid_until_epoch: 38, read_at: 99 }]);
+  assert.deepEqual(snapshot.seller_verdict_reads, { p: 99 });
+  assert.equal(snapshot.seller_verdict_epoch, 36);
+  const q = asked.find(([sql]) => sql.includes('FROM seller_verdicts'));
+  assert.deepEqual(q[1], [now - 24 * 3600 * 1000]);
+  assert.match(q[0], /verdict <> 'NONE'/);
+  assert.ok(asked.every(([sql]) => /LIMIT|WHERE pid|seller_verdict_epoch/.test(sql)));
 });

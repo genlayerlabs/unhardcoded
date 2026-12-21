@@ -347,13 +347,46 @@ _SCHEMA_STATEMENTS = [
         protocols       TEXT[],
         seller_stake_ants DOUBLE PRECISION,
         seller_stake_observed_at BIGINT,
+        agent_id        BIGINT,
         PRIMARY KEY (peer_id, service)
     )""",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS last_reached_at BIGINT",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS protocols TEXT[]",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS seller_stake_ants DOUBLE PRECISION",
     "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS seller_stake_observed_at BIGINT",
+    "ALTER TABLE peer_offers ADD COLUMN IF NOT EXISTS agent_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_peer_offers_observed ON peer_offers(observed_at)",
+    # What the AntSeed auditors publish on the chain about a seller's model, one row
+    # per seller and service name (as announced) that the antseed sidecar
+    # (write-verdicts.js) has read: verdict SAME, DIFF, UNDETERMINED or NONE (nothing
+    # live). A row is REPLACED at each read of its service, which also gives its
+    # read_at (MILLISECONDS), so a cleared or expired verdict becomes NONE and a failed
+    # read leaves the row and its time. valid_until_epoch and epoch are the chain's,
+    # epoch being the one the read saw. Bounded: the services of the sellers browsed
+    # and those flagged, and rows not read for 48 hours are pruned.
+    # seller_verdict_reads holds when each seller's counts were last read.
+    """CREATE TABLE IF NOT EXISTS seller_verdicts (
+        peer_id           TEXT NOT NULL,
+        service           TEXT NOT NULL,
+        verdict           TEXT NOT NULL,
+        valid_until_epoch BIGINT NOT NULL,
+        epoch             BIGINT NOT NULL,
+        read_at           BIGINT NOT NULL,
+        PRIMARY KEY (peer_id, service)
+    )""",
+    # The latest chain epoch the sidecar has observed (one row, only moves forward). A
+    # verdict is live only below its valid_until_epoch, so every reader applies this to
+    # every verdict, also to those the last poll did not read again.
+    """CREATE TABLE IF NOT EXISTS seller_verdict_epoch (
+        id          BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+        epoch       BIGINT NOT NULL,
+        observed_at BIGINT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS seller_verdict_reads (
+        peer_id  TEXT PRIMARY KEY,
+        agent_id BIGINT NOT NULL,
+        read_at  BIGINT NOT NULL
+    )""",
     # The antseed buyer's status (escrow + session pin + wallet), one row per
     # buyer pid. WRITTEN by the antseed sidecar (write-status.js on the poll loop
     # + control.js after a wallet op), READ by sources/antseed (_pinned_peer +
@@ -3470,6 +3503,44 @@ _PEER_OFFER_FIELDS = ("peer_id", "service", "price_in", "price_out",
                       "seller_stake_observed_at")
 
 
+VERDICT_MAX_AGE_MS = 24 * 3600 * 1000
+VERDICT_MAX_ROWS = 20_000
+
+
+def seller_verdicts(max_age_ms: int = VERDICT_MAX_AGE_MS) -> "dict[str, Any] | None":
+    """The published verdicts the router may use: {"verdicts": {(peer, service):
+    {verdict, valid_until_epoch, read_at}} (verdict SAME, DIFF or UNDETERMINED) of
+    those read within `max_age_ms`, at most VERDICT_MAX_ROWS, "epoch": the latest
+    chain epoch observed, or None}. None when the store could not be read, which is
+    not the same as an empty read: the caller keeps what it has. Not for a request
+    path: the source reads it in its refresh and keeps the result."""
+    try:
+        cutoff = int(time.time() * 1000) - max(0, max_age_ms)
+        with _get_pool().connection() as conn:
+            rows = conn.execute(
+                "SELECT peer_id, service, verdict, valid_until_epoch, read_at FROM seller_verdicts"
+                " WHERE verdict <> 'NONE' AND read_at >= %s LIMIT %s", (cutoff, VERDICT_MAX_ROWS)).fetchall()
+            epoch = conn.execute("SELECT epoch FROM seller_verdict_epoch").fetchone()
+        return {"verdicts": {(peer, service): {"verdict": verdict, "valid_until_epoch": valid_until,
+                                               "read_at": read_at}
+                             for peer, service, verdict, valid_until, read_at in rows},
+                "epoch": epoch[0] if epoch else None}
+    except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
+        _log.warning("host_store seller_verdicts failed: %s", exc)
+        return None
+
+
+def seller_verdict_reads() -> dict[str, int]:
+    """{peer: ms} when each seller was last read from the chain, for the dashboard only."""
+    try:
+        with _get_pool().connection() as conn:
+            return dict(conn.execute("SELECT peer_id, read_at FROM seller_verdict_reads LIMIT %s",
+                                     (VERDICT_MAX_ROWS,)).fetchall())
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("host_store seller_verdict_reads failed: %s", exc)
+        return {}
+
+
 def peer_offers(window_ms: int = 900_000) -> list[dict[str, Any]]:
     """The antseed market book: one raw row per (peer, service) observed within
     the last `window_ms` of OUR browsing (the sliding window, as a read-time
@@ -4021,7 +4092,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, seller_verdicts, seller_verdict_reads, seller_verdict_epoch, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")

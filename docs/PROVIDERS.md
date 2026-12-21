@@ -50,7 +50,8 @@ The host pins the policy-selected peer per request via `x-antseed-pin-peer`
 
 The AntSeed rows in `/x/market` expose `model_verification` by buyer provider.
 The router uses up to 64 attempts per seller and family in the last 24 hours.
-Two mismatches exclude that route (trust 0). Two matches without mismatches
+Two mismatches exclude that route (trust 0), as does a published `DIFF` (see
+Published verdicts below). Two matches without mismatches
 earn trust 1. Other routes remain unexplored (null) and carry twice the
 ranking risk of a matching seller. Evidence expires with the window.
 
@@ -75,6 +76,66 @@ python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 ```
 
 Without a prewarmed cache the router only checks response model IDs.
+
+### Published verdicts
+
+AntSeed's auditors fingerprint sellers and publish, on Base, whether a seller
+serves the model it advertises. The router reads these results and uses them
+together with the passive check above. A verdict covers one seller and one
+advertised service name, and counts only while it is live: the contract's current
+epoch is below the verdict's valid-until epoch.
+
+| Published verdict | Effect |
+| -- | -- |
+| `DIFF` | The seller is excluded for the model family (trust 0), even if its offer is free or our own check saw matches |
+| `SAME` | The seller is trusted for that service (trust 1), unless our own check has 2 or more mismatches: those still exclude it |
+| `UNDETERMINED`, expired or none | No effect. The passive check decides |
+
+`SAME` applies only to the exact name the seller advertises. A `DIFF` on any name
+that the router binds to a family excludes the seller for that family, so a seller
+that lists one model as `claude-opus-5.5` and `claude-opus-5-5` is out under both.
+The seller's other families are not affected. Models that AntSeed does not audit
+keep the passive check only.
+
+The sidecar reads the verdicts once an hour (`ANTSEED_VERDICT_INTERVAL`, seconds)
+in `antseed/write-verdicts.js`, never on the request path, and keeps one row per seller
+and service name in `seller_verdicts`: `SAME`, `DIFF`, `UNDETERMINED` or `NONE`
+(nothing live), each with the time it was read. It takes the RPC URL from the AntSeed
+config, as `write-channels.js` does, and refuses a chain other than Base. Reads go
+through Multicall3, 100 calls per request with a 10 second timeout, and are bounded per
+poll: the `agentStatus` counts of at most 200 sellers (the longest unread first), then at
+most 1000 `serviceStatus` calls. Their order is: every name already flagged, also one the
+seller no longer advertises (so a `DIFF` cannot be shed by dropping an alias; it is
+rechecked until it is cleared or expires, and the service is read to see a change to
+`UNDETERMINED`, which the counts do not show), then every service of a seller with a live
+`SAME` or `DIFF` count, then the rest. Each group goes never read first and then the longest
+unread, and each of the last two always keeps 200 of the calls, so a new `DIFF`, a large
+seller and an inconclusive audit are all found over successive polls. Each
+service keeps its own read time, so a seller with more services than one poll reads is
+covered over successive polls, and sellers with an inconclusive audit only are found the
+same way. Errors are logged by class only, never with the URL.
+
+A service read replaces its row, so a cleared or expired verdict becomes `NONE` at the
+next read. Every poll also records the latest chain epoch any successful call observed, whatever
+became of its individual results, (it never moves
+back) and ends every stored verdict that this epoch has expired, whether the poll read
+its service or not; the router applies the same epoch to the verdicts it holds. A failed or partial read changes nothing for what it did not finish: the router
+keeps using the last good row for at most 24 hours, and after that it has no effect. An
+RPC failure never blocks a request or empties the market. Rows not read for 48 hours are
+removed.
+
+The router never queries for verdicts while ranking. Each source takes the live rows
+(at most 20,000) from the store into memory at start and in its 5 minute refresh, and
+checks their age and the epoch again at every use. A refresh that cannot read the
+store keeps what the source has, which still stops counting 24 hours after its read. A buyer's snapshot (the gateway's `/snapshot`) carries
+the verdicts and their read times, so the same rules apply on that path.
+
+`/x/market` shows `published_verdict` for each AntSeed row: the `verdict` for that exact
+name (`SAME`, `DIFF`, `UNDETERMINED` or null), whether the seller is `excluded` for the
+family (by a `DIFF` on any name of it, advertised or not), its `valid_until_epoch`, and
+`read_at`, the time in milliseconds the verdict shown was read (the seller's last read
+when there is none). `UNDETERMINED` changes no
+trust. Excluded offers stay listed, with `tradable` false and trust 0.
 
 ### Local dev wallet (testing)
 

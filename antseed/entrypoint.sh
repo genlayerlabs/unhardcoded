@@ -126,4 +126,15 @@ write_channels() {
     done
 ) &
 
+# The model verification verdicts that auditors publish on Base, once an hour. Needs
+# the agent ids and services that the loop above writes to the store. A failed read
+# changes nothing: the router keeps the last good one for at most 24 hours.
+[ -z "${DATABASE_URL:-}" ] || (
+    sleep 120
+    while true; do
+        timeout -k 5 120 node "$LIB/write-verdicts.js" || true
+        sleep "${ANTSEED_VERDICT_INTERVAL:-3600}"
+    done
+) &
+
 wait "$PROXY_PID"

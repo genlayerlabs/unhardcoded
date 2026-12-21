@@ -53,6 +53,26 @@ class BuyerSnapshot:
     def buyer_status(self, pid):
         return self.data.get('buyer_status') if pid == 'antseed' else None
 
+    def seller_verdicts(self, max_age_ms=24 * 3600 * 1000):
+        """The verdicts the gateway sent, with their read times; the source checks
+        their age again at every use."""
+        now = time.time() * 1000
+        rows = self.data.get('seller_verdicts')
+        out = {}
+        for r in (rows if isinstance(rows, list) else [])[:20_000]:
+            if (isinstance(r, dict) and isinstance(r.get('peer_id'), str) and isinstance(r.get('service'), str)
+                    and r.get('verdict') in ('SAME', 'DIFF', 'UNDETERMINED')
+                    and isinstance(r.get('read_at'), (int, float))
+                    and now - max_age_ms <= r['read_at'] <= now + 5000):
+                out[(r['peer_id'], r['service'])] = {k: r.get(k) for k in ('verdict', 'valid_until_epoch', 'read_at')}
+        epoch = self.data.get('seller_verdict_epoch')
+        return {'verdicts': out, 'epoch': epoch if isinstance(epoch, int) and not isinstance(epoch, bool) else None}
+
+    def seller_verdict_reads(self):
+        reads = self.data.get('seller_verdict_reads')
+        return {k: v for k, v in (reads.items() if isinstance(reads, dict) else [])
+                if isinstance(k, str) and isinstance(v, (int, float))}
+
     def marketplace_route_health(self, *args, **kwargs):
         return {}
 
