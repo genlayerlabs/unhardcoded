@@ -374,6 +374,14 @@ _SCHEMA_STATEMENTS = [
         read_at           BIGINT NOT NULL,
         PRIMARY KEY (peer_id, service)
     )""",
+    # The latest chain epoch the sidecar has observed (one row, only moves forward). A
+    # verdict is live only below its valid_until_epoch, so every reader applies this to
+    # every verdict, also to those the last poll did not read again.
+    """CREATE TABLE IF NOT EXISTS seller_verdict_epoch (
+        id          BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+        epoch       BIGINT NOT NULL,
+        observed_at BIGINT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS seller_verdict_reads (
         peer_id  TEXT PRIMARY KEY,
         agent_id BIGINT NOT NULL,
@@ -3499,24 +3507,27 @@ VERDICT_MAX_AGE_MS = 24 * 3600 * 1000
 VERDICT_MAX_ROWS = 20_000
 
 
-def seller_verdicts(max_age_ms: int = VERDICT_MAX_AGE_MS) -> dict[str, Any]:
-    """The published verdicts the router may use, {(peer, service): {verdict,
-    valid_until_epoch, read_at}} (verdict SAME, DIFF or UNDETERMINED), of those read
-    within `max_age_ms`, at most VERDICT_MAX_ROWS. Fail-soft: a store error gives
-    none, which is the passive check alone. Not for a request path: the source reads
-    it in its refresh and keeps the result."""
+def seller_verdicts(max_age_ms: int = VERDICT_MAX_AGE_MS) -> "dict[str, Any] | None":
+    """The published verdicts the router may use: {"verdicts": {(peer, service):
+    {verdict, valid_until_epoch, read_at}} (verdict SAME, DIFF or UNDETERMINED) of
+    those read within `max_age_ms`, at most VERDICT_MAX_ROWS, "epoch": the latest
+    chain epoch observed, or None}. None when the store could not be read, which is
+    not the same as an empty read: the caller keeps what it has. Not for a request
+    path: the source reads it in its refresh and keeps the result."""
     try:
         cutoff = int(time.time() * 1000) - max(0, max_age_ms)
         with _get_pool().connection() as conn:
             rows = conn.execute(
                 "SELECT peer_id, service, verdict, valid_until_epoch, read_at FROM seller_verdicts"
                 " WHERE verdict <> 'NONE' AND read_at >= %s LIMIT %s", (cutoff, VERDICT_MAX_ROWS)).fetchall()
+            epoch = conn.execute("SELECT epoch FROM seller_verdict_epoch").fetchone()
         return {"verdicts": {(peer, service): {"verdict": verdict, "valid_until_epoch": valid_until,
                                                "read_at": read_at}
-                             for peer, service, verdict, valid_until, read_at in rows}}
+                             for peer, service, verdict, valid_until, read_at in rows},
+                "epoch": epoch[0] if epoch else None}
     except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
         _log.warning("host_store seller_verdicts failed: %s", exc)
-        return {"verdicts": {}}
+        return None
 
 
 def seller_verdict_reads() -> dict[str, int]:
@@ -4081,7 +4092,7 @@ def truncate_all_for_tests() -> None:
                      " provider_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
-                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, seller_verdicts, seller_verdict_reads, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
+                     " scoped_usage_hours, scoped_usage_coverage, peer_offers, seller_verdicts, seller_verdict_reads, seller_verdict_epoch, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"
                      " login_history, provider_prices, wallet_ops,"
                      " subject_budget_usage, subject_budget_reservations, shared_budget_accounts,"
                      " request_allowance_periods, request_allowance_reservations")

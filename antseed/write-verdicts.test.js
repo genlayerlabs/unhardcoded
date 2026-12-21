@@ -175,7 +175,7 @@ test('an RPC that is down gives nothing, and its URL is not logged', async () =>
   process.stderr.write = s => { written.push(String(s)); return true; };
   try {
     const out = await v.readVerdicts(fakeRpc({ down: true }), [seller('a', 1, ['m'])]);
-    assert.deepEqual(out, { reads: [], rows: [] });
+    assert.deepEqual(out, { reads: [], rows: [], epoch: 0n });
   } finally { process.stderr.write = orig; }
   assert.ok(written.length > 0);
   assert.ok(written.every(s => !/example|KEY|https?:/.test(s)), written.join());
@@ -211,6 +211,56 @@ test('a seller with more services than a poll may read is covered over successiv
   assert.ok([...state.values()].every(x => x.verdict));      // and every name has been read
 });
 
+test('a flagged verdict is rechecked first, and the epoch observed is the poll\'s result', async () => {
+  const names = Array.from({ length: 1500 }, (_, i) => 's' + String(i).padStart(4, '0'));
+  const chain = { epoch: 38, agents: { 1: [1, 0], 2: [0, 1] }, services: { '1/s0000': [1, 40], '2/old': [2, 38] } };
+  const out = await v.readVerdicts(fakeRpc(chain), [seller('busy', 1, names),
+    seller('flag', 2, [{ service: 'old', verdict: 'DIFF', readAt: 5 }])]);
+  assert.equal(out.rows.length, v.MAX_SERVICE_CALLS);
+  assert.equal(rowsOf(out)['flag/old'], 'NONE');          // DIFF valid until 38 expired at epoch 38
+  assert.equal(out.epoch, 38n);
+});
+
+test('a poll ends every stored verdict that the epoch it observed has expired, read or not', async () => {
+  const queries = [];
+  const client = { async query(sql, params) {
+    queries.push([sql.trim().split(/\s+/).slice(0, 3).join(' '), params]);
+    return { rows: sql.includes('FROM peer_offers') ? Array.from({ length: 1200 }, (_, i) => (
+      { peer_id: 'a', agent_id: '1', service: 's' + String(i).padStart(4, '0'), verdict: null, service_read_at: null, read_at: null })) : [] };
+  } };
+  await v.poll(client, fakeRpc({ epoch: 38, agents: { 1: [1, 0] }, services: {} }), 9000);
+  assert.ok(queries.some(([q, p]) => q === 'UPDATE seller_verdicts SET' && p[0] === '38'));
+  assert.ok(queries.some(([q, p]) => q === 'INSERT INTO seller_verdict_epoch' && p[0] === '38'));
+});
+
+test('capacity is kept for services without live counts, so an inconclusive audit is found', async () => {
+  const names = Array.from({ length: 1500 }, (_, i) => 's' + String(i).padStart(4, '0'));
+  const chain = { epoch: 1, agents: { 1: [1, 0], 2: [0, 0] }, services: { '2/unsure': [3, 9] } };
+  const advertised = { busy: names, quiet: ['unsure'] };
+  const agents = [['busy', 1], ['quiet', 2]];
+  let state = new Map();
+  let found = null;
+  for (let poll = 0; poll < 3 && !found; poll++) {
+    const sellers = nextSellers(state, agents, advertised);
+    const out = await v.readVerdicts(fakeRpc(chain), sellers);
+    assert.equal(out.rows.length, v.MAX_SERVICE_CALLS);
+    state = applied(sellers, out);
+    found = state.get('quiet/unsure')?.verdict;
+  }
+  assert.equal(found, 'UNDETERMINED');
+  assert.equal(v.RESERVED_CALLS > 0, true);
+});
+
+test('a SAME that became UNDETERMINED is checked against the service, not cleared by the counts', async () => {
+  const chain = { epoch: 36, agents: { 1: [0, 0] }, services: { '1/m': [3, 38] } };
+  let sellers = [seller('a', 1, [{ service: 'm', verdict: 'SAME', readAt: 1 }])];
+  for (let poll = 0; poll < 2; poll++) {
+    const out = await v.readVerdicts(fakeRpc(chain), sellers);
+    assert.equal(rowsOf(out)['a/m'], 'UNDETERMINED');
+    sellers = nextSellers(applied(sellers, out), [['a', 1]], { a: ['m'] });
+  }
+});
+
 test('the flagged and live services are read before the others when the budget is short', async () => {
   const names = Array.from({ length: v.MAX_SERVICE_CALLS + 10 }, (_, i) => 's' + String(i).padStart(4, '0'));
   const out = await v.readVerdicts(fakeRpc({ epoch: 1, agents: { 1: [0, 0], 2: [0, 0] }, services: { '2/z': [3, 9] } }),
@@ -236,7 +286,9 @@ test('a poll writes the rows it read in one transaction, and nothing when the re
   } };
   const chain = { epoch: 36, agents: { 1: [1, 0] }, services: { '1/m': [1, 38] } };
   assert.equal(await v.poll(client, fakeRpc(chain), 5000), 1);
-  assert.deepEqual(queries.slice(1, 5).map(q => q[0]), ['BEGIN', 'INSERT INTO seller_verdicts', 'INSERT INTO seller_verdict_reads', 'COMMIT']);
+  assert.deepEqual(queries.slice(1, 7).map(q => q[0]), ['BEGIN', 'INSERT INTO seller_verdict_epoch', 'UPDATE seller_verdicts SET',
+    'INSERT INTO seller_verdicts', 'INSERT INTO seller_verdict_reads', 'COMMIT']);
+  assert.deepEqual(queries.find(q => q[0] === 'UPDATE seller_verdicts SET')[1], ['36', 5000]);
   assert.deepEqual(queries.find(q => q[0] === 'INSERT INTO seller_verdicts')[1], ['a', 'm', 'SAME', 38, 36, 5000]);
 
   queries.length = 0;

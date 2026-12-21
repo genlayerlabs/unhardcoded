@@ -68,6 +68,7 @@ test('the snapshot carries the live published verdicts with their read times, bo
   const pool = { async query(sql, params) {
     asked.push([sql, params]);
     if (sql.includes('FROM seller_verdicts')) return { rows: [{ peer_id: 'p', service: 's', verdict: 'DIFF', valid_until_epoch: '38', read_at: '99' }] };
+    if (sql.includes('FROM seller_verdict_epoch')) return { rows: [{ epoch: '36' }] };
     if (sql.includes('FROM seller_verdict_reads')) return { rows: [{ peer_id: 'p', read_at: '99' }] };
     return { rows: [] };
   } };
@@ -75,8 +76,9 @@ test('the snapshot carries the live published verdicts with their read times, bo
   const snapshot = await readSnapshot(pool, 'antseed', now);
   assert.deepEqual(snapshot.seller_verdicts, [{ peer_id: 'p', service: 's', verdict: 'DIFF', valid_until_epoch: 38, read_at: 99 }]);
   assert.deepEqual(snapshot.seller_verdict_reads, { p: 99 });
+  assert.equal(snapshot.seller_verdict_epoch, 36);
   const q = asked.find(([sql]) => sql.includes('FROM seller_verdicts'));
   assert.deepEqual(q[1], [now - 24 * 3600 * 1000]);
   assert.match(q[0], /verdict <> 'NONE'/);
-  assert.ok(asked.every(([sql]) => /LIMIT|WHERE pid/.test(sql)));
+  assert.ok(asked.every(([sql]) => /LIMIT|WHERE pid|seller_verdict_epoch/.test(sql)));
 });

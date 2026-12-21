@@ -263,3 +263,80 @@ def test_a_snapshot_verdict_works_for_the_exact_name_and_expires_after_24_hours(
     assert _peers(AntSeedSource(CATALOG, store=store).offers_sync("antseed")) == ["q"]
     stale = _snapshot(peers, [("p", "qwen3_235b_a22b", "DIFF")], read_at=int(time.time() * 1000) - DAY_MS - 1000)
     assert set(_peers(AntSeedSource(CATALOG, store=stale).offers_sync("antseed"))) == {"p", "q"}
+
+
+# ---- a failed refresh, expiry by epoch, and what the market says of freshness --------------
+
+def _seed_epoch(epoch):
+    with host_store._get_pool().connection() as conn:
+        conn.execute("INSERT INTO seller_verdict_epoch (id, epoch, observed_at) VALUES (TRUE, %s, 0)"
+                     " ON CONFLICT (id) DO UPDATE SET epoch = EXCLUDED.epoch", (epoch,))
+
+
+def test_a_failed_refresh_keeps_a_fresh_exclusion_and_a_clear_removes_it(monkeypatch):
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    now = int(time.time() * 1000)
+    seed_verdicts([("cheap", FAMILY, "DIFF", 38)], read_at=now - 3_600_000)
+    source = AntSeedSource(CATALOG)
+    assert _peers(source.offers_sync("antseed")) == ["other"]
+
+    def broken():
+        raise RuntimeError("database offline")
+    monkeypatch.setattr(host_store, "_get_pool", broken)
+    assert host_store.seller_verdicts() is None            # unreadable, not empty
+    source.refresh_verdicts()
+    monkeypatch.undo()
+    assert _peers(source.offers_sync("antseed")) == ["other"]
+
+    # a successful read that finds the verdict cleared removes it
+    with host_store._get_pool().connection() as conn:
+        conn.execute("UPDATE seller_verdicts SET verdict = 'NONE'")
+    source.refresh_verdicts()
+    assert set(_peers(source.offers_sync("antseed"))) == {"cheap", "other"}
+
+
+def test_a_failed_refresh_does_not_extend_the_24_hour_limit(monkeypatch):
+    _seed_market([_peer("cheap", 0), _peer("other", 2)])
+    now = int(time.time() * 1000)
+    seed_verdicts([("cheap", FAMILY, "DIFF", 38)], read_at=now - DAY_MS + 5_000)
+    source = AntSeedSource(CATALOG)
+    monkeypatch.setattr(host_store, "seller_verdicts", lambda *a, **k: None)
+    source.refresh_verdicts()
+    assert _peers(source.offers_sync("antseed")) == ["other"]
+    source._verdict_cache = {k: {**v, "read_at": now - DAY_MS - 1} for k, v in source._verdict_cache.items()}
+    source.refresh_verdicts()
+    assert set(_peers(source.offers_sync("antseed"))) == {"cheap", "other"}
+
+
+def test_the_latest_epoch_ends_a_verdict_that_was_not_read_again():
+    _seed_market([_peer("cheap", 0), _peer("other", 2), _peer("sure", 1)])
+    seed_verdicts([("cheap", FAMILY, "DIFF", 38), ("sure", FAMILY, "SAME", 40)])
+    _seed_epoch(37)
+    source = AntSeedSource(CATALOG)
+    assert "cheap" not in _peers(source.offers_sync("antseed"))
+    _seed_epoch(38)                                         # the DIFF expired; the SAME is still live
+    source.refresh_verdicts()
+    offers = _peers(source.offers_sync("antseed"))
+    assert "cheap" in offers and offers.index("sure") < offers.index("other")
+    assert set(source._verdicts()) == {("sure", FAMILY)}
+    _seed_epoch(5)                                          # never moves back
+    source.refresh_verdicts()
+    assert set(source._verdicts()) == {("sure", FAMILY)}
+
+
+def test_a_snapshot_applies_the_epoch_too():
+    peers = [_peer("cheap", 0), _peer("other", 2)]
+    store = _snapshot(peers, [("cheap", FAMILY, "DIFF")])
+    assert _peers(AntSeedSource(CATALOG, store=store).offers_sync("antseed")) == ["other"]
+    store.data["seller_verdict_epoch"] = 38
+    assert set(_peers(AntSeedSource(CATALOG, store=store).offers_sync("antseed"))) == {"cheap", "other"}
+
+
+def test_the_market_shows_when_the_verdict_was_read_not_when_the_seller_was():
+    _seed_market([_peer("bad", 0)])
+    now = int(time.time() * 1000)
+    # the counts were read a moment ago, the service an hour ago (its read since failed)
+    seed_verdicts([("bad", FAMILY, "DIFF", 38)], read_at=now - 3_600_000, reads={"bad": now - 1000})
+    row = AntSeedSource(CATALOG).market_book()["rows"][0]
+    assert row["published_verdict"]["verdict"] == "DIFF"
+    assert row["published_verdict"]["read_at"] == now - 3_600_000

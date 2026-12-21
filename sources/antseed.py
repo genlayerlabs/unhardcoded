@@ -416,6 +416,7 @@ class AntSeedSource:
         # optional live model-metadata oracle for UNCURATED names (bind_trait_source)
         self._trait_source: Any = None
         self._verdict_cache: dict = {}
+        self._verdict_epoch: int | None = None
         self.refresh_verdicts()
 
     def bind_trait_source(self, source: Any) -> None:
@@ -460,16 +461,24 @@ class AntSeedSource:
         except Exception as exc:  # noqa: BLE001 — verdicts are best-effort
             _log.warning("antseed verdict refresh failed: %s", exc)
             return
-        if data is not None:
-            self._verdict_cache = dict(list((data.get("verdicts") or {}).items())[:20_000])
+        if data is None:
+            return          # unreadable is not empty: a live exclusion must not lapse
+        self._verdict_cache = dict(list((data.get("verdicts") or {}).items())[:20_000])
+        epoch = data.get("epoch")
+        if isinstance(epoch, int) and epoch > (self._verdict_epoch or 0):
+            self._verdict_epoch = epoch
 
     def _verdicts(self) -> dict:
         """{(peer, service): {verdict, valid_until_epoch, read_at}}: the cached
         verdicts that were read within 24 hours, checked here at every use."""
         now = int(time.time() * 1000)
         floor = now - self.VERDICT_MAX_AGE_MS
+        epoch = self._verdict_epoch
         return {key: v for key, v in self._verdict_cache.items()
-                if isinstance(v.get("read_at"), (int, float)) and floor <= v["read_at"] <= now + 5000}
+                if isinstance(v.get("read_at"), (int, float)) and floor <= v["read_at"] <= now + 5000
+                # live only below its valid-until epoch, by the latest epoch observed
+                and (epoch is None or not isinstance(v.get("valid_until_epoch"), int)
+                     or epoch < v["valid_until_epoch"])}
 
     def _verdict_reads(self) -> dict:
         """{peer: ms} the sellers were last read, for the dashboard (not ranking)."""
@@ -1275,7 +1284,9 @@ class AntSeedSource:
                         "excluded": (r["peer_id"], family) in excluded,
                         "valid_until_epoch": (verdicts.get((r["peer_id"], r["service"])) or {}).get(
                             "valid_until_epoch"),
-                        "read_at": reads.get(r["peer_id"]),
+                        # when the verdict shown was read; without one, the seller's last read
+                        "read_at": (verdicts.get((r["peer_id"], r["service"])) or {}).get("read_at")
+                                   or reads.get(r["peer_id"]),
                     },
                 })
         from decision_protocol import known_decision_model

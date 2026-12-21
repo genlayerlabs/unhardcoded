@@ -69,7 +69,7 @@ function createGateway({ token, snapshot, proxyPort = 8377 }) {
 // buyer's status and the published verdicts with the times they were read (the router
 // checks their age again), all bounded.
 async function readSnapshot(pool, pid, now = Date.now()) {
-  const [offers, status, verdicts, reads] = await Promise.all([
+  const [offers, status, verdicts, reads, epoch] = await Promise.all([
     pool.query(`SELECT peer_id, service, price_in, price_out, price_cached_in,
                        max_concurrency, reputation, last_seen, last_reached_at, observed_at,
                        seller_stake_ants, seller_stake_observed_at
@@ -79,6 +79,7 @@ async function readSnapshot(pool, pid, now = Date.now()) {
     pool.query(`SELECT peer_id, service, verdict, valid_until_epoch, read_at FROM seller_verdicts
                 WHERE verdict <> 'NONE' AND read_at >= $1 LIMIT 5000`, [now - 24 * 3600 * 1000]),
     pool.query('SELECT peer_id, read_at FROM seller_verdict_reads LIMIT 5000'),
+    pool.query('SELECT epoch FROM seller_verdict_epoch'),
   ]);
   const num = v => v == null ? null : Number(v);
   return { peer_offers: offers.rows.map(row => ({ ...row, observed_at: Number(row.observed_at),
@@ -86,6 +87,7 @@ async function readSnapshot(pool, pid, now = Date.now()) {
       last_seen: num(row.last_seen) })),
     buyer_status: status.rows[0] ? { ...status.rows[0], fetched_at: Number(status.rows[0].fetched_at) } : null,
     seller_verdicts: verdicts.rows.map(r => ({ ...r, valid_until_epoch: num(r.valid_until_epoch), read_at: Number(r.read_at) })),
+    seller_verdict_epoch: epoch.rows[0] ? Number(epoch.rows[0].epoch) : null,
     seller_verdict_reads: Object.fromEntries(reads.rows.map(r => [r.peer_id, Number(r.read_at)])) };
 }
 

@@ -65,7 +65,8 @@ class BuyerSnapshot:
                     and isinstance(r.get('read_at'), (int, float))
                     and now - max_age_ms <= r['read_at'] <= now + 5000):
                 out[(r['peer_id'], r['service'])] = {k: r.get(k) for k in ('verdict', 'valid_until_epoch', 'read_at')}
-        return {'verdicts': out}
+        epoch = self.data.get('seller_verdict_epoch')
+        return {'verdicts': out, 'epoch': epoch if isinstance(epoch, int) and not isinstance(epoch, bool) else None}
 
     def seller_verdict_reads(self):
         reads = self.data.get('seller_verdict_reads')

@@ -19,6 +19,7 @@ const VERDICT = { 1: 'SAME', 2: 'DIFF', 3: 'UNDETERMINED' };   // 0 is NONE; UND
 const BATCH = 100;                                   // calls per multicall
 const MAX_AGENTS = 200;                              // sellers per poll, oldest read first
 const MAX_SERVICE_CALLS = 1000;                      // serviceStatus calls per poll
+const RESERVED_CALLS = 200;                          // of them, for services not flagged and without live counts
 const RPC_TIMEOUT_MS = 10_000;
 const POLL_TIMEOUT_MS = 90_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -153,11 +154,14 @@ async function multicall(rpc, calls) {
 // A seller or service whose read failed is in neither, so what is stored for it, and
 // the time it was read, stay as they were.
 //
-// Order of work, within MAX_SERVICE_CALLS per poll: every service of a seller whose
-// counts show a live SAME or DIFF; then those already flagged (to see them cleared or
-// expire, also when the seller no longer advertises the name); then the rest, never
-// read first and then the longest unread, which is how a seller with more services
-// than one poll can read, and the search for UNDETERMINED results, make progress.
+// Order of work, within MAX_SERVICE_CALLS per poll: the names already flagged (to see
+// them cleared, changed or expired, also when the seller no longer advertises the name;
+// the counts cover SAME and DIFF only, so they cannot tell a transition to UNDETERMINED);
+// then every service of a seller whose counts show a live SAME or DIFF; then the rest,
+// never read first and then the longest unread. RESERVED_CALLS of the budget are kept
+// for that last group, so a seller with more services than one poll can read, and the
+// search for UNDETERMINED results, always make progress. `epoch` is the latest the poll
+// observed, which the caller applies to every stored verdict, read this poll or not.
 async function readVerdicts(rpc, sellers) {
   const queue = [...sellers].sort((a, b) => (a.readAt ?? 0) - (b.readAt ?? 0)).slice(0, MAX_AGENTS);
   const started = Date.now();
@@ -175,23 +179,21 @@ async function readVerdicts(rpc, sellers) {
       } catch { /* left out: read again next poll */ }
     });
   }
-  const out = { reads: statuses.map(({ seller }) => ({ peerId: seller.peerId, agentId: seller.agentId })), rows: [] };
+  const out = { reads: statuses.map(({ seller }) => ({ peerId: seller.peerId, agentId: seller.agentId })), rows: [],
+    epoch: statuses.reduce((m, st) => st.epoch > m ? st.epoch : m, 0n) };
   const work = [];
   for (const st of statuses) {
     const live = st.same + st.diff > 0;
     for (const svc of st.seller.services) {
       const flagged = Boolean(svc.verdict) && svc.verdict !== 'NONE';
-      if (!live && (svc.verdict === 'SAME' || svc.verdict === 'DIFF')) {
-        // the counts say none is live any more: cleared or expired
-        out.rows.push({ peerId: st.seller.peerId, service: svc.service, verdict: 'NONE', validUntilEpoch: 0, epoch: Number(st.epoch) });
-        continue;
-      }
-      work.push({ st, svc, priority: live ? 0 : flagged ? 1 : 2 });
+      work.push({ st, svc, priority: flagged ? 0 : live ? 1 : 2 });
     }
   }
   work.sort((a, b) => a.priority - b.priority || (a.svc.readAt ?? 0) - (b.svc.readAt ?? 0)
     || (a.svc.service < b.svc.service ? -1 : a.svc.service > b.svc.service ? 1 : 0));
-  const wanted = work.slice(0, MAX_SERVICE_CALLS);
+  const first = work.filter(w => w.priority < 2), rest = work.filter(w => w.priority === 2);
+  const wanted = first.slice(0, MAX_SERVICE_CALLS - Math.min(rest.length, RESERVED_CALLS));
+  wanted.push(...rest.slice(0, MAX_SERVICE_CALLS - wanted.length));
   for (let i = 0; i < wanted.length; i += BATCH) {
     if (Date.now() - started > POLL_TIMEOUT_MS) break;
     const chunk = wanted.slice(i, i + BATCH);
@@ -203,6 +205,7 @@ async function readVerdicts(rpc, sellers) {
         if (!read.results[k].ok) return;
         const s = decodeServiceStatus(read.results[k].data);
         // live only while currentEpoch < validUntilEpoch
+        if (read.epoch > out.epoch) out.epoch = read.epoch;
         const live = VERDICT[s.verdict] && read.epoch < s.validUntilEpoch;
         out.rows.push({ peerId: w.st.seller.peerId, service: w.svc.service,
           verdict: live ? VERDICT[s.verdict] : 'NONE', validUntilEpoch: live ? Number(s.validUntilEpoch) : 0,
@@ -242,11 +245,22 @@ const UPSERT_VERDICT = `INSERT INTO seller_verdicts (peer_id, service, verdict, 
 const UPSERT_READ = `INSERT INTO seller_verdict_reads (peer_id, agent_id, read_at) VALUES ($1,$2,$3)
   ON CONFLICT (peer_id) DO UPDATE SET agent_id=EXCLUDED.agent_id, read_at=EXCLUDED.read_at`;
 
+const UPSERT_EPOCH = `INSERT INTO seller_verdict_epoch (id, epoch, observed_at) VALUES (TRUE, $1, $2)
+  ON CONFLICT (id) DO UPDATE SET epoch=GREATEST(seller_verdict_epoch.epoch, EXCLUDED.epoch), observed_at=EXCLUDED.observed_at`;
+const EXPIRE = `UPDATE seller_verdicts SET verdict='NONE', valid_until_epoch=0, read_at=$2
+  WHERE verdict <> 'NONE' AND valid_until_epoch <= $1`;
+
 // One transaction per poll: a service read replaces its row (a cleared or expired
 // verdict becomes NONE) and carries its own read time.
 async function writeReads(client, result, now) {
   await client.query('BEGIN');
   try {
+    // The latest epoch seen only moves forward, and ends every verdict that expired by
+    // it, whether its service was read in this poll or not.
+    if (result.epoch > 0n) {
+      await client.query(UPSERT_EPOCH, [String(result.epoch), now]);
+      await client.query(EXPIRE, [String(result.epoch), now]);
+    }
     for (const r of result.rows) {
       await client.query(UPSERT_VERDICT, [r.peerId, r.service, r.verdict, r.validUntilEpoch, r.epoch, now]);
     }
@@ -262,7 +276,7 @@ async function poll(client, rpc, now = Date.now()) {
   const sellers = groupSellers((await client.query(SELLERS, [now - WINDOW_MS])).rows);
   if (!sellers.length) return 0;
   const result = await readVerdicts(rpc, sellers);
-  if (result.reads.length || result.rows.length) await writeReads(client, result, now);
+  if (result.reads.length || result.rows.length || result.epoch > 0n) await writeReads(client, result, now);
   await client.query('DELETE FROM seller_verdicts WHERE read_at < $1', [now - KEEP_MS]);
   await client.query('DELETE FROM seller_verdict_reads WHERE read_at < $1', [now - KEEP_MS]);
   return result.rows.length;
@@ -288,7 +302,7 @@ async function main() {
   }
 }
 
-module.exports = { VERIFICATION_RESULTS, MULTICALL3, MAX_AGENTS, MAX_SERVICE_CALLS, BATCH, safeError, serviceHash,
+module.exports = { RESERVED_CALLS, VERIFICATION_RESULTS, MULTICALL3, MAX_AGENTS, MAX_SERVICE_CALLS, BATCH, safeError, serviceHash,
   encodeAggregate3, decodeAggregate3, callAgentStatus, callServiceStatus, callCurrentEpoch,
   rpcClient, multicall, readVerdicts, groupSellers, poll, SEL, SELLERS };
 if (require.main === module) main();

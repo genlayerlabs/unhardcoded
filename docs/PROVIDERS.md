@@ -104,29 +104,35 @@ and service name in `seller_verdicts`: `SAME`, `DIFF`, `UNDETERMINED` or `NONE`
 config, as `write-channels.js` does, and refuses a chain other than Base. Reads go
 through Multicall3, 100 calls per request with a 10 second timeout, and are bounded per
 poll: the `agentStatus` counts of at most 200 sellers (the longest unread first), then at
-most 1000 `serviceStatus` calls. Their order is: every service of a seller with a live
-`SAME` or `DIFF` count, then every name already flagged, also one the seller no longer
-advertises (so a `DIFF` cannot be shed by dropping an alias; it is rechecked until it is
-cleared or expires), then the rest, never read first and then the longest unread. Each
+most 1000 `serviceStatus` calls. Their order is: every name already flagged, also one the
+seller no longer advertises (so a `DIFF` cannot be shed by dropping an alias; it is
+rechecked until it is cleared or expires, and the service is read to see a change to
+`UNDETERMINED`, which the counts do not show), then every service of a seller with a live
+`SAME` or `DIFF` count, then the rest, never read first and then the longest unread, for
+which 200 of the calls are always kept. Each
 service keeps its own read time, so a seller with more services than one poll reads is
 covered over successive polls, and sellers with an inconclusive audit only are found the
 same way. Errors are logged by class only, never with the URL.
 
 A service read replaces its row, so a cleared or expired verdict becomes `NONE` at the
-next read. A failed or partial read changes nothing for what it did not finish: the router
+next read. Every poll also records the latest chain epoch it observed (it never moves
+back) and ends every stored verdict that this epoch has expired, whether the poll read
+its service or not; the router applies the same epoch to the verdicts it holds. A failed or partial read changes nothing for what it did not finish: the router
 keeps using the last good row for at most 24 hours, and after that it has no effect. An
 RPC failure never blocks a request or empties the market. Rows not read for 48 hours are
 removed.
 
 The router never queries for verdicts while ranking. Each source takes the live rows
 (at most 20,000) from the store into memory at start and in its 5 minute refresh, and
-checks their age again at every use. A buyer's snapshot (the gateway's `/snapshot`) carries
+checks their age and the epoch again at every use. A refresh that cannot read the
+store keeps what the source has, which still stops counting 24 hours after its read. A buyer's snapshot (the gateway's `/snapshot`) carries
 the verdicts and their read times, so the same rules apply on that path.
 
 `/x/market` shows `published_verdict` for each AntSeed row: the `verdict` for that exact
 name (`SAME`, `DIFF`, `UNDETERMINED` or null), whether the seller is `excluded` for the
 family (by a `DIFF` on any name of it, advertised or not), its `valid_until_epoch`, and
-`read_at`, the time in milliseconds the seller was last read. `UNDETERMINED` changes no
+`read_at`, the time in milliseconds the verdict shown was read (the seller's last read
+when there is none). `UNDETERMINED` changes no
 trust. Excluded offers stay listed, with `tradable` false and trust 0.
 
 ### Local dev wallet (testing)
