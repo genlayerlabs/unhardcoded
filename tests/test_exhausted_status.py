@@ -1,0 +1,94 @@
+"""An exhausted request answers the same status however its attempts were ordered."""
+import itertools
+import json
+
+import pytest
+
+import shim
+
+IMAGE_UNAVAILABLE = ("model_unavailable", 404, "No endpoints found that support image input")
+BAD_REQUEST = ("bad_request", 400, "invalid request")
+TIMEOUT = ("timeout", 504, "upstream timed out")
+SERVER_ERROR = ("server_error", 500, "boom")
+RATE_LIMIT = ("rate_limit", 429, "slow down")
+
+
+def _failure(attempts, last=None):
+    path = [{"event": "attempted", "provider_id": f"p{i}", "model_family": "m",
+             "error_kind": kind, "http_status": status, "error_message": message}
+            for i, (kind, status, message) in enumerate(attempts)]
+    kind = last or attempts[-1][0]
+    response = shim._openai_error_from_router(
+        {"ok": False, "error": f"exhausted: {kind}", "trace": {"decision_path": path}})
+    return response.status_code, json.loads(response.body)["error"]
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([IMAGE_UNAVAILABLE, BAD_REQUEST, TIMEOUT])))
+def test_input_rejections_with_a_timeout_are_a_400_in_any_order(order):
+    # The ticket's reproduction: a timeout says nothing about whether the
+    # request can be served, so it must not turn the answer into a 504.
+    status, error = _failure(order)
+    assert status == 400
+    assert error["code"] == "exhausted: bad_request"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([IMAGE_UNAVAILABLE, BAD_REQUEST])))
+def test_every_candidate_rejecting_the_input_is_a_400(order):
+    status, error = _failure(order)
+    assert status == 400
+    assert error["code"] == "exhausted: bad_request"
+
+
+@pytest.mark.parametrize("other", [RATE_LIMIT, SERVER_ERROR])
+def test_a_rejection_alongside_another_failure_follows_the_precedence(other):
+    status, _ = _failure([BAD_REQUEST, other])
+    assert status == (429 if other is RATE_LIMIT else 502)
+
+
+def test_the_ticket_reproduction_is_stable_for_the_rejections_alone():
+    statuses = {_failure(order)[0] for order in itertools.permutations([IMAGE_UNAVAILABLE, BAD_REQUEST])}
+    assert statuses == {400}
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([TIMEOUT, SERVER_ERROR])))
+def test_timeout_beats_server_error(order):
+    status, error = _failure(order)
+    assert status == 504 and error["code"] == "exhausted: timeout"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([RATE_LIMIT, TIMEOUT])))
+def test_rate_limit_beats_timeout(order):
+    status, error = _failure(order)
+    assert status == 429 and error["code"] == "exhausted: rate_limit"
+
+
+def test_server_error_alone_is_502():
+    status, error = _failure([SERVER_ERROR])
+    assert status == 502 and error["code"] == "exhausted: server_error"
+
+
+def test_model_unavailable_for_another_reason_is_not_a_rejection_of_the_input():
+    gone = ("model_unavailable", 404, "model not found")
+    status, _ = _failure([gone, BAD_REQUEST])
+    assert status == 502
+
+
+@pytest.mark.parametrize("kind,status", [
+    ("bad_request", 400), ("context_overflow", 400), ("timeout", 504), ("rate_limit", 429),
+    ("auth_error", 401), ("server_error", 502), ("network_error", 502),
+])
+def test_a_single_attempt_keeps_its_status(kind, status):
+    got, error = _failure([(kind, None, "")])
+    assert got == status and error["code"] == f"exhausted: {kind}"
+
+
+def test_bare_and_unattempted_errors_are_unchanged():
+    for error, status in (("no_candidates", 503), ("bad_request", 400), ("exhausted: no_candidates", 503)):
+        response = shim._openai_error_from_router({"ok": False, "error": error, "trace": {}})
+        assert response.status_code == status
+
+
+def test_the_per_candidate_list_stays_in_the_message():
+    _, error = _failure([IMAGE_UNAVAILABLE, BAD_REQUEST, TIMEOUT])
+    assert "p0/m=model_unavailable(404)" in error["message"]
+    assert "p2/m=timeout(504)" in error["message"]
