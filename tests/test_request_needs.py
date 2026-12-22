@@ -367,3 +367,36 @@ def test_failed_refresh_keeps_known_image_support(host, monkeypatch):
         mode["v"] = "empty"
         wait_for("empty")
         assert profile(client) == ["text"]  # a successful empty rank does
+
+
+def test_refresh_does_not_restore_an_invalidated_seller(tmp_path, monkeypatch):
+    """A seller dropped (and its discovery invalidated) while the refresh is
+    between reading offers and ranking must not stay cached for live routing."""
+    text = config().replace("providers = {", "providers = {\n  mk = {discovery='marketplace', "
+                            "discovery_id='mk', api_kind='openai_compatible'},", 1)
+    host = build_host(tmp_path, text)
+    market = {"offers": [{"model_family": "ghost", "wire_model_id": "ghost",
+                          "capabilities": {"context": 1000},
+                          "seller_endpoint": "http://seller.test",
+                          "price_in_usd_per_mtok": 1, "price_out_usd_per_mtok": 1}]}
+    host.set_discover_hook(lambda did: {"ok": bool(market["offers"]), "offers": market["offers"],
+                                        "fetched_at_ms": 1000, "error": "no offers"})
+    real_prefetch, once = host.prefetch_discovery, []
+
+    def prefetch():
+        read = real_prefetch()  # the refresh read the seller...
+        if not once:
+            once.append(1)
+            market["offers"] = []  # ...then its verdict flipped and discovery was invalidated
+            host.invalidate_discovery("mk")
+        return read
+
+    monkeypatch.setattr(host, "prefetch_discovery", prefetch)
+    with TestClient(create_app(host)):
+        pass
+
+    def families():
+        ranked, _ = host.rank({"profile": "default"})
+        return {row["candidate"]["model_family"] for row in ranked}
+
+    assert "ghost" not in families()  # excluded by the very next ordinary rank
