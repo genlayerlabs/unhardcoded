@@ -2399,21 +2399,28 @@ def _attempt_summary(trace: dict) -> str | None:
 
 _INPUT_REJECTION_KINDS = frozenset({"bad_request", "context_overflow"})
 # A 404 from a seller that cannot take this request (OpenRouter: "No endpoints
-# found that support image input", "... support tool use") rejects the request,
-# not the model. Only an explicit "unsupported" statement counts: a model name
-# that happens to contain "vision" or "input" does not.
+# found that support image input", "... support tool use"; Bedrock: "Image input
+# isn't supported by this model") rejects the request, not the model. The reason
+# must say the request is unsupported AND name an input type or capability: a
+# regional restriction, or a model name that contains "vision", does not count.
 _UNSUPPORTED_REASON = re.compile(
     r"no endpoints? found that (?:support|accept)"
-    r"|\b(?:does(?:n't| not)|do not|cannot|can't|will not|won't) (?:support|accept|process|handle)\b"
-    r"|\bnot supported\b|\bunsupported\b", re.I)
+    r"|\b(?:does(?:n[\'\u2019]t| not)|do not|cannot|can[\'\u2019]t|will not|won[\'\u2019]t) (?:support|accept|process|handle)\b"
+    r"|\b(?:is|are)(?:n[\'\u2019]t| not) supported\b|\bnot supported\b|\bunsupported\b", re.I)
+_CAPABILITY = re.compile(
+    r"\b(?:images?|audio|video|pdfs?|files?|documents?|attachments?|input|inputs|modalit(?:y|ies)|multimodal"
+    r"|vision|tools?|function[ _]calling|functions?|structured outputs?|json[ _]schema|response[ _]format"
+    r"|reasoning)(?![\w-])", re.I)
 
 
 def _rejects_request(attempt: dict) -> bool:
     kind = attempt.get("error_kind")
     if kind in _INPUT_REJECTION_KINDS:
         return True
-    return kind == "model_unavailable" and bool(
-        _UNSUPPORTED_REASON.search(str(attempt.get("error_message") or "")))
+    if kind != "model_unavailable":
+        return False
+    message = str(attempt.get("error_message") or "")
+    return bool(_UNSUPPORTED_REASON.search(message) and _CAPABILITY.search(message))
 
 
 def _exhausted_kind(trace: dict, last_kind: str) -> str:

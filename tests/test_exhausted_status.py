@@ -124,3 +124,16 @@ def test_the_per_candidate_list_stays_in_the_message():
     _, error = _failure([IMAGE_UNAVAILABLE, BAD_REQUEST, TIMEOUT])
     assert "p0/m=model_unavailable(404)" in error["message"]
     assert "p2/m=timeout(504)" in error["message"]
+
+
+@pytest.mark.parametrize("message,status,code", [
+    ("This model is not supported in this region", 504, "exhausted: timeout"),
+    ("Image input isn't supported by this model", 400, "exhausted: bad_request"),
+    ("Image input isn\u2019t supported by this model", 400, "exhausted: bad_request"),
+    ("Model vision-v2 is not supported", 504, "exhausted: timeout"),
+])
+@pytest.mark.parametrize("timeout_first", [True, False])
+def test_unsupported_reason_must_name_an_input_or_capability(message, status, code, timeout_first):
+    attempts = [("model_unavailable", 404, message), TIMEOUT]
+    got, error = _failure(attempts[::-1] if timeout_first else attempts)
+    assert got == status and error["code"] == code
