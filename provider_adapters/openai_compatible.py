@@ -52,10 +52,13 @@ def _header_cost(headers: Any) -> float | None:
 
 
 def _reported_cost(usage: dict, headers: Any = None) -> Any:
-    # DeepInfra reports its charge as estimated_cost.
+    """The charge the provider reports. `headers` only for a complete (non-streamed)
+    response: a stream's headers precede the generation and cannot carry its cost.
+    A proxy's own total outranks an estimate (DeepInfra's `estimated_cost`)."""
     cost = usage.get("cost")
-    cost = usage.get("estimated_cost") if cost is None else cost
-    return _header_cost(headers) if cost is None else cost
+    if cost is None and headers is not None:
+        cost = _header_cost(headers)
+    return usage.get("estimated_cost") if cost is None else cost
 
 
 def _has_reasoning_content(message: dict) -> bool:
@@ -873,7 +876,7 @@ async def _stream_openai_compatible_impl(
                 "tokens_out": usage.get("completion_tokens"),
                 "tokens_total": usage.get("total_tokens"),
                 "tokens_cached": _cached_tokens(usage),
-                "cost_reported": _reported_cost(usage, resp.headers),
+                "cost_reported": _reported_cost(usage),
                 "raw_model": raw_model,
                 "provider_message": provider_message,
                 "provider_usage": usage,

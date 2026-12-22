@@ -491,7 +491,15 @@ def test_usage_cost_takes_precedence_over_the_header():
     headers = httpx.Headers({"x-litellm-response-cost": "5"})
     assert _reported_cost({"cost": 0.1}, headers) == 0.1
     assert _reported_cost({"cost": 0}, headers) == 0
-    assert _reported_cost({"estimated_cost": 0.2}, headers) == 0.2
+    assert _reported_cost({"estimated_cost": 0.2}, httpx.Headers()) == 0.2
+    assert _reported_cost({"estimated_cost": 0.2}) == 0.2
+
+
+def test_the_proxy_total_outranks_an_estimate():
+    from provider_adapters.openai_compatible import _reported_cost
+    headers = httpx.Headers({"x-litellm-response-cost": "0.5"})
+    assert _reported_cost({"estimated_cost": 0.2}, headers) == 0.5
+    assert _reported_cost({"estimated_cost": 0.2, "cost": None}, headers) == 0.5
 
 
 @pytest.mark.asyncio
@@ -529,3 +537,107 @@ async def test_litellm_cost_header_and_streaming_request_header(base, monkeypatc
     streamed = await stream_openai_compatible(req, AsyncMock(), env_get=host._env.get)
     assert streamed["response"]["cost_reported"] == 0.00002
     assert seen == [None, "true"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage,cost", [({}, None), ({"cost": 0}, 0), ({"cost": 0.00002}, 0.00002)])
+async def test_stream_cost_comes_from_final_usage_only(base, monkeypatch, usage, cost):
+    zeros = {"x-litellm-response-cost": "0", "x-litellm-response-cost-input": "0",
+             "x-litellm-response-cost-output": "0"}
+
+    async def guarded(self, request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[MODEL])
+        final = {"choices": [{"delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 2, **usage}}
+        return httpx.Response(200, headers=zeros, text='data: {"choices":[{"delta":{"content":"yes"}}]}\n\n'
+                              'data: ' + json.dumps(final) + '\n\ndata: [DONE]\n\n')
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    host = child(base)
+    await prepare(host)
+    req = host._pin_route({"provider_id": PID, "served_model_id": MODEL["id"]})
+    streamed = await stream_openai_compatible(req, AsyncMock(), env_get=host._env.get)
+    assert streamed["response"]["cost_reported"] == cost
+
+
+@pytest.mark.asyncio
+async def test_litellm_refresh_drops_aliases_that_lose_their_price(base, monkeypatch):
+    state = {"infos": [info("vendor/Model_V1")], "status": 200}
+
+    async def guarded(self, request):
+        if request.url.path.endswith("/model/info"):
+            return httpx.Response(state["status"], json={"data": state["infos"]})
+        return httpx.Response(200, json={"data": [{"id": "vendor/Model_V1"}]})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    host = child(base, pricing="litellm")
+
+    async def refresh():
+        for snap in endpoints._cache.values():
+            snap.refresh = 0
+        await prepare(host)
+
+    await prepare(host)
+    assert [r["price_in"] for r in choices(host)] == [2.5]
+    state["status"] = 500  # transient failure keeps the last good rates
+    await refresh()
+    assert [r["price_in"] for r in choices(host)] == [2.5]
+    state["status"] = 200
+    for infos in ([info("vendor/Model_V1", None, 1e-05)],
+                  [info("vendor/Model_V1"), info("vendor/Model_V1", 1e-06, 1e-05)]):
+        state["infos"] = [info("vendor/Model_V1")]
+        await refresh()
+        assert [r["price_in"] for r in choices(host)] == [2.5]
+        state["infos"] = infos
+        await refresh()
+        await refresh()
+        assert choices(host) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fast", ["info", "models"])
+async def test_litellm_revocation_is_not_hidden_by_a_fast_failure(base, monkeypatch, fast):
+    state = {"revoked": False}
+
+    async def guarded(self, request):
+        is_info = request.url.path.endswith("/model/info")
+        if state["revoked"]:
+            if is_info == (fast == "info"):
+                return httpx.Response(500, json={})
+            await asyncio.sleep(0.2)
+            return httpx.Response(403, json={})
+        if is_info:
+            return httpx.Response(200, json={"data": [info("vendor/Model_V1")]})
+        return httpx.Response(200, json={"data": [{"id": "vendor/Model_V1"}]})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    host = child(base, pricing="litellm")
+    await prepare(host)
+    assert len(choices(host)) == 1
+    state["revoked"] = True
+    for snap in endpoints._cache.values():
+        snap.refresh = 0
+    await prepare(host)
+    assert choices(host) == []
+
+
+@pytest.mark.asyncio
+async def test_litellm_timeout_cancels_the_unfinished_request(base, monkeypatch):
+    cancelled = []
+
+    async def guarded(self, request):
+        if request.url.path.endswith("/model/info"):
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    real = asyncio.wait_for
+    monkeypatch.setattr(endpoints.asyncio, "wait_for", lambda coro, timeout: real(coro, 0.3))
+    host = child(base, pricing="litellm")
+    await prepare(host)
+    assert cancelled == [True]

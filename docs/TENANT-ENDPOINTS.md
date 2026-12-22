@@ -85,8 +85,10 @@ the denial set. A cold replica or restart can also retry a denied model.
   in USD per token, and the context window is `max_input_tokens`. Rows
   whose `mode` is not `chat`, and models with either price unset, have no
   price and are not offered. An alias that fronts several deployments is
-  priced only when they all agree. A failure of either listing keeps the
-  last good rates, as for the other readers. `/model/info` is bounded like
+  priced only when they all agree. After a successful refresh, an alias that
+  lost its price or became ambiguous is dropped. A transient failure of
+  either listing keeps the last good rates, but a 401 or 403 from either
+  clears the offers, even when the other request failed first. `/model/info` is bounded like
   `/models`: 512 rows and 4 MiB.
 - Strict coefficient mode (`"pricing": "openrouter"`) multiplies both public
   OpenRouter rates by `multiplier` (positive, default 1). Matching removes the
@@ -111,8 +113,10 @@ the denial set. A cold replica or restart can also retry a denied model.
   sends in the `x-litellm-response-cost` response header (USD). Without
   that header, the sum of `x-litellm-response-cost-input` and `-output`,
   plus `-cache-read` when sent, is used. Missing, negative or non-finite
-  values are ignored. A proxy sends no header on a stream, so streamed
-  requests to a named endpoint carry
+  values are ignored. The header total outranks `usage.estimated_cost`.
+  A proxy sends no header on a stream, and a stream's headers are never
+  read: its cost is the final `usage.cost` only. Streamed requests to a
+  named endpoint carry
   `x-litellm-include-cost-in-streaming-usage: true`, which puts the cost in
   the final `usage.cost`. A proxy that reports no cost for a model leaves
   the computed cost. A valid numeric reported cost,

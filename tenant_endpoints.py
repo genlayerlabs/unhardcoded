@@ -236,7 +236,15 @@ async def reference_prices(catalog):
 async def discover(provider, env, config, catalog, previous):
     source = config.get("pricing", "together")
     if source == "litellm":
-        rows, info = await asyncio.gather(models(provider, env), listing(provider, env, "/model/info"))
+        # Account for both requests: the first failure must not hide a revocation.
+        rows, info = await asyncio.gather(
+            models(provider, env), listing(provider, env, "/model/info"), return_exceptions=True)
+        failures = [r for r in (rows, info) if isinstance(r, BaseException)]
+        for failure in failures:
+            if isinstance(failure, httpx.HTTPStatusError) and failure.response.status_code in (401, 403):
+                raise failure
+        if failures:
+            raise failures[0]
         infos = litellm_infos([r for r in info if isinstance(r, dict)])
         rows = [{**r, "model_info": infos.get(r["id"]),
                  "context_length": (infos.get(r["id"]) or {}).get("max_input_tokens")} for r in rows]
@@ -265,7 +273,8 @@ async def discover(provider, env, config, catalog, previous):
         if len(family) > 200:  # provider|family must fit the 240-character route target
             continue
         if pair is None:
-            if mid in old:
+            # A LiteLLM proxy lists its own prices: an alias that lost its price is dropped.
+            if mid in old and source != "litellm":
                 offers.append(old[mid])
             continue
         context, meta = row.get("context_length"), row.get("metadata")
