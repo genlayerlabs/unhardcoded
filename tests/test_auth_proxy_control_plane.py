@@ -114,6 +114,91 @@ def _post_chat(client, token: str, extra_headers: dict | None = None):
 
 
 # ---- key resolution ----------------------------------------------------------
+_MODEL_SCOPE = {"scope_version": 2, "tenant_id": 7, "project_id": 8, "environment_id": 9}
+
+
+@pytest.fixture
+def model_list(host_store_clean, monkeypatch):
+    monkeypatch.setattr(auth_proxy, "CONTROL_PLANE_CALLER_PREFIX", "local-")
+    cp = _cp(monkeypatch, [{**_MODEL_SCOPE, "active": True, "consumer": "acme"}])
+    upstream = _upstream(monkeypatch)
+    resolve = cp.get
+    page = {**_MODEL_SCOPE, "routes": ["assistant", "support"], "default_route": None, "next_after": None}
+    calls = []
+
+    async def get(url, params, headers):
+        if url.endswith("/keys/resolve"):
+            return await resolve(url, params, headers)
+        assert url == "http://cp.test/internal/tenants/7/projects/8/environments/9/routes"
+        assert headers["x-internal-secret"] == cpc.CONTROL_PLANE_INTERNAL_SECRET
+        assert params["key_sha256"] == hashlib.sha256(b"example").hexdigest()
+        calls.append(params.get("after"))
+        return httpx.Response(200, request=httpx.Request("GET", url), json=page)
+
+    monkeypatch.setattr(cp, "get", get)
+    client = TestClient(auth_proxy.app, headers={"Authorization": "Bearer example"})
+    yield client, page, calls
+    assert not upstream.requests
+
+
+def test_model_list_only_scoped_routes(model_list):
+    client, _, calls = model_list
+    response = client.get("/v1/models")
+    assert response.status_code == 200
+    assert response.json() == {"object": "list", "data": [
+        {"id": "route:assistant", "object": "model", "owned_by": "acme"},
+        {"id": "route:support", "object": "model", "owned_by": "acme"},
+    ]}
+    assert calls == [None]
+
+
+def test_model_list_bound_default(model_list):
+    client, page, _ = model_list
+    page.update(routes=["support"], default_route="support")
+    assert client.get("/v1/models").json() == {"object": "list", "data": [
+        {"id": "route:support", "object": "model", "owned_by": "acme", "default": True}]}
+
+
+def test_model_list_drops_paused_and_unpublished_routes(model_list):
+    client, page, calls = model_list
+    assert len(client.get("/v1/models").json()["data"]) == 2
+    # The bridge removes paused and unpublished routes, even while auth is cached.
+    page.update(routes=[])
+    assert client.get("/v1/models").json() == {"object": "list", "data": []}
+    assert calls == [None, None]
+
+
+@pytest.mark.parametrize("change", [{"environment_id": 10}, {"routes": ["provider/model"]}])
+def test_model_list_rejects_invalid_page(model_list, change):
+    client, page, _ = model_list
+    page.update(change)
+    assert client.get("/v1/models").status_code == 503
+
+
+def test_model_list_one_page_per_request(model_list):
+    client, page, calls = model_list
+    page.update(routes=["assistant"], next_after="assistant")
+    assert client.get("/v1/models").json()["next_after"] == "assistant"
+    page.update(routes=["support"], next_after=None)
+    assert client.get("/v1/models?after=assistant").json()["data"][0]["id"] == "route:support"
+    assert calls == [None, "assistant"]
+
+
+def test_model_list_legacy_snapshot(host_store_clean, monkeypatch):
+    monkeypatch.setattr(auth_proxy, "CALLER_KEYS", {"legacy": "local"})
+    upstream = _upstream(monkeypatch)
+    snapshot = {"object": "list", "data": [{"id": "provider/model", "object": "model", "owned_by": "provider"}]}
+
+    async def read(_self):
+        return json.dumps(snapshot).encode()
+
+    monkeypatch.setattr(_FakeUpstreamResp, "aread", read)
+    response = TestClient(auth_proxy.app).get("/v1/models", headers={"Authorization": "Bearer legacy"})
+    assert response.status_code == 200
+    assert response.json() == snapshot
+    assert upstream.requests[0]["method"] == "GET"
+
+
 
 def test_feature_off_unknown_key_401_without_cp_call(monkeypatch):
     require_host_store()

@@ -166,6 +166,7 @@ async def test_capacity_queue_is_bounded_and_releases(monkeypatch):
 
 @pytest.mark.parametrize("method,path", [
     ("GET", "/v1/usage"),
+    ("GET", "/v1/models"),
     ("GET", "/v1/session/example"),
     ("POST", "/v1/chat/completions"),
 ])
@@ -181,6 +182,8 @@ def test_caller_rate_limit_reuses_resolved_metadata(monkeypatch, method, path, w
     monkeypatch.setattr(auth_proxy, "_record_reject", lambda **kwargs: None)
     payload = {"active": True, "consumer": "limited", "tenant_id": 7,
                "rate_per_min": 60, "burst": 10}
+    if path == "/v1/models":
+        payload.update(scope_version=2, project_id=8, environment_id=9)
     expected = {"message": "caller rate limit exceeded", "type": "rate_limit_error",
                 "code": "caller_rate_limit"}
     if with_guidance:
