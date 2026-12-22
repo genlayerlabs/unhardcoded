@@ -1,0 +1,177 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "thinkingmachines/Inkling-2-Mini",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "thinkingmachines/Inkling-2-Mini",
+      "parent": null,
+      "metadata": {
+        "description": "Inkling 2 Mini is a general-purpose multimodal model that ac",
+        "context_length": 1048576,
+        "max_tokens": 1048576,
+        "pricing": {
+          "input_tokens": 0.075,
+          "output_tokens": 0.3,
+          "cache_read_tokens": 0.015
+        },
+        "discount": null,
+        "tags": [
+          "chat",
+          "vlm",
+          "vision",
+          "prompt_cache",
+          "reasoning"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "thenlper/gte-large",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "thenlper/gte-large",
+      "parent": null,
+      "metadata": {
+        "description": "The GTE models are trained by Alibaba DAMO Academy. They are",
+        "context_length": 512,
+        "max_tokens": 512,
+        "pricing": {
+          "input_tokens": 0.01
+        },
+        "discount": null,
+        "tags": [
+          "embed"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "parent": null,
+      "metadata": {
+        "description": "Introduce DeepSeek-V4.1-Flash, a multimodal Mixture-of-Exper",
+        "context_length": 1048576,
+        "max_tokens": 1048576,
+        "pricing": {
+          "input_tokens": 0.2,
+          "output_tokens": 0.6,
+          "cache_read_tokens": 0.006
+        },
+        "discount": 0.3,
+        "tags": [
+          "chat",
+          "vlm",
+          "vision",
+          "prompt_cache",
+          "reasoning"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "Qwen/Qwen3-ASR-0.6B",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "Qwen/Qwen3-ASR-0.6B",
+      "parent": null,
+      "metadata": {
+        "description": "Qwen3-ASR-0.6B is the compact model of the Qwen3-ASR family:",
+        "context_length": null,
+        "max_tokens": null,
+        "pricing": {
+          "input_seconds": 0.0000033300000000000003
+        },
+        "discount": null,
+        "tags": [
+          "stt"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "ByteDance/Seedance-2.0",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "ByteDance/Seedance-2.0",
+      "parent": null,
+      "metadata": {
+        "description": "A new-generation professional-grade multimodal video creatio",
+        "context_length": null,
+        "max_tokens": null,
+        "pricing": {},
+        "discount": null,
+        "tags": [
+          "video-gen"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+      "parent": null,
+      "metadata": {
+        "description": "Llama 3.3-70B Turbo is a highly optimized version of the Lla",
+        "context_length": 131072,
+        "max_tokens": 131072,
+        "pricing": {
+          "input_tokens": 0.1,
+          "output_tokens": 0.32
+        },
+        "discount": null,
+        "tags": [
+          "chat"
+        ],
+        "default_width": null,
+        "default_height": null,
+        "default_iterations": null
+      }
+    },
+    {
+      "id": "PrunaAI/p-image-2",
+      "object": "model",
+      "created": 0,
+      "owned_by": "deepinfra",
+      "root": "PrunaAI/p-image-2",
+      "parent": null,
+      "metadata": {
+        "description": "P-Image-2 by Pruna generates images from text and edits or c",
+        "context_length": null,
+        "max_tokens": null,
+        "pricing": {
+          "per_image_unit": 0.008
+        },
+        "discount": 0.3,
+        "tags": [
+          "image-gen"
+        ],
+        "default_width": 0,
+        "default_height": 0,
+        "default_iterations": 0
+      }
+    }
+  ]
+}

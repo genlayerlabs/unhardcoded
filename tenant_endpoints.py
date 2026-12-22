@@ -164,7 +164,17 @@ def together(row):
         return rates(pricing.get("input"), pricing.get("output"))
 
 
-PRICE_SOURCES = {"together": together}
+def deepinfra(row):
+    meta = row.get("metadata")
+    if isinstance(meta, dict) and isinstance(meta.get("tags"), list) and "chat" in meta["tags"]:
+        pricing, discount = meta.get("pricing"), meta.get("discount")
+        # Listed rates exclude the promotional discount that billing applies.
+        off = discount if type(discount) in (int, float) and 0 <= discount < 1 else 0
+        if isinstance(pricing, dict):
+            return rates(pricing.get("input_tokens"), pricing.get("output_tokens"), 1 - off)
+
+
+PRICE_SOURCES = {"together": together, "deepinfra": deepinfra}
 
 
 def normalize(model):
@@ -215,7 +225,9 @@ async def discover(provider, env, config, catalog, previous):
             if mid in old:
                 offers.append(old[mid])
             continue
-        context = row.get("context_length")
+        context, meta = row.get("context_length"), row.get("metadata")
+        if context is None and isinstance(meta, dict):
+            context = meta.get("context_length")
         caps = {"context": context if type(context) is int and 0 < context <= 10**8 else 4096}
         offers.append(dict(model_family=family, wire_model_id=mid, protocol="chat",
                            seller_endpoint=provider["base_url"], capabilities=caps,

@@ -274,7 +274,7 @@ def test_a_seller_cannot_set_the_cost_in_its_answer(managed_host, streamed):  # 
         "model_family": "shared-model", "wire_model_id": "peer.model", "peer_id": PEER,
         "seller_endpoint": "http://buyer.test/v1", "price_in_usd_per_mtok": 1.2, "price_out_usd_per_mtok": 2.4,
         "seller_prices": {"in": 1, "out": 2, "cached_in": None}}]})
-    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost": 99}
+    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost": 99, "estimated_cost": 99}
 
     def buyer(request):
         headers = {"x-antseed-request-id": "req-9"}
@@ -296,4 +296,4 @@ def test_a_seller_cannot_set_the_cost_in_its_answer(managed_host, streamed):  # 
     result = asyncio.run(run())
     assert result["ok"], result
     assert result["response"]["cost_reported"] == 0.00004  # advertised: 0.00003
-    assert "cost" not in (result["response"].get("provider_usage") or {})
+    assert not {"cost", "estimated_cost"} & set(result["response"].get("provider_usage") or {})
