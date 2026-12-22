@@ -14,6 +14,7 @@ from auto_policies import CATALOG_VERSION, build_bundle, catalog, validate_const
 from decision_providers import (DecisionChoice, DecisionError, DecisionRequest, validate_answer,
                                 probability_decimals_for_model)
 from decision_providers.jev import JevDecisionProvider
+from request_needs import with_derived_needs
 
 log = logging.getLogger(__name__)
 INSTRUCTION_VERSION = "workload/v1"
@@ -131,15 +132,11 @@ def constrain_request(contract, limits):
     req = dict(contract.get("requirements") or {})
     req.pop("pin", None)
     needs = set(req.get("needs") or [])
-    for message in contract.get("messages") or []:
-        content = message.get("content")
-        if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") in (
-                "image_url", "input_image") for p in content):
-            needs.add("vision")
     if (contract.get("response_format") or {}).get("type") == "json_schema":
         needs.add("json_mode")
     req["needs"] = sorted(needs)
     contract["requirements"] = req
+    contract = with_derived_needs(contract)
     maximum = limits["max_output_tokens"]
     supplied = contract.get("max_tokens")
     contract["max_tokens"] = min(maximum, supplied) if type(supplied) is int and supplied > 0 else maximum

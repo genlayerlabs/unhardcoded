@@ -1481,6 +1481,25 @@ def test_model_verification_runs_on_route_writer(host_store_clean, monkeypatch):
     assert "model_mismatches" not in health["peers"]["peer"]
 
 
+def test_input_estimate_survives_an_untranslatable_responses_image(monkeypatch):
+    """The ingress estimates a payload by also translating its Responses `input`. An
+    image with only a file id cannot be translated; the shim refuses it, and the
+    ingress must neither fail nor touch the database to size the request."""
+    checkouts = []
+
+    def unavailable():
+        checkouts.append(1)
+        raise RuntimeError("database offline")
+
+    monkeypatch.setattr(host_store, "_get_pool", unavailable)
+    chat = {"messages": [{"role": "user", "content": "hello there"}]}
+    file_only = [{"role": "user", "content": [{"type": "input_image", "file_id": "file-1"}]}]
+    plain = auth_proxy._input_bytes(chat)
+    assert plain > 0
+    assert auth_proxy._input_bytes({**chat, "input": file_only}) == plain
+    assert checkouts == []
+
+
 def test_repeated_route_denials_add_no_store_access_log_write_or_unbounded_history(monkeypatch):
     """A bound key refused for another route costs one route lookup and in-memory
     accounting: no store call, no synchronous log write, bounded rejection history."""

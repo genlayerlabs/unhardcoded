@@ -1524,9 +1524,13 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         if dropped:
             _log.warning("responses: dropped non-function tool types %s "
                          "(chat providers accept only function tools)", dropped)
+        try:
+            messages = _rapi.input_to_messages(req.input, req.instructions)
+        except _rapi.UnsupportedInput as exc:
+            return _openai_error(str(exc), "invalid_request_error", 400, code="unsupported_input")
         chatreq = ChatRequest(
             model=req.model or "",
-            messages=_rapi.input_to_messages(req.input, req.instructions),
+            messages=messages,
             tools=_rapi.tools_to_chat(req.tools),
             tool_choice=_rapi.tool_choice_to_chat(req.tool_choice),
             temperature=req.temperature,

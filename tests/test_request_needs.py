@@ -1,0 +1,230 @@
+"""An image in a request must only reach models that accept images.
+
+The capability need is derived from the request itself, in one place that every
+route kind shares: a published route, a `profile:*` and a raw `policy_ir`.
+"""
+import asyncio
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_router_host import LLMRouterHost
+from policy_selection import constrain_request
+from request_needs import with_derived_needs
+from responses_api import input_to_messages
+from shim import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+TEXT = {"type": "text", "text": "what is this?"}
+ONLY_TEXT = ["text-only"]
+# Prefers `blind` (10) over `seer` (1): the text-only model ranks first.
+ORDERED = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+           ["add", ["scale", 10, ["gate", ["family_eq", "blind"], ["lit", 1]]],
+                   ["scale", 1, ["gate", ["family_eq", "seer"], ["lit", 1]]]],
+           ["argmax"], ["id"], ["always", {"action": "next_candidate"}]]
+
+
+def config(vision_models=("seer",)):
+    models = {"blind": False, "seer": True}
+    rows = "\n".join(
+        f"  {name} = {{served_by={{{{provider='{name}_co'}}}}, "
+        f"capabilities={{context=128000, supports_tools=true, supports_vision={str(vision).lower()}}}}},"
+        for name, vision in models.items())
+    providers = "\n".join(
+        f"  {name}_co = {{discovery='static', base_url='http://provider.test', api_kind='openai_compatible', "
+        f"tier='partner'}}," for name in models)
+    # `blind` is ranked first by a profile that prefers it; `seer` only after it.
+    return f"""return {{
+ providers = {{
+{providers}
+ }},
+ models = {{
+{rows}
+ }},
+ profiles = {{
+  default = {{scorer={{'add', {{'scale', 10, {{'gate', {{'family_eq', 'blind'}}, {{'lit', 1}}}}}},
+                              {{'scale', 1, {{'gate', {{'family_eq', 'seer'}}, {{'lit', 1}}}}}}}}}},
+ }},
+ policy_envelope = {{'and', {{'meets_req'}}, {{'not', {{'is','disabled'}}}}}},
+}}
+"""
+
+
+def build_host(tmp_path, text=None):
+    path = tmp_path / "vision.lua"
+    path.write_text(text or config())
+    host = LLMRouterHost(ROOT / "core/router.lua", path, now_ms=lambda: 1000, enforce_provider_auth=False)
+    host.init()
+    return host
+
+
+@pytest.fixture
+def host(tmp_path):
+    return build_host(tmp_path)
+
+
+def ok_call(calls):
+    async def call(request):
+        calls.append(request["model_family"])
+        return {"ok": True, "latency_ms": 5, "response": {
+            "text": "hi", "finish_reason": "stop", "tokens_in": 1, "tokens_out": 1, "tokens_total": 2}}
+    return call
+
+
+def chat(content):
+    return {"messages": [{"role": "user", "content": content}]}
+
+
+# ---- 1. the need is derived from the request --------------------------------
+
+def needs(contract):
+    return (with_derived_needs(contract).get("requirements") or {}).get("needs") or []
+
+
+def test_image_url_part_needs_vision():
+    assert "vision" in needs(chat([TEXT, IMAGE]))
+
+
+def test_plain_string_message_does_not_need_vision():
+    assert "vision" not in needs(chat("what is this?"))
+    assert "vision" not in needs(chat([TEXT]))
+
+
+def test_responses_input_image_item_needs_vision():
+    messages = input_to_messages([{"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "what is this?"},
+        {"type": "input_image", "image_url": "https://example.test/cat.png"}]}])
+    assert "vision" in needs({"messages": messages})
+    assert "vision" in needs(chat([{"type": "input_image", "image_url": "https://example.test/cat.png"}]))
+
+
+def test_existing_needs_and_requirements_are_kept():
+    contract = {**chat([IMAGE]), "requirements": {"needs": ["tools"], "model_family": "seer"}}
+    derived = with_derived_needs(contract)
+    assert derived["requirements"] == {"needs": ["tools", "vision"], "model_family": "seer"}
+    assert "requirements" not in contract.get("requirements", {}) and contract["requirements"]["needs"] == ["tools"]
+
+
+def test_text_request_is_returned_unchanged():
+    contract = {**chat("hello"), "requirements": {"model_family": "seer"}}
+    assert with_derived_needs(contract) == contract
+
+
+def test_automatic_routes_share_the_scan():
+    limits = {"max_output_tokens": 10, "timeout_seconds": 1}
+    assert constrain_request(chat([IMAGE]), limits)["requirements"]["needs"] == ["vision"]
+
+
+# ---- 2. the engine serves an image request from the vision model -------------
+
+def run(host, contract):
+    calls = []
+    result = asyncio.run(host.execute_async(contract, call_override=ok_call(calls)))
+    return result, calls
+
+
+def contracts(content):
+    return {
+        "profile": {**chat(content), "profile": "default"},
+        "policy_ir": {**chat(content), "policy_ir": ORDERED},
+    }
+
+
+@pytest.mark.parametrize("kind", ["profile", "policy_ir"])
+def test_image_request_skips_the_text_only_model(host, kind):
+    result, calls = run(host, contracts([TEXT, IMAGE])[kind])
+    assert result["ok"] and calls == ["seer"]
+
+
+@pytest.mark.parametrize("kind", ["profile", "policy_ir"])
+def test_text_request_ranks_as_before(host, kind):
+    result, calls = run(host, contracts("hello")[kind])
+    assert result["ok"] and calls == ["blind"]
+
+
+def test_published_route_image_request_skips_the_text_only_model(host):
+    # A published route reaches the router as a raw policy_ir plus the caller's body.
+    from route_contract import apply_contract
+    payload, _ = apply_contract({"messages": chat([IMAGE])["messages"]},
+                                {"policy_ir": ORDERED, "policy_id": "0" * 64})
+    result, calls = run(host, {"messages": payload["messages"], "policy_ir": payload["policy_ir"]})
+    assert result["ok"] and calls == ["seer"]
+
+
+# ---- 3. nobody accepts images ------------------------------------------------
+
+def test_no_vision_model_fails_before_any_provider_call(tmp_path):
+    text = config().replace("supports_vision=true", "supports_vision=false")
+    host = build_host(tmp_path, text)
+    result, calls = run(host, {**chat([IMAGE]), "profile": "default"})
+    assert not result["ok"] and calls == []
+    assert result["error"] == "no_candidates"
+    reasons = {row["reason"] for row in result["trace"]["rejected"]}
+    assert reasons == {"missing_capability:vision"}
+
+
+def test_http_error_names_the_missing_capability(tmp_path):
+    text = config().replace("supports_vision=true", "supports_vision=false")
+    client = TestClient(create_app(build_host(tmp_path, text), default_profile="default"))
+    response = client.post("/v1/chat/completions", json={"model": "profile:default", **chat([TEXT, IMAGE])})
+    assert response.status_code == 503
+    assert "missing_capability:vision" in response.text
+
+
+def test_responses_translation_keeps_the_image_for_the_provider():
+    messages = input_to_messages([{"role": "user", "content": [
+        {"type": "input_text", "text": "what is this?"},
+        {"type": "input_image", "image_url": "https://example.test/cat.png"}]}])
+    assert messages == [{"role": "user", "content": [
+        {"type": "text", "text": "what is this?"},
+        {"type": "image_url", "image_url": {"url": "https://example.test/cat.png"}}]}]
+
+
+# ---- /v1/responses: every image representation reaches the capability filter ---
+
+URL = "https://example.test/cat.png"
+RESPONSES_IMAGES = {
+    "input_image": [{"role": "user", "content": [{"type": "input_image", "image_url": URL}]}],
+    "image_url_part": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": URL}}]}],
+    "tool_output": [{"type": "function_call_output", "call_id": "c",
+                     "output": [{"type": "input_image", "image_url": URL}]}],
+}
+
+
+def responses_client(host, calls):
+    async def call(request):
+        calls.append(request["model_family"])
+        return {"ok": True, "latency_ms": 5, "response": {
+            "text": "hi", "finish_reason": "stop", "tokens_in": 1, "tokens_out": 1, "tokens_total": 2}}
+    host._async_call_hook = call
+    return TestClient(create_app(host, default_profile="default"))
+
+
+@pytest.mark.parametrize("kind", RESPONSES_IMAGES)
+def test_responses_image_goes_to_the_vision_model(host, kind):
+    calls = []
+    response = responses_client(host, calls).post("/v1/responses", json={"input": RESPONSES_IMAGES[kind]})
+    assert response.status_code == 200 and calls == ["seer"]
+
+
+@pytest.mark.parametrize("kind", RESPONSES_IMAGES)
+def test_responses_image_without_a_vision_model_makes_no_call(tmp_path, kind):
+    host = build_host(tmp_path, config().replace("supports_vision=true", "supports_vision=false"))
+    calls = []
+    response = responses_client(host, calls).post("/v1/responses", json={"input": RESPONSES_IMAGES[kind]})
+    assert response.status_code == 503 and calls == []
+    assert "missing_capability:vision" in response.text
+
+
+def test_responses_image_with_only_a_file_id_is_refused_before_dispatch(host):
+    calls = []
+    items = [{"role": "user", "content": [{"type": "input_image", "file_id": "file-1"}]}]
+    response = responses_client(host, calls).post("/v1/responses", json={"input": items})
+    assert response.status_code == 400 and calls == []
+    assert response.json()["error"]["code"] == "unsupported_input"
+    items = [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "file_id": "f"}]}]
+    assert responses_client(host, calls).post("/v1/responses", json={"input": items}).status_code == 400
+    assert calls == []
