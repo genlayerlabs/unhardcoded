@@ -113,9 +113,32 @@ def input_to_messages(input_: Any, instructions: str | None = None) -> list[dict
         # assistant/tool, so normalize developer -> system for portability.
         if role == "developer":
             role = "system"
-        messages.append({"role": role, "content": _part_text(it.get("content"))})
+        messages.append({"role": role, "content": _message_content(it.get("content"))})
 
     return messages
+
+
+def _message_content(content: Any) -> "str | list[dict]":
+    """Message content: text, unless it carries an `input_image` part. Then the
+    parts become chat-completions parts so the image survives the translation
+    (and the router can see that the request needs a vision model)."""
+    if not isinstance(content, list) or not any(
+            isinstance(p, dict) and p.get("type") == "input_image" for p in content):
+        return _part_text(content)
+    parts: list[dict] = []
+    for p in content:
+        if isinstance(p, dict) and p.get("type") == "input_image":
+            url = p.get("image_url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if isinstance(url, str) and url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        elif isinstance(p, dict):
+            if p.get("text"):
+                parts.append({"type": "text", "text": p["text"]})
+        else:
+            parts.append({"type": "text", "text": str(p)})
+    return parts
 
 
 def tools_to_chat(tools: Any) -> "list[dict] | None":

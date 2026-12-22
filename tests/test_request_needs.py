@@ -20,8 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
 TEXT = {"type": "text", "text": "what is this?"}
 ONLY_TEXT = ["text-only"]
-ORDERED = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]], ["zero"], ["ordered"], ["id"],
-           ["always", {"action": "next_candidate"}]]
+# Prefers `blind` (10) over `seer` (1): the text-only model ranks first.
+ORDERED = ["policy", ["and", ["meets_req"], ["not", ["is", "disabled"]]],
+           ["add", ["scale", 10, ["gate", ["family_eq", "blind"], ["lit", 1]]],
+                   ["scale", 1, ["gate", ["family_eq", "seer"], ["lit", 1]]]],
+           ["argmax"], ["id"], ["always", {"action": "next_candidate"}]]
 
 
 def config(vision_models=("seer",)):
@@ -169,3 +172,12 @@ def test_http_error_names_the_missing_capability(tmp_path):
     response = client.post("/v1/chat/completions", json={"model": "profile:default", **chat([TEXT, IMAGE])})
     assert response.status_code == 503
     assert "missing_capability:vision" in response.text
+
+
+def test_responses_translation_keeps_the_image_for_the_provider():
+    messages = input_to_messages([{"role": "user", "content": [
+        {"type": "input_text", "text": "what is this?"},
+        {"type": "input_image", "image_url": "https://example.test/cat.png"}]}])
+    assert messages == [{"role": "user", "content": [
+        {"type": "text", "text": "what is this?"},
+        {"type": "image_url", "image_url": {"url": "https://example.test/cat.png"}}]}]

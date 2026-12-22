@@ -32,6 +32,7 @@ import seller_bills
 import seller_verification
 from provider_facts import ProviderFacts
 import route_reliability as _route_reliability
+from request_needs import with_derived_needs
 from byo_http import is_byo_buyer
 from provider_adapters.anthropic import make_anthropic_async_call_provider
 from provider_adapters.bedrock import make_bedrock_async_call_provider
@@ -325,7 +326,7 @@ end
         """Return (ranked_survivors, rejected). Raises on error."""
         if self._should_enforce_provider_auth():
             self._sync_provider_auth_state()
-        ranked, err, rejected = self.router.rank(_to_lua(self.lua, contract))
+        ranked, err, rejected = self.router.rank(_to_lua(self.lua, with_derived_needs(contract)))
         if err:
             raise RuntimeError(f"rank failed: {err}")
         return _to_py(ranked) or [], _to_py(rejected) or []
@@ -769,7 +770,7 @@ end
     def execute(self, contract: dict) -> dict:
         if self._should_enforce_provider_auth():
             self._sync_provider_auth_state()
-        return _to_py(self.router.execute(_to_lua(self.lua, contract)))
+        return _to_py(self.router.execute(_to_lua(self.lua, with_derived_needs(contract))))
 
     async def execute_async(self, contract: dict, call_override=None, *, prepare_call=None, on_attempt=None) -> dict:
         """Drive router.execute_step cooperatively, awaiting provider HTTP off
@@ -793,6 +794,7 @@ end
         # Session id (if the caller named one) rides host-side from here to the
         # fold so route_cache learns which peer served this conversation. It is a
         # local of this coroutine, so concurrent executes never share it.
+        contract = with_derived_needs(contract)  # an image needs a vision model, on every route kind
         session = contract.get("session")
         provider_diagnostics = []
         spend_denials = set()
