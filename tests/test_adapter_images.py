@@ -180,9 +180,12 @@ async def test_anthropic_remote_url_is_sent_as_url_source():
         _text("look"), _img(REMOTE))))
     assert r["ok"] is True
     content = client.requests[0]["json"]["messages"][0]["content"]
-    # the rolling cache breakpoint lands on the last block, which is the image
-    assert {k: v for k, v in content[1].items() if k != "cache_control"} == {
-        "type": "image", "source": {"type": "url", "url": REMOTE}}
+    assert client.requests[0]["json"]["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "look"},
+        # the rolling cache breakpoint lands on the last block, the image
+        {"type": "image", "source": {"type": "url", "url": REMOTE},
+         "cache_control": {"type": "ephemeral"}},
+    ]}]
 
 
 @pytest.mark.asyncio
@@ -247,6 +250,86 @@ async def test_bad_image_urls_fail_the_attempt(kind, url, reason):
     assert client.requests == []
 
 
+MALFORMED_HEADERS = [
+    f"data:image/png;base64;garbage,{PNG_B64}",
+    f"data:image/png;base64;base64,{PNG_B64}",
+    f"data:image/png;base64;charset=utf-8,{PNG_B64}",
+    f"data:image/png;garbage;base64,{PNG_B64}",
+    f"data:;base64,{PNG_B64}",
+]
+
+
+def _fresh(kind):
+    if kind == "bedrock":
+        client = FakeBedrockClient(BEDROCK_OK)
+        return client, _bedrock(client)
+    if kind == "google":
+        client = FakeClient(FakeResponse(200, GOOGLE_OK))
+        return client, _google(client)
+    client = FakeClient(FakeResponse(200, ANTHROPIC_OK))
+    return client, _anthropic(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", MALFORMED_HEADERS[:4])
+@pytest.mark.parametrize("kind", ["anthropic", "google", "bedrock"])
+async def test_malformed_data_url_headers_are_rejected(kind, url):
+    client, call = _fresh(kind)
+    r = await call(_req(kind, _msgs(_text("look"), _img(url))))
+    _assert_rejected(r, "invalid_image_data_url")
+    assert client.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["anthropic", "google", "bedrock"])
+async def test_data_url_without_media_type_is_rejected(kind):
+    client, call = _fresh(kind)
+    r = await call(_req(kind, _msgs(_img(MALFORMED_HEADERS[4]))))
+    assert r["ok"] is False and r["error_kind"] == "bad_request"
+    assert client.requests == []
+
+
+@pytest.mark.asyncio
+async def test_data_url_with_a_parameter_before_base64_is_accepted():
+    client, call = _fresh("google")
+    url = f"data:image/png;name=a.png;base64,{PNG_B64}"
+    r = await call(_req("google", _msgs(_img(url))))
+    assert r["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_input_image_parts_are_translated_like_image_url():
+    part = {"type": "input_image", "image_url": PNG_URL}
+    msgs = _msgs(_text("before"), part)
+    gc, call = _fresh("google")
+    await call(_req("google", msgs))
+    assert gc.requests[0]["json"]["contents"] == [{"role": "user", "parts": [
+        {"text": "before"},
+        {"inline_data": {"mime_type": "image/png", "data": PNG_B64}}]}]
+    bc, call = _fresh("bedrock")
+    await call(_req("bedrock", msgs))
+    assert bc.requests[0]["messages"] == [{"role": "user", "content": [
+        {"text": "before"},
+        {"image": {"format": "png", "source": {"bytes": PNG}}}]}]
+    ac, call = _fresh("anthropic")
+    await call(_req("anthropic", msgs))
+    assert ac.requests[0]["json"]["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "before"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": PNG_B64},
+         "cache_control": {"type": "ephemeral"}}]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["anthropic", "google", "bedrock"])
+async def test_input_image_with_bad_data_fails_as_image_url_does(kind):
+    client, call = _fresh(kind)
+    bad = {"type": "input_image", "image_url": "data:image/tiff;base64," + PNG_B64}
+    r = await call(_req(kind, _msgs(_text("x"), bad)))
+    _assert_rejected(r, "unsupported_image_media_type")
+    assert client.requests == []
+
+
 @pytest.mark.asyncio
 async def test_image_in_a_non_user_message_is_not_dropped():
     msgs = [{"role": "assistant", "content": [_text("x"), _img(PNG_URL)]},
@@ -271,20 +354,38 @@ TEXT_ONLY = [
 async def test_text_only_bodies_are_unchanged():
     ac = FakeClient(FakeResponse(200, ANTHROPIC_OK))
     await _anthropic(ac)(_req("anthropic", TEXT_ONLY))
-    msgs = ac.requests[0]["json"]["messages"]
-    assert msgs[0] == {"role": "user", "content": "hi there"}
-    assert msgs[1] == {"role": "assistant", "content": "ok"}
-    assert msgs[2]["role"] == "user"
+    assert ac.requests[0]["json"] == {
+        "model": "m",
+        "max_tokens": 4096,
+        "system": [{"type": "text", "text": "Be terse.",
+                    "cache_control": {"type": "ephemeral"}}],
+        "messages": [
+            {"role": "user", "content": "hi there"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": [{"type": "text", "text": "again",
+                                          "cache_control": {"type": "ephemeral"}}]},
+        ],
+    }
 
     gc = FakeClient(FakeResponse(200, GOOGLE_OK))
     await _google(gc)(_req("google", TEXT_ONLY))
-    assert gc.requests[0]["json"]["contents"][0] == {
-        "role": "user", "parts": [{"text": "hi there"}]}
-    assert gc.requests[0]["json"]["systemInstruction"] == {
-        "parts": [{"text": "Be terse."}]}
+    assert gc.requests[0]["json"] == {
+        "contents": [
+            {"role": "user", "parts": [{"text": "hi there"}]},
+            {"role": "model", "parts": [{"text": "ok"}]},
+            {"role": "user", "parts": [{"text": "again"}]},
+        ],
+        "systemInstruction": {"parts": [{"text": "Be terse."}]},
+    }
 
     bc = FakeBedrockClient(BEDROCK_OK)
     await _bedrock(bc)(_req("bedrock", TEXT_ONLY))
-    assert bc.requests[0]["messages"][0] == {
-        "role": "user", "content": [{"text": "hi there"}]}
-    assert bc.requests[0]["system"] == [{"text": "Be terse."}]
+    assert bc.requests[0] == {
+        "modelId": "m",
+        "system": [{"text": "Be terse."}],
+        "messages": [
+            {"role": "user", "content": [{"text": "hi there"}]},
+            {"role": "assistant", "content": [{"text": "ok"}]},
+            {"role": "user", "content": [{"text": "again"}]},
+        ],
+    }

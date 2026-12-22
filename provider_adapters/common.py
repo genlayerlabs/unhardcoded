@@ -93,7 +93,7 @@ def _image_url(part: dict) -> str:
 
 
 def _is_image_part(part: Any) -> bool:
-    return isinstance(part, dict) and part.get("type") == "image_url"
+    return isinstance(part, dict) and part.get("type") in ("image_url", "input_image")
 
 
 def has_image(content: Any) -> bool:
@@ -137,8 +137,11 @@ def _image_block(url: str, allow_remote_url: bool) -> dict:
                          "only base64 data URLs and http(s) URLs are supported")
     header, sep, data = url[5:].partition(",")
     meta = [m.strip().lower() for m in header.split(";")]
-    if not sep or "base64" not in meta[1:]:
-        raise ImageError("invalid_image_data_url", "image data URL must be base64-encoded")
+    # media-type, optional name=value parameters, then one terminal "base64"
+    if (not sep or len(meta) < 2 or meta[-1] != "base64"
+            or any("=" not in m for m in meta[1:-1])):
+        raise ImageError("invalid_image_data_url",
+                         "image data URL header must be <media type>[;name=value]...;base64")
     media_type = meta[0]
     fmt = _IMAGE_MEDIA_TYPES.get(media_type)
     if fmt is None:
