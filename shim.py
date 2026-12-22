@@ -383,15 +383,15 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         itself is CPU-only and runs on the loop, like any request's. A profile
         whose rank fails keeps its previous value; only a successful rank that
         returns nothing removes image support."""
-        from sources import openrouter as _openrouter
+        from llm_router_host import DISCOVERY_PREFETCH
         try:
-            stats = await asyncio.to_thread(host_store.route_stats)
+            offers = await asyncio.to_thread(host.prefetch_discovery)
             profiles = host.info().get("profile_names") or []
         except Exception as exc:
             _log.warning("profile vision refresh failed (%s)", type(exc).__name__)
             return
         previous, names = profile_vision["names"], set()
-        token = _openrouter.ROUTE_STATS_SNAPSHOT.set(stats)
+        token = DISCOVERY_PREFETCH.set(offers)
         try:
             for name in profiles:
                 await asyncio.sleep(0)
@@ -404,7 +404,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                 if ranked:
                     names.add(name)
         finally:
-            _openrouter.ROUTE_STATS_SNAPSHOT.reset(token)
+            DISCOVERY_PREFETCH.reset(token)
         profile_vision["names"] = frozenset(names)
 
     async def poll_profile_vision():
