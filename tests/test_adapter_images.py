@@ -290,6 +290,45 @@ async def test_data_url_without_media_type_is_rejected(kind):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("header", [
+    "image/png;=bad;base64", "image/png;bad name=x;base64", "image/png;a=;base64",
+    "image/png;a=b c;base64", "image/png;a==b;base64"])
+@pytest.mark.parametrize("kind", ["anthropic", "google", "bedrock"])
+async def test_malformed_data_url_parameters_are_rejected(kind, header):
+    client, call = _fresh(kind)
+    r = await call(_req(kind, _msgs(_text("look"), _img(f"data:{header},{PNG_B64}"))))
+    _assert_rejected(r, "invalid_image_data_url")
+    assert client.requests == []
+
+
+@pytest.mark.asyncio
+async def test_input_text_is_kept_in_order_with_input_image():
+    msgs = _msgs({"type": "input_text", "text": "describe this"},
+                 {"type": "input_image", "image_url": PNG_URL},
+                 {"type": "input_text", "text": "in one word"})
+    gc, call = _fresh("google")
+    await call(_req("google", msgs))
+    assert gc.requests[0]["json"]["contents"] == [{"role": "user", "parts": [
+        {"text": "describe this"},
+        {"inline_data": {"mime_type": "image/png", "data": PNG_B64}},
+        {"text": "in one word"}]}]
+    bc, call = _fresh("bedrock")
+    await call(_req("bedrock", msgs))
+    assert bc.requests[0]["messages"] == [{"role": "user", "content": [
+        {"text": "describe this"},
+        {"image": {"format": "png", "source": {"bytes": PNG}}},
+        {"text": "in one word"}]}]
+    ac, call = _fresh("anthropic")
+    await call(_req("anthropic", msgs))
+    assert ac.requests[0]["json"]["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "describe this"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": PNG_B64}},
+        {"type": "text", "text": "in one word",
+         "cache_control": {"type": "ephemeral"}}]}]
+
+
+@pytest.mark.asyncio
 async def test_data_url_with_a_parameter_before_base64_is_accepted():
     client, call = _fresh("google")
     url = f"data:image/png;name=a.png;base64,{PNG_B64}"

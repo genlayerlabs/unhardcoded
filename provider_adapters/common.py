@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import asyncio
 import time
 from contextlib import AsyncExitStack
@@ -85,6 +86,11 @@ _IMAGE_MEDIA_TYPES = {
 }
 
 
+# RFC 2045 token = token | "quoted string"; the header was lower-cased and split on ";"
+_DATA_URL_PARAM = re.compile(
+    r"[!#$%&'*+.^_`|~0-9a-z-]+=(?:[!#$%&'*+.^_`|~0-9a-z-]+|\"[^\"\\]*\")")
+
+
 def _image_url(part: dict) -> str:
     value = part.get("image_url")
     if isinstance(value, dict):
@@ -117,7 +123,7 @@ def content_blocks(content: Any, *, allow_remote_url: bool = False) -> list[dict
     for part in content if isinstance(content, list) else []:
         if _is_image_part(part):
             blocks.append(_image_block(_image_url(part), allow_remote_url))
-        elif isinstance(part, dict) and part.get("type") in (None, "text"):
+        elif isinstance(part, dict) and part.get("type") in (None, "text", "input_text"):
             if part.get("text"):
                 blocks.append({"text": part["text"]})
     return blocks
@@ -139,7 +145,7 @@ def _image_block(url: str, allow_remote_url: bool) -> dict:
     meta = [m.strip().lower() for m in header.split(";")]
     # media-type, optional name=value parameters, then one terminal "base64"
     if (not sep or len(meta) < 2 or meta[-1] != "base64"
-            or any("=" not in m for m in meta[1:-1])):
+            or not all(_DATA_URL_PARAM.fullmatch(m) for m in meta[1:-1])):
         raise ImageError("invalid_image_data_url",
                          "image data URL header must be <media type>[;name=value]...;base64")
     media_type = meta[0]
