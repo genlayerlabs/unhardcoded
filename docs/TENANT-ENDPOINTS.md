@@ -77,6 +77,19 @@ the denial set. A cold replica or restart can also retry a denied model.
   `metadata.discount` fraction. The context window comes from
   `metadata.context_length`. Rows without both rates, such as embedding
   and image models, are skipped.
+- LiteLLM mode (`"pricing": "litellm"`) is for a self-hosted LiteLLM proxy,
+  which has no default URL: the proxy decides which models exist and what
+  they cost. Discovery reads `/models` for the aliases the key may call and
+  `/model/info` for prices, both appended to the base URL, so include `/v1`.
+  Prices are `model_info.input_cost_per_token` and `output_cost_per_token`
+  in USD per token, and the context window is `max_input_tokens`. Rows
+  whose `mode` is not `chat`, and models with either price unset, have no
+  price and are not offered. An alias that fronts several deployments is
+  priced only when they all agree. After a successful refresh, an alias that
+  lost its price or became ambiguous is dropped. A transient failure of
+  either listing keeps the last good rates, but a 401 or 403 from either
+  clears the offers, even when the other request failed first. `/model/info` is bounded like
+  `/models`: 512 rows and 4 MiB.
 - Strict coefficient mode (`"pricing": "openrouter"`) multiplies both public
   OpenRouter rates by `multiplier` (positive, default 1). Matching removes the
   vendor path, trims whitespace, folds case and replaces underscores with
@@ -96,7 +109,17 @@ the denial set. A cold replica or restart can also retry a denied model.
 - With input and output token counts, `admission_cost_usd` records the cost
   at the admitted rates using the router's cached-token convention.
   The reported cost is `usage.cost`, or DeepInfra's `usage.estimated_cost`
-  when `usage.cost` is absent or null. A valid numeric reported cost,
+  when `usage.cost` is absent or null, or else the cost a LiteLLM proxy
+  sends in the `x-litellm-response-cost` response header (USD). Without
+  that header, the sum of `x-litellm-response-cost-input` and `-output`,
+  plus `-cache-read` when sent, is used. Missing, negative or non-finite
+  values are ignored. The header total outranks `usage.estimated_cost`.
+  A proxy sends no header on a stream, and a stream's headers are never
+  read: its cost is the final `usage.cost` only. Streamed requests to a
+  named endpoint carry
+  `x-litellm-include-cost-in-streaming-usage: true`, which puts the cost in
+  the final `usage.cost`. A proxy that reports no cost for a model leaves
+  the computed cost. A valid numeric reported cost,
   including zero, takes precedence for `cost_usd`. In that case
   `cost_difference_usd` records reported minus calculated cost. Existing
   shared reservation limits remain operator-owned.

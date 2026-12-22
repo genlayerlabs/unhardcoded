@@ -2,6 +2,7 @@
 import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -118,10 +119,10 @@ def deny(state, model):
         state.denied.add(model)
 
 
-async def models(provider, env):
+async def listing(provider, env, path):
     headers = {"Authorization": "Bearer " + env[provider["auth_env"]]}
     async with byo_http.buyer_client() as client:
-        async with client.stream("GET", provider["base_url"] + "/models", headers=headers) as response:
+        async with client.stream("GET", provider["base_url"] + path, headers=headers) as response:
             response.raise_for_status()
             body = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=65536):
@@ -135,6 +136,11 @@ async def models(provider, env):
         raise ValueError("Invalid model listing")
     if len(rows) > MAX_MODELS:
         raise ListingLimitError(f"The endpoint model listing exceeds the {MAX_MODELS}-row limit.")
+    return rows
+
+
+async def models(provider, env):
+    rows = await listing(provider, env, "/models")
     if rows and not any(isinstance(r, dict) and isinstance(r.get("id"), str) for r in rows):
         raise ValueError("Malformed model listing")
     return [r for r in rows if isinstance(r, dict) and r.get("type") in (None, "chat")
@@ -178,7 +184,34 @@ def deepinfra(row):
             return rates(pricing.get("input_tokens"), pricing.get("output_tokens"), 1 - off)
 
 
-PRICE_SOURCES = {"together": together, "deepinfra": deepinfra}
+def per_token(value):
+    """USD per token to USD per million tokens, without binary rounding noise."""
+    if type(value) in (int, float):
+        return Decimal(repr(value)) * 1000000
+
+
+def litellm(row):
+    """A LiteLLM proxy lists prices per token in the `model_info` of `/model/info`.
+    A model without both prices configured has none."""
+    info = row.get("model_info")
+    if isinstance(info, dict) and info.get("mode") in (None, "chat"):
+        return rates(per_token(info.get("input_cost_per_token")), per_token(info.get("output_cost_per_token")))
+
+
+def litellm_infos(rows):
+    """`model_info` by alias. One alias may front several deployments: it is priced
+    only when they all agree."""
+    infos = {}
+    for row in rows:
+        name, info = row.get("model_name"), row.get("model_info")
+        if not (isinstance(name, str) and isinstance(info, dict)):
+            continue
+        kept = {k: info.get(k) for k in ("mode", "input_cost_per_token", "output_cost_per_token", "max_input_tokens")}
+        infos[name] = kept if infos.get(name, kept) == kept else {}
+    return infos
+
+
+PRICE_SOURCES = {"together": together, "deepinfra": deepinfra, "litellm": litellm}
 
 
 def normalize(model):
@@ -200,9 +233,41 @@ async def reference_prices(catalog):
     return index
 
 
+def revoked(exc):
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
+
+
+async def both(first, second):
+    """Await both requests. A 401/403 ends the wait at once, whatever the other is
+    doing: the unfinished request is cancelled and awaited. Otherwise the first
+    failure is raised after both have finished."""
+    tasks = [asyncio.ensure_future(first), asyncio.ensure_future(second)]
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.cancelled() and revoked(task.exception()):
+                    raise task.exception()
+        for task in tasks:
+            if task.exception():
+                raise task.exception()
+        return [task.result() for task in tasks]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def discover(provider, env, config, catalog, previous):
-    rows = await models(provider, env)
     source = config.get("pricing", "together")
+    if source == "litellm":
+        rows, info = await both(models(provider, env), listing(provider, env, "/model/info"))
+        infos = litellm_infos([r for r in info if isinstance(r, dict)])
+        rows = [{**r, "model_info": infos.get(r["id"]),
+                 "context_length": (infos.get(r["id"]) or {}).get("max_input_tokens")} for r in rows]
+    else:
+        rows = await models(provider, env)
     reference = {}
     if source == "openrouter":
         try:
@@ -226,7 +291,8 @@ async def discover(provider, env, config, catalog, previous):
         if len(family) > 200:  # provider|family must fit the 240-character route target
             continue
         if pair is None:
-            if mid in old:
+            # A LiteLLM proxy lists its own prices: an alias that lost its price is dropped.
+            if mid in old and source != "litellm":
                 offers.append(old[mid])
             continue
         context, meta = row.get("context_length"), row.get("metadata")
