@@ -59,6 +59,20 @@ the connection behind each credential: `{"env:OPENAI_API_KEY": "12",
 `_` or `-`. The router returns them as `connection_ref` in the usage export.
 They only label usage, so the router ignores missing or malformed entries.
 
+## Scoped model discovery
+
+For version 2 keys, `GET /v1/models` lists explicitly callable routes. Each
+model has an `id` of `route:<slug>`, `object` of `model`, and `owned_by` set to
+the resolved consumer slug. A matching default also has `"default": true`.
+
+The ingress fetches one page from the scoped `.../routes` collection with
+`key_sha256` and an optional `after` cursor. The bridge returns the scope,
+up to 100 callable slugs in `routes`, a nullable `default_route` and a nullable
+`next_after`. It applies publication, pause, binding and alias rules. The
+ingress also applies local route restrictions. If the response includes
+`next_after`, pass it as `?after=<slug>` to continue, even on an empty page.
+Discovery results are never cached or supplemented with provider models.
+
 ## Rollout boundary
 
 This protocol is only one delivery block. The cloud must also enforce project

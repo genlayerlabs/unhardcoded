@@ -113,7 +113,8 @@ def _post_chat(client, token: str, extra_headers: dict | None = None):
                        json={"model": "route:production", "messages": []})
 
 
-# ---- key resolution ----------------------------------------------------------
+# ---- scoped model discovery --------------------------------------------------
+
 _MODEL_SCOPE = {"scope_version": 2, "tenant_id": 7, "project_id": 8, "environment_id": 9}
 
 
@@ -175,6 +176,20 @@ def test_model_list_rejects_invalid_page(model_list, change):
     assert client.get("/v1/models").status_code == 503
 
 
+def test_model_list_respects_local_route_restrictions(model_list, monkeypatch):
+    client, _, _ = model_list
+    monkeypatch.setattr(auth_proxy, "_consumer_meta", lambda caller: {
+        "status": "active", "allowed_routes": ["route:support"]})
+    assert client.get("/v1/models").json()["data"] == [
+        {"id": "route:support", "object": "model", "owned_by": "acme"}]
+
+
+def test_model_list_invalid_cursor_skips_discovery(model_list):
+    client, _, calls = model_list
+    assert client.get("/v1/models?after=provider/model").status_code == 400
+    assert calls == []
+
+
 def test_model_list_one_page_per_request(model_list):
     client, page, calls = model_list
     page.update(routes=["assistant"], next_after="assistant")
@@ -199,6 +214,8 @@ def test_model_list_legacy_snapshot(host_store_clean, monkeypatch):
     assert upstream.requests[0]["method"] == "GET"
 
 
+
+# ---- key resolution ----------------------------------------------------------
 
 def test_feature_off_unknown_key_401_without_cp_call(monkeypatch):
     require_host_store()
