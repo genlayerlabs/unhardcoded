@@ -128,6 +128,8 @@ def _message_content(content: Any) -> "str | list[dict]":
     parts: list[dict] = []
     for p in content:
         if isinstance(p, dict) and p.get("type") == "input_image":
+            if p.get("text"):  # not part of the wire format, but never drop text the caller sent
+                parts.append({"type": "text", "text": p["text"]})
             url = p.get("image_url")
             if isinstance(url, dict):
                 url = url.get("url")
