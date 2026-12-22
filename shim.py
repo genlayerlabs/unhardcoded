@@ -377,19 +377,34 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
     profile_vision = {"names": frozenset()}
 
     async def refresh_profile_vision():
-        names = set()
+        """Rank every profile with the vision need, off the request path. The
+        route statistics a rank would read are fetched first in a worker thread,
+        so the store wait never holds the event loop or the Lua runtime; the rank
+        itself is CPU-only and runs on the loop, like any request's. A profile
+        whose rank fails keeps its previous value; only a successful rank that
+        returns nothing removes image support."""
+        from sources import openrouter as _openrouter
         try:
-            for name in host.info().get("profile_names") or []:
+            stats = await asyncio.to_thread(host_store.route_stats)
+            profiles = host.info().get("profile_names") or []
+        except Exception as exc:
+            _log.warning("profile vision refresh failed (%s)", type(exc).__name__)
+            return
+        previous, names = profile_vision["names"], set()
+        token = _openrouter.ROUTE_STATS_SNAPSHOT.set(stats)
+        try:
+            for name in profiles:
                 await asyncio.sleep(0)
                 try:
                     ranked, _ = host.rank({"profile": name, "requirements": {"needs": ["vision"]}})
                 except Exception:
+                    if name in previous:
+                        names.add(name)
                     continue
                 if ranked:
                     names.add(name)
-        except Exception as exc:
-            _log.warning("profile vision refresh failed (%s)", type(exc).__name__)
-            return
+        finally:
+            _openrouter.ROUTE_STATS_SNAPSHOT.reset(token)
         profile_vision["names"] = frozenset(names)
 
     async def poll_profile_vision():

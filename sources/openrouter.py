@@ -7,6 +7,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import asyncio
+import contextvars
 import logging
 import os
 import time
@@ -18,6 +19,11 @@ import host_store
 import route_reliability as _route_reliability
 from sources import Balance, Price
 from sources.antseed import canon_service
+
+# A caller that has already read the route statistics (off the event loop) can
+# rank from that snapshot: offers_sync then makes no database call of its own.
+# Context-local, so other requests never see it.
+ROUTE_STATS_SNAPSHOT: contextvars.ContextVar = contextvars.ContextVar("route_stats_snapshot", default=None)
 
 BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -340,7 +346,9 @@ class OpenRouterSource:
         directly comparable to a marketplace peer's."""
         # #4a: latency derived on the fly from route_observations (one query),
         # keyed on the provider itself for these peerless gateway routes.
-        stats = self._route_stats()
+        stats = ROUTE_STATS_SNAPSHOT.get()
+        if stats is None:
+            stats = self._route_stats()
         out = []
         for o in self._offers:
             lkey = _route_reliability.route_key(provider_id, o["model_family"], provider_id)
