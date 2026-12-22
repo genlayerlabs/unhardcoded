@@ -4358,8 +4358,8 @@ async def proxy(path: str, request: Request) -> Response:
             return JSONResponse(status_code=400, content={'error': {
                 'message': str(exc), 'type': 'invalid_request_error', 'code': 'preference_not_allowed'}})
         except control_plane_client.RouteNotAllowed as exc:
+            # In-memory accounting only: no log write on the event loop.
             _record_reject(reason="route_not_allowed", path="/" + path, caller=caller, status=403, route=requested_route)
-            _log({"event": "reject", "reason": "route_not_allowed", "caller": caller, "path": "/" + path, "route": requested_route})
             return JSONResponse(status_code=403, content={"error": {
                 "message": str(exc), "type": "auth_error", "code": "caller_route_not_allowed"}})
         except control_plane_client.RouteUnavailable as exc:

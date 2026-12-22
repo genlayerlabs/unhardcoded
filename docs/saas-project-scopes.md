@@ -120,8 +120,16 @@ per-caller route allow-list) with the message `This key can call only
 route:compact.`; nothing is retried by well-behaved clients. A route that does
 not exist or is paused, and any other failure of the lookup, stays `503
 route_unavailable`. `allowed_route` must be a route slug; anything else is
-dropped and the message does not name a route. This costs the request nothing
-extra: it is the answer to the lookup the ingress already makes, uncached.
+dropped and the message does not name a route.
+
+Cost of a refusal, on top of the route lookup the ingress already makes (the
+lookup count is unchanged and the lookup stays uncached): the client reads the
+403 body, which is a small JSON object, and the ingress records the rejection in
+memory (one small event, a metrics counter and the stats counter under their
+locks, appended to the dashboard's recent-rejections deque, which holds at most
+`DASHBOARD_RECENT_LIMIT` entries, default 200). It makes no store query and no
+log write, so a slow database or log sink does not slow it, and replicas share
+no state for it.
 
 ## Key limits, budgets and reconciliation
 
