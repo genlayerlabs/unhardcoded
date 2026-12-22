@@ -385,6 +385,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         returns nothing removes image support."""
         from llm_router_host import DISCOVERY_PREFETCH
         try:
+            epochs = host.discovery_epochs()
             offers = await asyncio.to_thread(host.prefetch_discovery)
             profiles = host.info().get("profile_names") or []
         except Exception as exc:
@@ -405,6 +406,13 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
                     names.add(name)
         finally:
             DISCOVERY_PREFETCH.reset(token)
+        # The rank cached those offers in the router's discovery cache. One that
+        # was invalidated after it was read (a verdict flipped, a seller dropped)
+        # is stale: invalidate it again so live routing never sees it.
+        now = host.discovery_epochs()
+        for discovery_id in offers:
+            if now.get(discovery_id, 0) != epochs.get(discovery_id, 0):
+                host.invalidate_discovery(discovery_id)
         profile_vision["names"] = frozenset(names)
 
     async def poll_profile_vision():

@@ -198,6 +198,7 @@ class LLMRouterHost:
         self._call_hook: CallProviderHook = call_provider or _default_mock_call
         self._async_call_hook: AsyncCallProviderHook | None = call_provider_async
         self._discover_hook: DiscoverHook | None = discover
+        self._discovery_epochs: dict[str, int] = {}
         self._env: dict[str, str] = env if env is not None else dict(os.environ)
         self._provider_spend_config = (provider_spend_config if provider_spend_config is not None
             else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}")))
@@ -1151,7 +1152,14 @@ end
         self.router.update_metrics(provider, model, _to_lua(self.lua, delta))
 
     def invalidate_discovery(self, discovery_id: str) -> None:
+        self._discovery_epochs[discovery_id] = self._discovery_epochs.get(discovery_id, 0) + 1
         self.router.invalidate_discovery(discovery_id)
+
+    def discovery_epochs(self) -> dict:
+        """How many times each discovery id has been invalidated. A caller that
+        read offers ahead of time compares epochs to learn that they went stale
+        before it used them."""
+        return dict(self._discovery_epochs)
 
     # ---- mock control (for tests) --------------------------------------
 
