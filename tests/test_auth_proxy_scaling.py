@@ -1479,3 +1479,48 @@ def test_model_verification_runs_on_route_writer(host_store_clean, monkeypatch):
     route = health["routes"]["antseed|gpt-5.5|peer"]
     assert route["model_matches"] == route["model_mismatches"] == 1
     assert "model_mismatches" not in health["peers"]["peer"]
+
+
+def test_repeated_route_denials_add_no_store_access_log_write_or_unbounded_history(monkeypatch):
+    """A bound key refused for another route costs one route lookup and in-memory
+    accounting: no store call, no synchronous log write, bounded rejection history."""
+    resolver = auth_proxy.control_plane_client
+    monkeypatch.setattr(resolver, "enabled", lambda: True)
+    monkeypatch.setattr(auth_proxy, "_client", object())
+    digest = hashlib.sha256(b"bound").hexdigest()
+    lookups, logs, store_calls = [], [], []
+
+    async def auth(token):
+        return {"ok": True, "caller": "bound-app", "tenant_id": 7, "digest": digest, "meta": {}}
+
+    async def resolve_route(tenant_id, name, **scope):
+        lookups.append(name)
+        raise resolver.RouteNotAllowed("compact")
+
+    def store_spy(name):
+        def spy(*args, **kwargs):
+            store_calls.append(name)
+            return None
+        return spy
+
+    monkeypatch.setattr(auth_proxy, "_caller_auth_async", auth)
+    monkeypatch.setattr(resolver, "resolve_route", resolve_route)
+    monkeypatch.setattr(auth_proxy, "_log", lambda event: logs.append(event))
+    for name in ("insert_ingress_refusal_async", "consume_rate_token", "insert_call_async"):
+        monkeypatch.setattr(host_store, name, store_spy(name))
+    monkeypatch.setattr(auth_proxy, "_rate_ok", lambda *a: store_calls.append("rate") or True)
+    before = auth_proxy._stats["total_rejects"]
+    rows = auth_proxy.RECENT_LIMIT + 25
+    client = TestClient(auth_proxy.app)
+    for _ in range(rows):
+        response = client.post("/v1/chat/completions", headers={"Authorization": "Bearer bound"},
+                               json={"model": "route:other", "messages": []})
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "caller_route_not_allowed"
+
+    assert lookups == ["other"] * rows
+    assert store_calls == []
+    assert logs == []
+    assert auth_proxy._stats["total_rejects"] == before + rows
+    assert len(auth_proxy._stats["recent"]) <= auth_proxy.RECENT_LIMIT
+    assert auth_proxy._stats["recent"].maxlen == auth_proxy.RECENT_LIMIT

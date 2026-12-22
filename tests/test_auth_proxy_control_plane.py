@@ -677,3 +677,72 @@ def test_scoped_usage_report_records_published_no_candidates(monkeypatch, host_s
     assert client.get(path, params=params).status_code == 403
     assert client.get(path, params={**params, "project_id": 0}, headers=headers).status_code == 400
     assert client.get(path, params={**params, "since_ts": start + 1}, headers=headers).status_code == 400
+
+
+# ---- a key bound to one route (UNH-163) ---------------------------------------
+
+_BOUND_SCOPE = {'scope_version': 2, 'tenant_id': 7, 'project_id': 8, 'environment_id': 9}
+
+
+class _BoundKeyCP:
+    """Control plane for a key bound to route `compact`, as the real one answers.
+
+    `compact` and `gv-copy` are live; `paused` and anything else is a 404. A
+    live route other than the bound one is refused with 403 and a reason."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def get(self, url, params=None, headers=None):
+        if '/routes/' not in url:
+            return _FakeCPResp(200, {'active': True, 'consumer': 'bound-app', 'tenant_id': 7,
+                                     'project_id': 8, 'environment_id': 9, 'scope_version': 2})
+        slug = url.rsplit('/', 1)[1]
+        self.asked.append(slug)
+        request = httpx.Request('GET', url)
+        if slug == 'gv-copy':
+            return httpx.Response(403, request=request, json={
+                'error': 'This key is bound to another route',
+                'reason': 'route_not_allowed', 'allowed_route': 'compact'})
+        if slug not in {'compact', '__key_default__'}:
+            return httpx.Response(404, request=request, json={'error': 'not found'})
+        return httpx.Response(200, request=request, json={
+            **_BOUND_SCOPE, 'route': 'route:compact', 'revision': 2, 'policy_id': 'a' * 64,
+            'policy_ir': ['policy', ['top'], ['zero'], ['ordered'], ['id'], ['always', {'action': 'abort'}]],
+            'execution': {'timeout_ms': 8000, 'first_token_timeout_ms': 8000}})
+
+
+def _bound_key_post(monkeypatch, model):
+    require_host_store()
+    cp = _BoundKeyCP()
+    monkeypatch.setattr(cpc, '_client', cp)
+    upstream = _upstream(monkeypatch)
+    body = {'messages': []} if model is None else {'model': model, 'messages': []}
+    response = TestClient(auth_proxy.app).post(
+        '/v1/chat/completions', headers={'Authorization': 'Bearer bound-key'}, json=body)
+    return response, upstream, cp
+
+
+def test_bound_key_calling_another_live_route_is_403_naming_its_route(monkeypatch):
+    response, upstream, cp = _bound_key_post(monkeypatch, 'route:gv-copy')
+    assert cp.asked == ['gv-copy']
+    assert response.status_code == 403, response.text
+    error = response.json()['error']
+    assert error['code'] == 'caller_route_not_allowed' and error['type'] == 'auth_error'
+    assert 'route:compact' in error['message']
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize('model', ['route:compact', None, '', 'auto'])
+def test_bound_key_calling_its_own_route_or_no_model_is_served(monkeypatch, model):
+    response, upstream, _ = _bound_key_post(monkeypatch, model)
+    assert response.status_code == 200, response.text
+    assert json.loads(upstream.requests[0]['body'])['model'] == 'route:compact'
+
+
+@pytest.mark.parametrize('model', ['route:ghost', 'route:paused'])
+def test_bound_key_calling_an_unknown_or_paused_route_is_still_503(monkeypatch, model):
+    response, upstream, _ = _bound_key_post(monkeypatch, model)
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'route_unavailable'
+    assert upstream.requests == []
