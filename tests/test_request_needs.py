@@ -181,3 +181,50 @@ def test_responses_translation_keeps_the_image_for_the_provider():
     assert messages == [{"role": "user", "content": [
         {"type": "text", "text": "what is this?"},
         {"type": "image_url", "image_url": {"url": "https://example.test/cat.png"}}]}]
+
+
+# ---- /v1/responses: every image representation reaches the capability filter ---
+
+URL = "https://example.test/cat.png"
+RESPONSES_IMAGES = {
+    "input_image": [{"role": "user", "content": [{"type": "input_image", "image_url": URL}]}],
+    "image_url_part": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": URL}}]}],
+    "tool_output": [{"type": "function_call_output", "call_id": "c",
+                     "output": [{"type": "input_image", "image_url": URL}]}],
+}
+
+
+def responses_client(host, calls):
+    async def call(request):
+        calls.append(request["model_family"])
+        return {"ok": True, "latency_ms": 5, "response": {
+            "text": "hi", "finish_reason": "stop", "tokens_in": 1, "tokens_out": 1, "tokens_total": 2}}
+    host._async_call_hook = call
+    return TestClient(create_app(host, default_profile="default"))
+
+
+@pytest.mark.parametrize("kind", RESPONSES_IMAGES)
+def test_responses_image_goes_to_the_vision_model(host, kind):
+    calls = []
+    response = responses_client(host, calls).post("/v1/responses", json={"input": RESPONSES_IMAGES[kind]})
+    assert response.status_code == 200 and calls == ["seer"]
+
+
+@pytest.mark.parametrize("kind", RESPONSES_IMAGES)
+def test_responses_image_without_a_vision_model_makes_no_call(tmp_path, kind):
+    host = build_host(tmp_path, config().replace("supports_vision=true", "supports_vision=false"))
+    calls = []
+    response = responses_client(host, calls).post("/v1/responses", json={"input": RESPONSES_IMAGES[kind]})
+    assert response.status_code == 503 and calls == []
+    assert "missing_capability:vision" in response.text
+
+
+def test_responses_image_with_only_a_file_id_is_refused_before_dispatch(host):
+    calls = []
+    items = [{"role": "user", "content": [{"type": "input_image", "file_id": "file-1"}]}]
+    response = responses_client(host, calls).post("/v1/responses", json={"input": items})
+    assert response.status_code == 400 and calls == []
+    assert response.json()["error"]["code"] == "unsupported_input"
+    items = [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "file_id": "f"}]}]
+    assert responses_client(host, calls).post("/v1/responses", json={"input": items}).status_code == 400
+    assert calls == []

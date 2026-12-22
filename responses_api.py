@@ -98,7 +98,7 @@ def input_to_messages(input_: Any, instructions: str | None = None) -> list[dict
             messages.append({
                 "role": "tool",
                 "tool_call_id": it.get("call_id") or "",
-                "content": _part_text(it.get("output")),
+                "content": _message_content(it.get("output")),
             })
             continue
 
@@ -118,23 +118,40 @@ def input_to_messages(input_: Any, instructions: str | None = None) -> list[dict
     return messages
 
 
+class UnsupportedInput(ValueError):
+    """A Responses input the router cannot translate faithfully. It is refused
+    up front: dropping it would send the request to models that never see it."""
+
+
+_IMAGE_TYPES = ("input_image", "image_url")
+
+
+def _image_url(part: dict) -> "str | None":
+    url = part.get("image_url")
+    if isinstance(url, dict):
+        url = url.get("url")
+    return url if isinstance(url, str) and url else None
+
+
 def _message_content(content: Any) -> "str | list[dict]":
-    """Message content: text, unless it carries an `input_image` part. Then the
-    parts become chat-completions parts so the image survives the translation
-    (and the router can see that the request needs a vision model)."""
+    """Content value: text, unless it carries an image part (`input_image`, or a
+    chat-style `image_url`). Then the parts become chat-completions parts so the
+    image survives the translation and the router sees the request needs a
+    vision model. An image with no URL (e.g. only a `file_id`) cannot be
+    forwarded, so it is refused instead of silently dropped."""
     if not isinstance(content, list) or not any(
-            isinstance(p, dict) and p.get("type") == "input_image" for p in content):
+            isinstance(p, dict) and p.get("type") in _IMAGE_TYPES for p in content):
         return _part_text(content)
     parts: list[dict] = []
     for p in content:
-        if isinstance(p, dict) and p.get("type") == "input_image":
+        if isinstance(p, dict) and p.get("type") in _IMAGE_TYPES:
             if p.get("text"):  # not part of the wire format, but never drop text the caller sent
                 parts.append({"type": "text", "text": p["text"]})
-            url = p.get("image_url")
-            if isinstance(url, dict):
-                url = url.get("url")
-            if isinstance(url, str) and url:
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+            url = _image_url(p)
+            if url is None:
+                raise UnsupportedInput(
+                    "An image input needs an image_url; file_id images are not supported.")
+            parts.append({"type": "image_url", "image_url": {"url": url}})
         elif isinstance(p, dict):
             if p.get("text"):
                 parts.append({"type": "text", "text": p["text"]})
