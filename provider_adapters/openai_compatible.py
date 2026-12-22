@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import time
 import uuid
@@ -32,10 +33,29 @@ from provider_adapters.diagnostics import ProviderTiming, upstream_metadata
 Emit = Callable[[str], Awaitable[None]]
 
 
-def _reported_cost(usage: dict) -> Any:
+def _header_cost(headers: Any) -> float | None:
+    """The cost a LiteLLM proxy reports in response headers, in USD: the total, else
+    the sum of its input and output parts (plus cache reads when sent)."""
+    def number(name):
+        try:
+            value = float(headers.get(name))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+
+    total = number("x-litellm-response-cost")
+    if total is None:
+        parts = [number("x-litellm-response-cost-" + part) for part in ("input", "output", "cache-read")]
+        if parts[0] is not None and parts[1] is not None:
+            total = sum(p for p in parts if p is not None)
+    return total
+
+
+def _reported_cost(usage: dict, headers: Any = None) -> Any:
     # DeepInfra reports its charge as estimated_cost.
     cost = usage.get("cost")
-    return usage.get("estimated_cost") if cost is None else cost
+    cost = usage.get("estimated_cost") if cost is None else cost
+    return _header_cost(headers) if cost is None else cost
 
 
 def _has_reasoning_content(message: dict) -> bool:
@@ -681,6 +701,9 @@ async def _stream_openai_compatible_impl(
     body["stream"] = True
     # Without this, many providers never report the tokens of a stream.
     body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
+    if is_endpoint(request):
+        # A LiteLLM proxy sends no cost header on a stream; this puts the cost in the final usage.
+        headers["x-litellm-include-cost-in-streaming-usage"] = "true"
     rules = (provider_rules or {}).get(request.get("provider_id")) or {}
 
     t0 = time.monotonic()
@@ -850,7 +873,7 @@ async def _stream_openai_compatible_impl(
                 "tokens_out": usage.get("completion_tokens"),
                 "tokens_total": usage.get("total_tokens"),
                 "tokens_cached": _cached_tokens(usage),
-                "cost_reported": _reported_cost(usage),
+                "cost_reported": _reported_cost(usage, resp.headers),
                 "raw_model": raw_model,
                 "provider_message": provider_message,
                 "provider_usage": usage,
@@ -907,7 +930,7 @@ def _parse_openai_response(
                 "tokens_out": usage.get("completion_tokens"),
                 "tokens_total": usage.get("total_tokens"),
                 "tokens_cached": _cached_tokens(usage),
-                "cost_reported": _reported_cost(usage),
+                "cost_reported": _reported_cost(usage, resp.headers),
                 "raw_model": data.get("model"),
                 "provider_message": msg,
                 "provider_usage": usage,
