@@ -624,6 +624,34 @@ def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | Non
 
 
 
+async def discover_routes(tenant_id: int, project_id: int, environment_id: int,
+                          key_digest: str, after: str | None) -> tuple[list[str], str | None, str | None]:
+    """Fetch one uncached page of explicitly callable route names for a scoped key."""
+    path = f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/routes"
+    params = {"key_sha256": key_digest}
+    if after:
+        params["after"] = after
+    try:
+        response = await _get_client().get(
+            f"{CONTROL_PLANE_URL}{path}", params=params,
+            headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
+        )
+        response.raise_for_status()
+        data = response.json()
+        _validate_scope(data, tenant_id, project_id, environment_id)
+        names = data.get("routes")
+        default = data.get("default_route")
+        cursor = data.get("next_after")
+        if (not isinstance(names, list) or len(names) > 100
+                or any(not isinstance(s, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", s) for s in names)
+                or (default is not None and not isinstance(default, str))
+                or (cursor is not None and (not names or cursor != names[-1] or cursor == after))):
+            raise ValueError("Invalid route discovery page")
+        return names, default, cursor
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RouteUnavailable("The route list is temporarily unavailable.") from exc
+
+
 async def resolve_route(tenant_id: int, name: str, *, project_id=None, environment_id=None, key_digest=None) -> dict:
     """Resolve the published revision on every call, so publish/pause is immediate.
 

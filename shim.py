@@ -2401,6 +2401,58 @@ def _attempt_summary(trace: dict) -> str | None:
     return "; ".join(parts) or None
 
 
+_INPUT_REJECTION_KINDS = frozenset({"bad_request", "context_overflow"})
+# A 404 from a seller that cannot take this request (OpenRouter: "No endpoints
+# found that support image input", "... support tool use"; Bedrock: "Image input
+# isn't supported by this model") rejects the request, not the model. The reason
+# must say the request is unsupported AND name an input type or capability: a
+# regional restriction, or a model name that contains "vision", does not count.
+_UNSUPPORTED_REASON = re.compile(
+    r"no endpoints? found that (?:support|accept)"
+    r"|\b(?:does(?:n[\'\u2019]t| not)|do not|cannot|can[\'\u2019]t|will not|won[\'\u2019]t) (?:support|accept|process|handle)\b"
+    r"|\b(?:is|are)(?:n[\'\u2019]t| not) supported\b|\bnot supported\b|\bunsupported\b", re.I)
+_CAPABILITY = re.compile(
+    r"(?<![\w-])(?:images?|audio|video|pdfs?|files?|documents?|attachments?|input|inputs|modalit(?:y|ies)|multimodal"
+    r"|vision|tools?|function[ _]calling|functions?|structured outputs?|json[ _]schema|response[ _]format"
+    r"|reasoning)(?![\w-])", re.I)
+
+
+def _rejects_request(attempt: dict) -> bool:
+    kind = attempt.get("error_kind")
+    if kind in _INPUT_REJECTION_KINDS:
+        return True
+    if kind != "model_unavailable":
+        return False
+    message = str(attempt.get("error_message") or "")
+    return bool(_UNSUPPORTED_REASON.search(message) and _CAPABILITY.search(message))
+
+
+def _exhausted_kind(trace: dict, last_kind: str) -> str:
+    """The failure class of an exhausted request, from every attempt.
+
+    The last attempt alone is arbitrary: the same request answered 400 or 504
+    depending on which candidate happened to be tried last. A single attempt
+    keeps its own kind (the existing mapping). With several attempts:
+    1. every attempt rejected the request itself (a timeout carries no verdict
+       on the request, so it does not break this) -> bad_request;
+    2. else any rate_limit, then any timeout;
+    3. else server_error (502), whatever the order of the attempts.
+    """
+    attempts = [e for e in (trace or {}).get("decision_path") or []
+                if isinstance(e, dict) and e.get("event") == "attempted" and e.get("error_kind")]
+    if len(attempts) < 2:
+        return last_kind
+    kinds = [e["error_kind"] for e in attempts]
+    if any(_rejects_request(e) for e in attempts) and all(
+            _rejects_request(e) or e["error_kind"] == "timeout" for e in attempts):
+        return "bad_request"
+    if "rate_limit" in kinds:
+        return "rate_limit"
+    if "timeout" in kinds:
+        return "timeout"
+    return "server_error"
+
+
 def _openai_error_from_router(result: dict) -> JSONResponse:
     error_kind = str(result.get("error") or "unknown")
 
@@ -2409,6 +2461,11 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
     # candidates. Normalize to the bare kind before mapping so both forms map
     # the same way (e.g. an aborting bad_request → 400, not 502).
     kind = error_kind[len("exhausted: "):] if error_kind.startswith("exhausted: ") else error_kind
+    trace = result.get("trace") or {}
+    if error_kind.startswith("exhausted: "):
+        derived = _exhausted_kind(trace, kind)
+        if derived != kind:
+            kind, error_kind = derived, f"exhausted: {derived}"
 
     if "not initialized" in error_kind:
         status = 500
@@ -2434,7 +2491,6 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
     # Surface the per-attempt detail: append a provider-by-provider summary to
     # the message and ship the full trace in x_router (same field the ingress
     # proxy already extracts and the dashboard stores as decision_trace).
-    trace = result.get("trace") or {}
     summary = _attempt_summary(trace)
     if summary:
         message = f"{message} — {summary}"
