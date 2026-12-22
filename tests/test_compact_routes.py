@@ -107,6 +107,23 @@ def test_a_failed_summary_is_recorded_as_an_error(monkeypatch, calls_log):
     assert [args[4] for args in outcomes] == ["upstream_error"]
 
 
+def test_an_empty_paid_summary_is_recorded_as_a_failed_seal(monkeypatch, calls_log):
+    require_host_store()
+    outcomes = []
+    monkeypatch.setattr(host_store, "insert_route_outcome_async", lambda *args: outcomes.append(args))
+    _saas(monkeypatch, limits=BUDGET, upstream=reply(
+        compacted=False, x_router={"provider": "p", "cost_usd": .02,
+                                   "error": "empty_summary: finish_reason=length"}))
+    assert post().status_code == 200
+    call = calls_log[-1]
+    assert call["error_type"] == "router_error"
+    assert call["error_code"].startswith("empty_summary")
+    assert call["cost_usd"] > 0
+    assert float(_budget()["spent_usd"]) == pytest.approx(.02)
+    assert _live_reservations() == 0
+    assert [args[4] for args in outcomes] == ["other"]
+
+
 def test_an_empty_summary_of_unknown_cost_keeps_the_reservation(monkeypatch):
     require_host_store()
     _saas(monkeypatch, limits=BUDGET, upstream=reply(
