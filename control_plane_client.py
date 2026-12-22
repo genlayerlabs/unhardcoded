@@ -624,9 +624,34 @@ def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | Non
 
 
 
+_ROUTE_MODALITIES = ("text", "image")
+
+
+def _parse_route_modalities(raw, names: list[str]) -> dict[str, list[str]]:
+    """Validate the per-route modalities of one discovery page (at most one
+    entry per listed route, so bounded by the page size)."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not set(raw) <= set(names):
+        raise ValueError("Invalid route modalities")
+    parsed = {}
+    for name, modalities in raw.items():
+        if (not isinstance(modalities, list) or "text" not in modalities
+                or len(set(modalities)) != len(modalities)
+                or not set(modalities) <= set(_ROUTE_MODALITIES)):
+            raise ValueError("Invalid route modalities")
+        parsed[name] = [m for m in _ROUTE_MODALITIES if m in modalities]
+    return parsed
+
+
 async def discover_routes(tenant_id: int, project_id: int, environment_id: int,
-                          key_digest: str, after: str | None) -> tuple[list[str], str | None, str | None]:
-    """Fetch one uncached page of explicitly callable route names for a scoped key."""
+                          key_digest: str, after: str | None
+                          ) -> tuple[list[str], str | None, str | None, dict[str, list[str]]]:
+    """Fetch one uncached page of explicitly callable route names for a scoped key.
+
+    The fourth item maps a route name to its input modalities (`["text"]` or
+    `["text", "image"]`): the union over the candidates the route's policy
+    currently ranks. A route the page does not mention accepts text only."""
     path = f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/routes"
     params = {"key_sha256": key_digest}
     if after:
@@ -647,7 +672,7 @@ async def discover_routes(tenant_id: int, project_id: int, environment_id: int,
                 or (default is not None and not isinstance(default, str))
                 or (cursor is not None and (not names or cursor != names[-1] or cursor == after))):
             raise ValueError("Invalid route discovery page")
-        return names, default, cursor
+        return names, default, cursor, _parse_route_modalities(data.get("input_modalities"), names)
     except (httpx.HTTPError, ValueError) as exc:
         raise RouteUnavailable("The route list is temporarily unavailable.") from exc
 

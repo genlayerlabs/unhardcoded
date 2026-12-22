@@ -723,6 +723,30 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         info = host.info()
         return {"ok": True, "initialized": info.get("initialized", False)}
 
+    _PROFILE_VISION_TTL_S = 30.0
+    _profile_vision: dict = {"at": None, "names": frozenset(), "key": None}
+
+    def _vision_profiles(host, profile_names) -> frozenset:
+        """Profiles that can serve an image: the same vision-filtered rank a real
+        request runs, so the listing agrees with routing. Cached for a short
+        time and bounded by the number of configured profiles; a stale or empty
+        cache only under-reports, and each replica keeps its own."""
+        now = time.monotonic()
+        key = tuple(profile_names)
+        cache = _profile_vision
+        if cache["at"] is not None and cache["key"] == key and now - cache["at"] < _PROFILE_VISION_TTL_S:
+            return cache["names"]
+        names = set()
+        for name in key:
+            try:
+                ranked, _ = host.rank({"profile": name, "requirements": {"needs": ["vision"]}})
+            except Exception:
+                continue
+            if ranked:
+                names.add(name)
+        cache.update(at=now, key=key, names=frozenset(names))
+        return cache["names"]
+
     @app.get("/v1/models")
     def list_models(type: str | None = None):
         import sources as _sources
@@ -756,13 +780,17 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             for row in (sstate.get('book') or {}).get('rows') or []:
                 if (row.get('capabilities') or {}).get('supports_vision') and row.get('model_family'):
                     vision_families.add(row['model_family'])
+        vision_profiles = _vision_profiles(host, info.get('profile_names') or [])
         data = []
         for model_id in ids:
             family = model_id.removeprefix('family:')
             category = 'decision' if family in decision_families or known_decision_model(family) else 'text'
             if type in ('decision', 'decisions') and category != 'decision' or type == 'text' and category != 'text':
                 continue
-            modalities = ['text', 'image'] if model_id.startswith('family:') and family in vision_families else ['text']
+            if model_id.startswith('profile:'):
+                modalities = ['text', 'image'] if model_id.removeprefix('profile:') in vision_profiles else ['text']
+            else:
+                modalities = ['text', 'image'] if family in vision_families else ['text']
             data.append({'id': model_id, 'object': 'model', 'type': category,
                          'category': 'Decision models' if category == 'decision' else 'Text models',
                          'input_modalities': modalities})
