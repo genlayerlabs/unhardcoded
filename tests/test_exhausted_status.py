@@ -73,6 +73,38 @@ def test_model_unavailable_for_another_reason_is_not_a_rejection_of_the_input():
     assert status == 502
 
 
+def test_a_lone_unsupported_input_keeps_the_existing_mapping():
+    status, error = _failure([IMAGE_UNAVAILABLE])
+    assert status == 502 and error["code"] == "exhausted: model_unavailable"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(
+    [("context_overflow", 400, "too long"), IMAGE_UNAVAILABLE])))
+def test_mixed_rejections_are_one_bad_request(order):
+    status, error = _failure(order)
+    assert status == 400 and error["code"] == "exhausted: bad_request"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([SERVER_ERROR, ("auth_error", 401, "no")])))
+def test_the_fallback_does_not_depend_on_the_last_attempt(order):
+    status, error = _failure(order)
+    assert status == 502 and error["code"] == "exhausted: server_error"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(
+    [("model_unavailable", 404, "Model vision-v2 not found"), TIMEOUT])))
+def test_a_model_name_is_not_an_input_restriction(order):
+    status, error = _failure(order)
+    assert status == 504 and error["code"] == "exhausted: timeout"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(
+    [("model_unavailable", 404, "No endpoints found that support tool use"), BAD_REQUEST])))
+def test_other_unsupported_capabilities_are_rejections(order):
+    status, error = _failure(order)
+    assert status == 400 and error["code"] == "exhausted: bad_request"
+
+
 @pytest.mark.parametrize("kind,status", [
     ("bad_request", 400), ("context_overflow", 400), ("timeout", 504), ("rate_limit", 429),
     ("auth_error", 401), ("server_error", 502), ("network_error", 502),
