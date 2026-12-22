@@ -228,3 +228,20 @@ def test_responses_image_with_only_a_file_id_is_refused_before_dispatch(host):
     items = [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "file_id": "f"}]}]
     assert responses_client(host, calls).post("/v1/responses", json={"input": items}).status_code == 400
     assert calls == []
+
+
+# ---- 3. profile entries on GET /v1/models list what the profile serves -------
+
+def listed(host):
+    data = TestClient(create_app(host)).get("/v1/models").json()["data"]
+    return {m["id"]: m for m in data}
+
+
+def test_mixed_profile_lists_image_input(host):
+    # `blind` ranks first, but the profile can serve an image through `seer`.
+    assert listed(host)["profile:default"]["input_modalities"] == ["text", "image"]
+
+
+def test_text_only_profile_lists_text_only(tmp_path):
+    host = build_host(tmp_path, config().replace("supports_vision=true", "supports_vision=false"))
+    assert listed(host)["profile:default"]["input_modalities"] == ["text"]
