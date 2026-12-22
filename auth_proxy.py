@@ -5291,7 +5291,7 @@ def _input_bytes(payload: dict) -> int:
     field names included. Only the media fields of a message's media part are left out."""
     try:
         converted = input_to_messages(payload.get("input"), payload.get("instructions"))
-    except (TypeError, AttributeError):  # a chat request can carry anything there
+    except (TypeError, AttributeError, ValueError):  # a chat request can carry anything there; the shim refuses bad input
         converted = None
     messages = [payload.get("messages"), converted]
     pending = [(item, False, None) for item in messages]
