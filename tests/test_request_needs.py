@@ -284,3 +284,72 @@ def test_profile_vision_refreshes_in_the_background(host, monkeypatch):
         assert len(calls) > started  # expired values are refreshed by the poller
         data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
         assert data["profile:default"]["input_modalities"] == ["text", "image"]
+
+
+def test_refresh_database_wait_does_not_stall_requests(host, monkeypatch):
+    """The refresh reads the database in a worker thread and ranks from that
+    snapshot, so a slow store never delays a request being served."""
+    import threading
+    import time
+    import shim
+    from sources import openrouter
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    slow, started, seen = threading.Event(), threading.Event(), []
+    real_rank = host.rank
+
+    def stats():
+        if slow.is_set():
+            started.set()
+            time.sleep(0.6)
+        return {"snapshot": True}
+
+    def ranking(contract):
+        seen.append(openrouter.ROUTE_STATS_SNAPSHOT.get())
+        return real_rank(contract)
+
+    monkeypatch.setattr(shim.host_store, "route_stats", stats)
+    monkeypatch.setattr(host, "rank", ranking)
+    with TestClient(create_app(host)) as client:
+        slow.set()
+        assert started.wait(3)  # a refresh is now waiting on the store
+        begun = time.monotonic()
+        assert client.get("/v1/models").status_code == 200
+        assert time.monotonic() - begun < 0.3
+    assert {"snapshot": True} in seen  # ranked from the prefetched stats, not a fresh query
+
+
+def test_failed_refresh_keeps_known_image_support(host, monkeypatch):
+    import time
+    import shim
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    real_rank, mode, calls = host.rank, {"v": "real"}, []
+
+    def ranking(contract):
+        calls.append(mode["v"])
+        if mode["v"] == "raise":
+            raise RuntimeError("transient")
+        if mode["v"] == "empty":
+            return [], []
+        return real_rank(contract)
+
+    monkeypatch.setattr(host, "rank", ranking)
+
+    def wait_for(kind):
+        mark = len(calls)
+        deadline = time.monotonic() + 3
+        while kind not in calls[mark:] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.15)  # let that refresh publish
+
+    def profile(client):
+        data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+        return data["profile:default"]["input_modalities"]
+
+    with TestClient(create_app(host)) as client:
+        assert profile(client) == ["text", "image"]
+        mode["v"] = "raise"
+        wait_for("raise")
+        assert profile(client) == ["text", "image"]  # a failed rank forgets nothing
+        mode["v"] = "empty"
+        wait_for("empty")
+        assert profile(client) == ["text"]  # a successful empty rank does
