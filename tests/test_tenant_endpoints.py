@@ -253,6 +253,16 @@ async def test_endpoint_private_origin_is_never_contacted(base):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("label, shown", [("Team GPU", "Team GPU"), ("", "A B"), (7, "A B"), ("x" * 101, "A B")])
+async def test_label_names_the_endpoint_without_changing_its_identity(base, service, label, shown):
+    host = child(base, label=label)
+    await prepare(host)
+    assert PID in host._tenant_allowed
+    assert [c["label"] for c in choices(host)] == [f"model-v1 · {shown}"]
+    assert [g["label"] for g in connections(host) if PID in g["providers"]] == [shown]
+
+
+@pytest.mark.asyncio
 async def test_real_ranked_rates_and_reported_cost(base, service):
     from saas_routes import ScopedHost, preview
     from shim import _build_x_router

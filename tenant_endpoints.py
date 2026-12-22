@@ -72,11 +72,15 @@ def configure(catalog, env, connections):
             continue
         if url.scheme != "https" or not url.host or url.userinfo or "?" in base or "#" in base:
             continue
+        label = config.get("label")
+        if not (isinstance(label, str) and label.strip() and label.isprintable() and len(label) <= 100):
+            label = name
         key = pid.upper() + "_TOKEN"
         env[key] = token
         providers[pid] = dict(discovery="marketplace", discovery_id=pid, tier="marketplace",
                               api_kind=GROUP, base_url=str(url).rstrip("/"), auth_env=key,
-                              endpoint_name=name, market_price_cap=dict(input=1000, output=1000))
+                              endpoint_name=name, endpoint_label=label,
+                              market_price_cap=dict(input=1000, output=1000))
         allowed.add(pid)
     return allowed
 

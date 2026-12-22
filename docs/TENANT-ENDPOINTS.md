@@ -2,8 +2,10 @@
 
 The tenant provider environment can supply up to eight named connections in
 `connections.openai_compatible`. Each name maps to a base URL including the
-API version, a bearer token, and a pricing source. For example, a control
-plane can build the following object using its saved credentials.
+API version, a bearer token, and a pricing source. An optional `label`
+(printable, up to 100 characters) names the endpoint in listings and route
+previews instead of its name; changing it keeps the provider ID. For example,
+a control plane can build the following object using its saved credentials.
 
 ```python
 connections = {
