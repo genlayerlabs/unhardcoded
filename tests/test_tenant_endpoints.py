@@ -641,3 +641,39 @@ async def test_litellm_timeout_cancels_the_unfinished_request(base, monkeypatch)
     host = child(base, pricing="litellm")
     await prepare(host)
     assert cancelled == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", ["info", "models"])
+@pytest.mark.parametrize("delay", [0, 0.1])
+async def test_litellm_revocation_beats_a_stalled_listing_and_the_deadline(base, monkeypatch, revoked, delay):
+    state = {"stall": False}
+    cancelled = []
+
+    async def guarded(self, request):
+        is_info = request.url.path.endswith("/model/info")
+        if state["stall"]:
+            if is_info == (revoked == "info"):
+                await asyncio.sleep(delay)
+                return httpx.Response(403, json={})
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+        if is_info:
+            return httpx.Response(200, json={"data": [info("vendor/Model_V1")]})
+        return httpx.Response(200, json={"data": [{"id": "vendor/Model_V1"}]})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    real = asyncio.wait_for
+    monkeypatch.setattr(endpoints.asyncio, "wait_for", lambda coro, timeout: real(coro, 1))
+    host = child(base, pricing="litellm")
+    await prepare(host)
+    assert len(choices(host)) == 1
+    state["stall"] = True
+    for snap in endpoints._cache.values():
+        snap.refresh = 0
+    await prepare(host)
+    assert choices(host) == []
+    assert cancelled == [True]

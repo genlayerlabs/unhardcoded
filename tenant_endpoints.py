@@ -233,18 +233,36 @@ async def reference_prices(catalog):
     return index
 
 
+def revoked(exc):
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
+
+
+async def both(first, second):
+    """Await both requests. A 401/403 ends the wait at once, whatever the other is
+    doing: the unfinished request is cancelled and awaited. Otherwise the first
+    failure is raised after both have finished."""
+    tasks = [asyncio.ensure_future(first), asyncio.ensure_future(second)]
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.cancelled() and revoked(task.exception()):
+                    raise task.exception()
+        for task in tasks:
+            if task.exception():
+                raise task.exception()
+        return [task.result() for task in tasks]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def discover(provider, env, config, catalog, previous):
     source = config.get("pricing", "together")
     if source == "litellm":
-        # Account for both requests: the first failure must not hide a revocation.
-        rows, info = await asyncio.gather(
-            models(provider, env), listing(provider, env, "/model/info"), return_exceptions=True)
-        failures = [r for r in (rows, info) if isinstance(r, BaseException)]
-        for failure in failures:
-            if isinstance(failure, httpx.HTTPStatusError) and failure.response.status_code in (401, 403):
-                raise failure
-        if failures:
-            raise failures[0]
+        rows, info = await both(models(provider, env), listing(provider, env, "/model/info"))
         infos = litellm_infos([r for r in info if isinstance(r, dict)])
         rows = [{**r, "model_info": infos.get(r["id"]),
                  "context_length": (infos.get(r["id"]) or {}).get("max_input_tokens")} for r in rows]
