@@ -636,7 +636,10 @@ def _parse_route_modalities(raw, names: list[str]) -> dict[str, list[str]]:
         raise ValueError("Invalid route modalities")
     parsed = {}
     for name, modalities in raw.items():
-        if (not isinstance(modalities, list) or "text" not in modalities
+        if (not isinstance(modalities, list)
+                or "text" not in modalities
+                or len(modalities) > len(_ROUTE_MODALITIES)
+                or any(not isinstance(m, str) for m in modalities)
                 or len(set(modalities)) != len(modalities)
                 or not set(modalities) <= set(_ROUTE_MODALITIES)):
             raise ValueError("Invalid route modalities")

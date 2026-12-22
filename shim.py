@@ -58,6 +58,7 @@ from policy_templates import (
 
 _log = logging.getLogger("unhardcoded.shim")
 _PROVIDER_RELAY_REFRESH_S = 5
+_PROFILE_VISION_REFRESH_S = 30
 
 
 def _valid_relay_url(value: Any) -> bool:
@@ -368,10 +369,40 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             await asyncio.sleep(_PROVIDER_RELAY_REFRESH_S)
             await refresh_provider_relays()
 
+    # Which profiles can serve an image is found by the same vision-filtered
+    # rank a request runs, which may read the database. So it is refreshed here,
+    # off the request path, and GET /v1/models only reads the result: a cold or
+    # stale value under-reports (text only), it never blocks. Bounded by the
+    # number of configured profiles; each replica keeps its own copy.
+    profile_vision = {"names": frozenset()}
+
+    async def refresh_profile_vision():
+        names = set()
+        try:
+            for name in host.info().get("profile_names") or []:
+                await asyncio.sleep(0)
+                try:
+                    ranked, _ = host.rank({"profile": name, "requirements": {"needs": ["vision"]}})
+                except Exception:
+                    continue
+                if ranked:
+                    names.add(name)
+        except Exception as exc:
+            _log.warning("profile vision refresh failed (%s)", type(exc).__name__)
+            return
+        profile_vision["names"] = frozenset(names)
+
+    async def poll_profile_vision():
+        while True:
+            await asyncio.sleep(_PROFILE_VISION_REFRESH_S)
+            await refresh_profile_vision()
+
     @asynccontextmanager
     async def lifespan(_app):
         await refresh_provider_relays()
-        tasks = [asyncio.create_task(poll_provider_relays())]
+        await refresh_profile_vision()
+        tasks = [asyncio.create_task(poll_provider_relays()),
+                 asyncio.create_task(poll_profile_vision())]
         if facts is not None:
             tasks.append(asyncio.create_task(facts.run()))
         try:
@@ -723,30 +754,6 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         info = host.info()
         return {"ok": True, "initialized": info.get("initialized", False)}
 
-    _PROFILE_VISION_TTL_S = 30.0
-    _profile_vision: dict = {"at": None, "names": frozenset(), "key": None}
-
-    def _vision_profiles(host, profile_names) -> frozenset:
-        """Profiles that can serve an image: the same vision-filtered rank a real
-        request runs, so the listing agrees with routing. Cached for a short
-        time and bounded by the number of configured profiles; a stale or empty
-        cache only under-reports, and each replica keeps its own."""
-        now = time.monotonic()
-        key = tuple(profile_names)
-        cache = _profile_vision
-        if cache["at"] is not None and cache["key"] == key and now - cache["at"] < _PROFILE_VISION_TTL_S:
-            return cache["names"]
-        names = set()
-        for name in key:
-            try:
-                ranked, _ = host.rank({"profile": name, "requirements": {"needs": ["vision"]}})
-            except Exception:
-                continue
-            if ranked:
-                names.add(name)
-        cache.update(at=now, key=key, names=frozenset(names))
-        return cache["names"]
-
     @app.get("/v1/models")
     def list_models(type: str | None = None):
         import sources as _sources
@@ -780,7 +787,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             for row in (sstate.get('book') or {}).get('rows') or []:
                 if (row.get('capabilities') or {}).get('supports_vision') and row.get('model_family'):
                     vision_families.add(row['model_family'])
-        vision_profiles = _vision_profiles(host, info.get('profile_names') or [])
+        vision_profiles = profile_vision["names"]
         data = []
         for model_id in ids:
             family = model_id.removeprefix('family:')

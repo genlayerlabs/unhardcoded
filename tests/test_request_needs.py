@@ -233,8 +233,9 @@ def test_responses_image_with_only_a_file_id_is_refused_before_dispatch(host):
 # ---- 3. profile entries on GET /v1/models list what the profile serves -------
 
 def listed(host):
-    data = TestClient(create_app(host)).get("/v1/models").json()["data"]
-    return {m["id"]: m for m in data}
+    # the context manager runs the lifespan, which refreshes profile vision
+    with TestClient(create_app(host)) as client:
+        return {m["id"]: m for m in client.get("/v1/models").json()["data"]}
 
 
 def test_mixed_profile_lists_image_input(host):
@@ -245,3 +246,41 @@ def test_mixed_profile_lists_image_input(host):
 def test_text_only_profile_lists_text_only(tmp_path):
     host = build_host(tmp_path, config().replace("supports_vision=true", "supports_vision=false"))
     assert listed(host)["profile:default"]["input_modalities"] == ["text"]
+
+
+def test_listing_never_ranks_on_the_request_path(host, monkeypatch):
+    """Cold, warm and expired: the listing only reads what the background
+    refresh stored, so it makes no rank call (and no database read behind one)."""
+    import shim
+    real_rank, ranks = host.rank, []
+
+    def counting_rank(contract):
+        ranks.append(contract)
+        return real_rank(contract)
+
+    monkeypatch.setattr(host, "rank", counting_rank)
+    client = TestClient(create_app(host))  # no lifespan: nothing refreshed yet
+    cold = client.get("/v1/models").json()["data"]
+    assert ranks == []
+    assert next(m for m in cold if m["id"] == "profile:default")["input_modalities"] == ["text"]
+    for _ in range(3):
+        client.get("/v1/models")
+    assert ranks == []
+
+
+def test_profile_vision_refreshes_in_the_background(host, monkeypatch):
+    import shim
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    calls = []
+    real_rank = host.rank
+    monkeypatch.setattr(host, "rank", lambda c: (calls.append(c), real_rank(c))[1])
+    import time
+    with TestClient(create_app(host)) as client:
+        started = len(calls)
+        assert started >= 1  # the lifespan primed it before serving
+        deadline = time.monotonic() + 3
+        while len(calls) == started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(calls) > started  # expired values are refreshed by the poller
+        data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+        assert data["profile:default"]["input_modalities"] == ["text", "image"]

@@ -165,7 +165,9 @@ def test_model_list_route_modalities_are_the_bridges_union(model_list):
 
 @pytest.mark.parametrize("bad", [
     {"assistant": "image"}, {"assistant": ["image"]}, {"assistant": ["text", "smell"]},
-    {"assistant": ["text", "text"]}, {"other": ["text"]}, ["text"]])
+    {"assistant": ["text", "text"]},
+    {"assistant": ["text", []]}, {"assistant": ["text", {}]}, {"assistant": [[], "text"]},
+    {"assistant": ["text", "image", "text", "image"]}, {"other": ["text"]}, ["text"]])
 def test_model_list_rejects_invalid_modalities(model_list, bad):
     client, page, _ = model_list
     page.update(input_modalities=bad)
