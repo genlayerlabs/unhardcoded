@@ -747,14 +747,25 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             for row in (sstate.get('book') or {}).get('rows', []):
                 if row.get('category') == 'decision':
                     decision_families.add(row['model_family'])
+        # Image input is a family-level fact: a curated family capability or any
+        # live offer declaring supports_vision makes the family read images.
+        # Built from data already in memory; no I/O per request.
+        vision_families = {f for f, m in (host.catalog().get('models') or {}).items()
+                           if (m.get('capabilities') or {}).get('supports_vision')}
+        for sstate in _sources.SOURCE_STATE.values():
+            for row in (sstate.get('book') or {}).get('rows') or []:
+                if (row.get('capabilities') or {}).get('supports_vision') and row.get('model_family'):
+                    vision_families.add(row['model_family'])
         data = []
         for model_id in ids:
             family = model_id.removeprefix('family:')
             category = 'decision' if family in decision_families or known_decision_model(family) else 'text'
             if type in ('decision', 'decisions') and category != 'decision' or type == 'text' and category != 'text':
                 continue
+            modalities = ['text', 'image'] if model_id.startswith('family:') and family in vision_families else ['text']
             data.append({'id': model_id, 'object': 'model', 'type': category,
-                         'category': 'Decision models' if category == 'decision' else 'Text models'})
+                         'category': 'Decision models' if category == 'decision' else 'Text models',
+                         'input_modalities': modalities})
         return {"object": "list", "data": data}
 
     @app.get("/x/runtime")
