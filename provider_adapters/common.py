@@ -1,6 +1,8 @@
 """Shared provider-adapter primitives."""
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import asyncio
 import time
@@ -58,6 +60,97 @@ def text_from_content(content: Any) -> str:
             if isinstance(part, dict) and part.get("type") in (None, "text")
         )
     return ""
+
+
+class ImageError(Exception):
+    """An image part that cannot be sent to this provider. Raised while the
+    request is built, so the attempt fails before any provider call."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(f"{reason}: {message}")
+        self.reason = reason
+
+
+def image_error(exc: ImageError) -> dict:
+    """The failed attempt for an ImageError: `bad_request`, which the retry
+    policy sends to the next candidate, with the reason in the message."""
+    return err("bad_request", 0, 0, str(exc))
+
+
+_IMAGE_MEDIA_TYPES = {
+    "image/png": "png",
+    "image/jpeg": "jpeg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+
+
+def _image_url(part: dict) -> str:
+    value = part.get("image_url")
+    if isinstance(value, dict):
+        value = value.get("url")
+    return value if isinstance(value, str) else ""
+
+
+def _is_image_part(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") == "image_url"
+
+
+def has_image(content: Any) -> bool:
+    return isinstance(content, list) and any(_is_image_part(p) for p in content)
+
+
+def reject_images(content: Any, role: Any) -> None:
+    """System, assistant and tool messages carry text only: an image there
+    would be dropped by `text_from_content`, so fail instead."""
+    if has_image(content):
+        raise ImageError("image_not_supported_in_role",
+                         f"image parts are only supported in user messages, not {role!r}")
+
+
+def content_blocks(content: Any, *, allow_remote_url: bool = False) -> list[dict]:
+    """A user message's parts in order: ``{"text": str}``,
+    ``{"media_type": "image/png", "format": "png", "data": <base64>}`` for a
+    `data:` URL, or ``{"url": str}`` for a remote http(s) URL when the provider
+    takes one. Never fetches a URL. Raises ImageError for anything else."""
+    blocks: list[dict] = []
+    for part in content if isinstance(content, list) else []:
+        if _is_image_part(part):
+            blocks.append(_image_block(_image_url(part), allow_remote_url))
+        elif isinstance(part, dict) and part.get("type") in (None, "text"):
+            if part.get("text"):
+                blocks.append({"text": part["text"]})
+    return blocks
+
+
+def _image_block(url: str, allow_remote_url: bool) -> dict:
+    lowered = url.lower()
+    if lowered.startswith(("http://", "https://")):
+        if allow_remote_url:
+            return {"url": url}
+        raise ImageError("image_url_not_supported",
+                         "this provider does not accept remote image URLs; send a base64 data URL")
+    if not lowered.startswith("data:"):
+        if not url:
+            raise ImageError("invalid_image_data_url", "image part has no url")
+        raise ImageError("image_url_not_supported",
+                         "only base64 data URLs and http(s) URLs are supported")
+    header, sep, data = url[5:].partition(",")
+    meta = [m.strip().lower() for m in header.split(";")]
+    if not sep or "base64" not in meta[1:]:
+        raise ImageError("invalid_image_data_url", "image data URL must be base64-encoded")
+    media_type = meta[0]
+    fmt = _IMAGE_MEDIA_TYPES.get(media_type)
+    if fmt is None:
+        raise ImageError("unsupported_image_media_type",
+                         f"image media type {media_type!r} is not one of png, jpeg, gif, webp")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise ImageError("invalid_image_data_url", "image data is not valid base64") from None
+    if not raw:
+        raise ImageError("invalid_image_data_url", "image data is empty")
+    return {"media_type": media_type, "format": fmt, "data": data, "bytes": raw}
 
 
 def json_args(arguments: Any) -> dict:

@@ -180,7 +180,9 @@ async def test_anthropic_remote_url_is_sent_as_url_source():
         _text("look"), _img(REMOTE))))
     assert r["ok"] is True
     content = client.requests[0]["json"]["messages"][0]["content"]
-    assert content[1] == {"type": "image", "source": {"type": "url", "url": REMOTE}}
+    # the rolling cache breakpoint lands on the last block, which is the image
+    assert {k: v for k, v in content[1].items() if k != "cache_control"} == {
+        "type": "image", "source": {"type": "url", "url": REMOTE}}
 
 
 @pytest.mark.asyncio
