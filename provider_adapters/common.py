@@ -463,7 +463,7 @@ def _peer_usage(usage):
     for key, value in usage.items():
         if isinstance(value, dict):
             value = _peer_usage(value)
-        if key in ("cost", "cost_details") or "tokens" in key and not (
+        if key in ("cost", "estimated_cost", "cost_details") or "tokens" in key and not (
                 isinstance(value, dict) or type(value) is int and 0 <= value <= MAX_PEER_TOKENS):
             continue
         clean[key] = value

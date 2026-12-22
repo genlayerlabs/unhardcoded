@@ -2,8 +2,10 @@
 
 The tenant provider environment can supply up to eight named connections in
 `connections.openai_compatible`. Each name maps to a base URL including the
-API version, a bearer token, and a pricing source. For example, a control
-plane can build the following object using its saved credentials.
+API version, a bearer token, and a pricing source. An optional `label`
+(printable, up to 100 characters) names the endpoint in listings and route
+previews instead of its name; changing it keeps the provider ID. For example,
+a control plane can build the following object using its saved credentials.
 
 ```python
 connections = {
@@ -68,6 +70,13 @@ the denial set. A cold replica or restart can also retry a denied model.
   or an OpenAI `data` array with `pricing.input` and `pricing.output` in USD per million
   tokens. Models need no OpenRouter match. Register additional readers in
   `tenant_endpoints.PRICE_SOURCES`.
+- DeepInfra mode (`"pricing": "deepinfra"`, base URL
+  `https://api.deepinfra.com/v1/openai`) reads chat-tagged rows of the
+  OpenAI `data` array. It takes `metadata.pricing.input_tokens` and
+  `output_tokens` in USD per million tokens, less the promotional
+  `metadata.discount` fraction. The context window comes from
+  `metadata.context_length`. Rows without both rates, such as embedding
+  and image models, are skipped.
 - Strict coefficient mode (`"pricing": "openrouter"`) multiplies both public
   OpenRouter rates by `multiplier` (positive, default 1). Matching removes the
   vendor path, trims whitespace, folds case and replaces underscores with
@@ -86,6 +95,8 @@ the denial set. A cold replica or restart can also retry a denied model.
   A rejected listing credential clears the offers. Inference uses the original model ID.
 - With input and output token counts, `admission_cost_usd` records the cost
   at the admitted rates using the router's cached-token convention.
-  A valid numeric `usage.cost`, including zero, takes precedence for
-  `cost_usd`. In that case `cost_difference_usd` records reported minus
-  calculated cost. Existing shared reservation limits remain operator-owned.
+  The reported cost is `usage.cost`, or DeepInfra's `usage.estimated_cost`
+  when `usage.cost` is absent or null. A valid numeric reported cost,
+  including zero, takes precedence for `cost_usd`. In that case
+  `cost_difference_usd` records reported minus calculated cost. Existing
+  shared reservation limits remain operator-owned.

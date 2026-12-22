@@ -92,7 +92,7 @@ class ScopedHost:
 
 def _provider_label(host, pid):
     if pid in getattr(host, "_endpoint_snapshots", {}):
-        return host.config.providers[pid].endpoint_name
+        return host.config.providers[pid].endpoint_label
     return label(pid)
 
 

@@ -32,6 +32,12 @@ from provider_adapters.diagnostics import ProviderTiming, upstream_metadata
 Emit = Callable[[str], Awaitable[None]]
 
 
+def _reported_cost(usage: dict) -> Any:
+    # DeepInfra reports its charge as estimated_cost.
+    cost = usage.get("cost")
+    return usage.get("estimated_cost") if cost is None else cost
+
+
 def _has_reasoning_content(message: dict) -> bool:
     """Empty deltas and detail metadata alone are not generated output."""
     def nonblank(value):
@@ -844,7 +850,7 @@ async def _stream_openai_compatible_impl(
                 "tokens_out": usage.get("completion_tokens"),
                 "tokens_total": usage.get("total_tokens"),
                 "tokens_cached": _cached_tokens(usage),
-                "cost_reported": usage.get("cost"),
+                "cost_reported": _reported_cost(usage),
                 "raw_model": raw_model,
                 "provider_message": provider_message,
                 "provider_usage": usage,
@@ -901,7 +907,7 @@ def _parse_openai_response(
                 "tokens_out": usage.get("completion_tokens"),
                 "tokens_total": usage.get("total_tokens"),
                 "tokens_cached": _cached_tokens(usage),
-                "cost_reported": usage.get("cost"),
+                "cost_reported": _reported_cost(usage),
                 "raw_model": data.get("model"),
                 "provider_message": msg,
                 "provider_usage": usage,

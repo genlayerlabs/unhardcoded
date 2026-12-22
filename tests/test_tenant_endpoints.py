@@ -253,6 +253,16 @@ async def test_endpoint_private_origin_is_never_contacted(base):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("label, shown", [("Team GPU", "Team GPU"), ("", "A B"), (7, "A B"), ("x" * 101, "A B")])
+async def test_label_names_the_endpoint_without_changing_its_identity(base, service, label, shown):
+    host = child(base, label=label)
+    await prepare(host)
+    assert PID in host._tenant_allowed
+    assert [c["label"] for c in choices(host)] == [f"model-v1 · {shown}"]
+    assert [g["label"] for g in connections(host) if PID in g["providers"]] == [shown]
+
+
+@pytest.mark.asyncio
 async def test_real_ranked_rates_and_reported_cost(base, service):
     from saas_routes import ScopedHost, preview
     from shim import _build_x_router
@@ -342,3 +352,73 @@ async def test_probe_uses_eligible_models_and_scaled_reference_rates(base, servi
     result = await connection_check._probe(base, 7, PID, {"connection_ref": "x"})
     assert result["model_count"] == 0 and result["reason"] == "unknown"
     assert len(service["calls"]) == 3  # No second chat request.
+
+
+DEEPINFRA = json.loads((ROOT / "tests/fixtures/deepinfra_models.json").read_text())
+
+
+@pytest.mark.asyncio
+async def test_deepinfra_listing_prices_chat_models_net_of_discount(base, service):
+    service["rows"] = DEEPINFRA
+    host = child(base, base_url="https://api.deepinfra.invalid/v1/openai", pricing="deepinfra")
+    await prepare(host)
+    rows = {r["family"]: (r["price_in"], r["price_out"]) for r in choices(host)}
+    assert rows == {"inkling-2-mini": (0.075, 0.3), "llama-3.3-70b-instruct-turbo": (0.1, 0.32),
+                    "deepseek-v4.1-flash": pytest.approx((0.14, 0.42))}
+    contexts = {o["wire_model_id"]: o["capabilities"]["context"] for o in host._tenant_offers[PID]}
+    assert contexts["meta-llama/Llama-3.3-70B-Instruct-Turbo"] == 131072
+
+
+@pytest.mark.parametrize("metadata,pair", [
+    ({"tags": ["chat"], "pricing": {"input_tokens": 1, "output_tokens": 4}, "discount": 0.25}, (0.75, 3)),
+    ({"tags": ["chat"], "pricing": {"input_tokens": 1, "output_tokens": 4}, "discount": 0}, (1, 4)),
+    ({"tags": ["chat"], "pricing": {"input_tokens": 1, "output_tokens": 0}}, (1, 0)),
+    *[({"tags": ["chat"], "pricing": {"input_tokens": 1, "output_tokens": 4}, "discount": d}, (1, 4))
+      for d in (1, 1.5, -0.1, "0.3", True, float("nan"))],
+    ({"tags": ["embed"], "pricing": {"input_tokens": 1, "output_tokens": 4}}, None),
+    ({"pricing": {"input_tokens": 1, "output_tokens": 4}}, None),
+    ({"tags": ["chat"], "pricing": {"input_tokens": 1}}, None),
+    ({"tags": ["chat"], "pricing": {"input_tokens": -1, "output_tokens": 4}}, None),
+    ({"tags": ["chat"], "pricing": None}, None),
+    (None, None),
+])
+def test_deepinfra_price_reader(metadata, pair):
+    assert endpoints.deepinfra({"id": "m", "metadata": metadata}) == pair
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage,cost", [
+    ({"estimated_cost": 0.000012}, 0.000012),
+    ({"estimated_cost": 0.000012, "cost": 0.00001}, 0.00001),
+    ({"estimated_cost": 0.000012, "cost": None}, 0.000012),
+])
+async def test_estimated_cost_is_reported_cost(base, service, monkeypatch, usage, cost):
+    from saas_routes import ScopedHost, preview
+    from shim import _build_x_router
+
+    usage = {"prompt_tokens": 10, "completion_tokens": 2, **usage}
+
+    async def guarded(self, request):
+        body = json.loads(request.content) if request.method == "POST" else {}
+        if request.method == "GET":
+            return httpx.Response(200, json=[MODEL])
+        if body.get("stream"):
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"yes"}}]}\n\n'
+                                  'data: ' + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                                         "usage": usage}) + '\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "yes"}}], "usage": usage})
+
+    monkeypatch.setattr(byo_http.PublicHTTPS, "handle_async_request", guarded)
+    host = child(base)
+    host.set_async_call_hook(make_async_call_provider(env_get=host._env.get))
+    await prepare(host)
+    route = preview(host, {"targets": [PID + "|model-v1"]})
+    result = await ScopedHost(host).execute_async({
+        "policy_ir": route["policy_ir"], "messages": [{"role": "user", "content": "Hi"}]})
+    meta = _build_x_router(result)
+    assert meta["cost_usd"] == cost
+    assert meta["admission_cost_usd"] == 0.000018
+    assert meta["cost_difference_usd"] == pytest.approx(cost - 0.000018)
+    req = host._pin_route({"provider_id": PID, "served_model_id": MODEL["id"]})
+    streamed = await stream_openai_compatible(req, AsyncMock(), env_get=host._env.get)
+    assert streamed["response"]["cost_reported"] == cost
