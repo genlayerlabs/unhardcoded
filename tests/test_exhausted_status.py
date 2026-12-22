@@ -131,6 +131,8 @@ def test_the_per_candidate_list_stays_in_the_message():
     ("Image input isn't supported by this model", 400, "exhausted: bad_request"),
     ("Image input isn\u2019t supported by this model", 400, "exhausted: bad_request"),
     ("Model vision-v2 is not supported", 504, "exhausted: timeout"),
+    ("Model gpt-4o-audio is not supported in this region", 504, "exhausted: timeout"),
+    ("Model v2-vision is not supported", 504, "exhausted: timeout"),
 ])
 @pytest.mark.parametrize("timeout_first", [True, False])
 def test_unsupported_reason_must_name_an_input_or_capability(message, status, code, timeout_first):

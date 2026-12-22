@@ -2408,7 +2408,7 @@ _UNSUPPORTED_REASON = re.compile(
     r"|\b(?:does(?:n[\'\u2019]t| not)|do not|cannot|can[\'\u2019]t|will not|won[\'\u2019]t) (?:support|accept|process|handle)\b"
     r"|\b(?:is|are)(?:n[\'\u2019]t| not) supported\b|\bnot supported\b|\bunsupported\b", re.I)
 _CAPABILITY = re.compile(
-    r"\b(?:images?|audio|video|pdfs?|files?|documents?|attachments?|input|inputs|modalit(?:y|ies)|multimodal"
+    r"(?<![\w-])(?:images?|audio|video|pdfs?|files?|documents?|attachments?|input|inputs|modalit(?:y|ies)|multimodal"
     r"|vision|tools?|function[ _]calling|functions?|structured outputs?|json[ _]schema|response[ _]format"
     r"|reasoning)(?![\w-])", re.I)
 
