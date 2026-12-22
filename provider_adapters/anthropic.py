@@ -9,8 +9,13 @@ from typing import Any, Callable
 from provider_adapters.common import (
     CACHE_CONTROL,
     AsyncCallProviderHook,
+    ImageError,
     StreamAcc,
     auth_token,
+    content_blocks,
+    has_image,
+    image_error,
+    reject_images,
     drive_http_sse,
     ignore_delta,
     json_args,
@@ -28,6 +33,8 @@ def _openai_messages_to_anthropic(
     for msg in messages or []:
         role = msg.get("role")
         text = text_from_content(msg.get("content"))
+        if role != "user":
+            reject_images(msg.get("content"), role)
         if role == "system":
             if text:
                 system_parts.append(text)
@@ -64,7 +71,17 @@ def _openai_messages_to_anthropic(
             else:
                 out.append({"role": "assistant", "content": blocks})
         elif role == "user":
-            if text:
+            if has_image(msg.get("content")):
+                out.append({"role": "user", "content": [
+                    {"type": "text", "text": b["text"]} if "text" in b else
+                    {"type": "image", "source": {"type": "url", "url": b["url"]}}
+                    if "url" in b else
+                    {"type": "image", "source": {
+                        "type": "base64", "media_type": b["media_type"],
+                        "data": b["data"]}}
+                    for b in content_blocks(msg.get("content"),
+                                            allow_remote_url=True)]})
+            elif text:
                 out.append({"role": "user", "content": text})
     return out, "\n\n".join(system_parts) if system_parts else None
 
@@ -191,7 +208,11 @@ async def stream_anthropic(
     token, error = auth_token(request, env_get or os.environ.get, "ANTHROPIC_API_KEY")
     if error is not None:
         return error
-    url, body, headers = _anthropic_request(request, token, dict(extra_headers or {}))
+    try:
+        url, body, headers = _anthropic_request(
+            request, token, dict(extra_headers or {}))
+    except ImageError as exc:
+        return image_error(exc)
     body["stream"] = True
     timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
     if client is None:
@@ -306,7 +327,10 @@ def make_anthropic_async_call_provider(
             return await stream_anthropic(
                 request, ignore_delta, env_get=_env_get, timeout_s=timeout_s,
                 extra_headers=_extra, client=client)
-        url, body, headers = _anthropic_request(request, token, _extra)
+        try:
+            url, body, headers = _anthropic_request(request, token, _extra)
+        except ImageError as exc:
+            return image_error(exc)
         timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
         t0 = time.monotonic()
         try:

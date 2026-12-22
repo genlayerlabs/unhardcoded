@@ -436,6 +436,36 @@ class RouteUnavailable(RuntimeError):
     pass
 
 
+_ROUTE_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+
+
+class RouteNotAllowed(RouteUnavailable):
+    """The route is live, but the calling key may not use it.
+
+    The control plane says so with a 403 whose body has `reason:
+    "route_not_allowed"` and, when the key is bound, `allowed_route` (the slug
+    of the one route it may call). Subclasses RouteUnavailable so an ingress
+    that does not know the difference still refuses the call."""
+
+    def __init__(self, allowed_route: str | None = None):
+        self.allowed_route = allowed_route
+        super().__init__(f"This key can call only route:{allowed_route}." if allowed_route
+                         else "This key may not use this route.")
+
+
+def _route_not_allowed(response) -> RouteNotAllowed | None:
+    if getattr(response, "status_code", None) != 403:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("reason") != "route_not_allowed":
+        return None
+    allowed = data.get("allowed_route")
+    return RouteNotAllowed(allowed if isinstance(allowed, str) and _ROUTE_SLUG_RE.fullmatch(allowed) else None)
+
+
 class CredentialsWithheld(RouteUnavailable):
     """The control plane explicitly refused the credential request."""
 
@@ -594,6 +624,34 @@ def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | Non
 
 
 
+async def discover_routes(tenant_id: int, project_id: int, environment_id: int,
+                          key_digest: str, after: str | None) -> tuple[list[str], str | None, str | None]:
+    """Fetch one uncached page of explicitly callable route names for a scoped key."""
+    path = f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/routes"
+    params = {"key_sha256": key_digest}
+    if after:
+        params["after"] = after
+    try:
+        response = await _get_client().get(
+            f"{CONTROL_PLANE_URL}{path}", params=params,
+            headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
+        )
+        response.raise_for_status()
+        data = response.json()
+        _validate_scope(data, tenant_id, project_id, environment_id)
+        names = data.get("routes")
+        default = data.get("default_route")
+        cursor = data.get("next_after")
+        if (not isinstance(names, list) or len(names) > 100
+                or any(not isinstance(s, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", s) for s in names)
+                or (default is not None and not isinstance(default, str))
+                or (cursor is not None and (not names or cursor != names[-1] or cursor == after))):
+            raise ValueError("Invalid route discovery page")
+        return names, default, cursor
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RouteUnavailable("The route list is temporarily unavailable.") from exc
+
+
 async def resolve_route(tenant_id: int, name: str, *, project_id=None, environment_id=None, key_digest=None) -> dict:
     """Resolve the published revision on every call, so publish/pause is immediate.
 
@@ -619,6 +677,9 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
                     "shared_allowance_settings": "1"} if scoped else None,
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
+        refused = _route_not_allowed(response)
+        if refused is not None:
+            raise refused
         response.raise_for_status()
         data = response.json()
         if scoped:
@@ -630,6 +691,8 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
             raise ValueError("invalid route contract")
         data["key"], data["limits"] = _parse_key_limits(data, scoped)
         return data
+    except RouteNotAllowed:
+        raise
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
         raise RouteUnavailable("This route is unavailable or has not been published.") from exc
 

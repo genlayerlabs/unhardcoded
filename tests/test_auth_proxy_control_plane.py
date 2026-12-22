@@ -113,6 +113,108 @@ def _post_chat(client, token: str, extra_headers: dict | None = None):
                        json={"model": "route:production", "messages": []})
 
 
+# ---- scoped model discovery --------------------------------------------------
+
+_MODEL_SCOPE = {"scope_version": 2, "tenant_id": 7, "project_id": 8, "environment_id": 9}
+
+
+@pytest.fixture
+def model_list(host_store_clean, monkeypatch):
+    monkeypatch.setattr(auth_proxy, "CONTROL_PLANE_CALLER_PREFIX", "local-")
+    cp = _cp(monkeypatch, [{**_MODEL_SCOPE, "active": True, "consumer": "acme"}])
+    upstream = _upstream(monkeypatch)
+    resolve = cp.get
+    page = {**_MODEL_SCOPE, "routes": ["assistant", "support"], "default_route": None, "next_after": None}
+    calls = []
+
+    async def get(url, params, headers):
+        if url.endswith("/keys/resolve"):
+            return await resolve(url, params, headers)
+        assert url == "http://cp.test/internal/tenants/7/projects/8/environments/9/routes"
+        assert headers["x-internal-secret"] == cpc.CONTROL_PLANE_INTERNAL_SECRET
+        assert params["key_sha256"] == hashlib.sha256(b"example").hexdigest()
+        calls.append(params.get("after"))
+        return httpx.Response(200, request=httpx.Request("GET", url), json=page)
+
+    monkeypatch.setattr(cp, "get", get)
+    client = TestClient(auth_proxy.app, headers={"Authorization": "Bearer example"})
+    yield client, page, calls
+    assert not upstream.requests
+
+
+def test_model_list_only_scoped_routes(model_list):
+    client, _, calls = model_list
+    response = client.get("/v1/models")
+    assert response.status_code == 200
+    assert response.json() == {"object": "list", "data": [
+        {"id": "route:assistant", "object": "model", "owned_by": "acme"},
+        {"id": "route:support", "object": "model", "owned_by": "acme"},
+    ]}
+    assert calls == [None]
+
+
+def test_model_list_bound_default(model_list):
+    client, page, _ = model_list
+    page.update(routes=["support"], default_route="support")
+    assert client.get("/v1/models").json() == {"object": "list", "data": [
+        {"id": "route:support", "object": "model", "owned_by": "acme", "default": True}]}
+
+
+def test_model_list_drops_paused_and_unpublished_routes(model_list):
+    client, page, calls = model_list
+    assert len(client.get("/v1/models").json()["data"]) == 2
+    # The bridge removes paused and unpublished routes, even while auth is cached.
+    page.update(routes=[])
+    assert client.get("/v1/models").json() == {"object": "list", "data": []}
+    assert calls == [None, None]
+
+
+@pytest.mark.parametrize("change", [{"environment_id": 10}, {"routes": ["provider/model"]}])
+def test_model_list_rejects_invalid_page(model_list, change):
+    client, page, _ = model_list
+    page.update(change)
+    assert client.get("/v1/models").status_code == 503
+
+
+def test_model_list_respects_local_route_restrictions(model_list, monkeypatch):
+    client, _, _ = model_list
+    monkeypatch.setattr(auth_proxy, "_consumer_meta", lambda caller: {
+        "status": "active", "allowed_routes": ["route:support"]})
+    assert client.get("/v1/models").json()["data"] == [
+        {"id": "route:support", "object": "model", "owned_by": "acme"}]
+
+
+def test_model_list_invalid_cursor_skips_discovery(model_list):
+    client, _, calls = model_list
+    assert client.get("/v1/models?after=provider/model").status_code == 400
+    assert calls == []
+
+
+def test_model_list_one_page_per_request(model_list):
+    client, page, calls = model_list
+    page.update(routes=["assistant"], next_after="assistant")
+    assert client.get("/v1/models").json()["next_after"] == "assistant"
+    page.update(routes=["support"], next_after=None)
+    assert client.get("/v1/models?after=assistant").json()["data"][0]["id"] == "route:support"
+    assert calls == [None, "assistant"]
+
+
+def test_model_list_legacy_snapshot(host_store_clean, monkeypatch):
+    monkeypatch.setattr(auth_proxy, "CALLER_KEYS", {"legacy": "local"})
+    upstream = _upstream(monkeypatch)
+    snapshot = {"object": "list", "data": [{"id": "provider/model", "object": "model", "owned_by": "provider"}]}
+
+    async def read(_self):
+        return json.dumps(snapshot).encode()
+
+    monkeypatch.setattr(_FakeUpstreamResp, "aread", read)
+    response = TestClient(auth_proxy.app).get("/v1/models", headers={"Authorization": "Bearer legacy"})
+    assert response.status_code == 200
+    assert response.json() == snapshot
+    assert upstream.requests[0]["method"] == "GET"
+
+
+
 # ---- key resolution ----------------------------------------------------------
 
 def test_feature_off_unknown_key_401_without_cp_call(monkeypatch):
@@ -575,3 +677,72 @@ def test_scoped_usage_report_records_published_no_candidates(monkeypatch, host_s
     assert client.get(path, params=params).status_code == 403
     assert client.get(path, params={**params, "project_id": 0}, headers=headers).status_code == 400
     assert client.get(path, params={**params, "since_ts": start + 1}, headers=headers).status_code == 400
+
+
+# ---- a key bound to one route (UNH-163) ---------------------------------------
+
+_BOUND_SCOPE = {'scope_version': 2, 'tenant_id': 7, 'project_id': 8, 'environment_id': 9}
+
+
+class _BoundKeyCP:
+    """Control plane for a key bound to route `compact`, as the real one answers.
+
+    `compact` and `gv-copy` are live; `paused` and anything else is a 404. A
+    live route other than the bound one is refused with 403 and a reason."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def get(self, url, params=None, headers=None):
+        if '/routes/' not in url:
+            return _FakeCPResp(200, {'active': True, 'consumer': 'bound-app', 'tenant_id': 7,
+                                     'project_id': 8, 'environment_id': 9, 'scope_version': 2})
+        slug = url.rsplit('/', 1)[1]
+        self.asked.append(slug)
+        request = httpx.Request('GET', url)
+        if slug == 'gv-copy':
+            return httpx.Response(403, request=request, json={
+                'error': 'This key is bound to another route',
+                'reason': 'route_not_allowed', 'allowed_route': 'compact'})
+        if slug not in {'compact', '__key_default__'}:
+            return httpx.Response(404, request=request, json={'error': 'not found'})
+        return httpx.Response(200, request=request, json={
+            **_BOUND_SCOPE, 'route': 'route:compact', 'revision': 2, 'policy_id': 'a' * 64,
+            'policy_ir': ['policy', ['top'], ['zero'], ['ordered'], ['id'], ['always', {'action': 'abort'}]],
+            'execution': {'timeout_ms': 8000, 'first_token_timeout_ms': 8000}})
+
+
+def _bound_key_post(monkeypatch, model):
+    require_host_store()
+    cp = _BoundKeyCP()
+    monkeypatch.setattr(cpc, '_client', cp)
+    upstream = _upstream(monkeypatch)
+    body = {'messages': []} if model is None else {'model': model, 'messages': []}
+    response = TestClient(auth_proxy.app).post(
+        '/v1/chat/completions', headers={'Authorization': 'Bearer bound-key'}, json=body)
+    return response, upstream, cp
+
+
+def test_bound_key_calling_another_live_route_is_403_naming_its_route(monkeypatch):
+    response, upstream, cp = _bound_key_post(monkeypatch, 'route:gv-copy')
+    assert cp.asked == ['gv-copy']
+    assert response.status_code == 403, response.text
+    error = response.json()['error']
+    assert error['code'] == 'caller_route_not_allowed' and error['type'] == 'auth_error'
+    assert 'route:compact' in error['message']
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize('model', ['route:compact', None, '', 'auto'])
+def test_bound_key_calling_its_own_route_or_no_model_is_served(monkeypatch, model):
+    response, upstream, _ = _bound_key_post(monkeypatch, model)
+    assert response.status_code == 200, response.text
+    assert json.loads(upstream.requests[0]['body'])['model'] == 'route:compact'
+
+
+@pytest.mark.parametrize('model', ['route:ghost', 'route:paused'])
+def test_bound_key_calling_an_unknown_or_paused_route_is_still_503(monkeypatch, model):
+    response, upstream, _ = _bound_key_post(monkeypatch, model)
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'route_unavailable'
+    assert upstream.requests == []

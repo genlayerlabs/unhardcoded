@@ -59,6 +59,20 @@ the connection behind each credential: `{"env:OPENAI_API_KEY": "12",
 `_` or `-`. The router returns them as `connection_ref` in the usage export.
 They only label usage, so the router ignores missing or malformed entries.
 
+## Scoped model discovery
+
+For version 2 keys, `GET /v1/models` lists explicitly callable routes. Each
+model has an `id` of `route:<slug>`, `object` of `model`, and `owned_by` set to
+the resolved consumer slug. A matching default also has `"default": true`.
+
+The ingress fetches one page from the scoped `.../routes` collection with
+`key_sha256` and an optional `after` cursor. The bridge returns the scope,
+up to 100 callable slugs in `routes`, a nullable `default_route` and a nullable
+`next_after`. It applies publication, pause, binding and alias rules. The
+ingress also applies local route restrictions. If the response includes
+`next_after`, pass it as `?after=<slug>` to continue, even on an empty page.
+Discovery results are never cached or supplemented with provider models.
+
 ## Rollout boundary
 
 This protocol is only one delivery block. The cloud must also enforce project
@@ -103,6 +117,33 @@ Cloud's production settings also reject plaintext router/ingress URLs. Existing
 operator-only deployments are unaffected because their control-plane integration
 is disabled. Existing HTTP control-plane deployments must configure HTTPS or
 explicitly opt into their existing insecure transport before adopting this release.
+
+## Refusing a key that may not use a route
+
+A scoped route lookup answers `403` with `"reason": "route_not_allowed"` when the
+route is live but the calling key may not use it. A key that is bound to one
+route names it in `allowed_route`:
+
+```json
+{"error": "This key is bound to another route",
+ "reason": "route_not_allowed", "allowed_route": "compact"}
+```
+
+The ingress turns that into `403 caller_route_not_allowed` (the same code as the
+per-caller route allow-list) with the message `This key can call only
+route:compact.`; nothing is retried by well-behaved clients. A route that does
+not exist or is paused, and any other failure of the lookup, stays `503
+route_unavailable`. `allowed_route` must be a route slug; anything else is
+dropped and the message does not name a route.
+
+Cost of a refusal, on top of the route lookup the ingress already makes (the
+lookup count is unchanged and the lookup stays uncached): the client reads the
+403 body, which is a small JSON object, and the ingress records the rejection in
+memory (one small event, a metrics counter and the stats counter under their
+locks, appended to the dashboard's recent-rejections deque, which holds at most
+`DASHBOARD_RECENT_LIMIT` entries, default 200). It makes no store query and no
+log write, so a slow database or log sink does not slow it, and replicas share
+no state for it.
 
 ## Key limits, budgets and reconciliation
 
