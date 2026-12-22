@@ -1496,6 +1496,7 @@ def test_input_estimate_survives_an_untranslatable_responses_image(monkeypatch):
     assert auth_proxy._input_bytes({**chat, "input": file_only}) == plain
     assert checkouts == []
 
+
 def test_repeated_route_denials_add_no_store_access_log_write_or_unbounded_history(monkeypatch):
     """A bound key refused for another route costs one route lookup and in-memory
     accounting: no store call, no synchronous log write, bounded rejection history."""
