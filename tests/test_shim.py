@@ -191,6 +191,42 @@ def test_list_models_exposes_profiles_and_families(client):
     assert any(i.startswith("family:") for i in ids)
 
 
+def test_list_models_reports_input_modalities(client, monkeypatch):
+    import sources
+    monkeypatch.setattr(sources, "SOURCE_STATE", {"openrouter": {"book": {"rows": [
+        {"model_family": "eyes-1", "capabilities": {"supports_vision": True}},
+        {"model_family": "blind-1", "capabilities": {"supports_tools": True}},
+        {"model_family": "bare-1"},
+        # one family offered twice: a single vision offer is enough
+        {"model_family": "mixed-1", "capabilities": {}},
+        {"model_family": "mixed-1", "capabilities": {"supports_vision": True}},
+    ]}}})
+    data = client.get("/v1/models").json()["data"]
+    by_id = {m["id"]: m for m in data}
+    assert by_id["family:eyes-1"]["input_modalities"] == ["text", "image"]
+    assert by_id["family:blind-1"]["input_modalities"] == ["text"]
+    assert by_id["family:bare-1"]["input_modalities"] == ["text"]
+    assert by_id["family:mixed-1"]["input_modalities"] == ["text", "image"]
+    # every entry carries the field and keeps the existing ones
+    assert all(m["input_modalities"][0] == "text" for m in data)
+    assert all({"id", "object", "type", "category"} <= m.keys() for m in data)
+
+
+def test_list_models_reads_curated_family_vision(host, monkeypatch):
+    import sources
+    monkeypatch.setattr(sources, "SOURCE_STATE", {})
+    fam = next(iter(host.catalog()["models"]))
+    real = host.catalog
+    def catalog():
+        c = real()
+        c["models"][fam]["capabilities"] = {**(c["models"][fam].get("capabilities") or {}), "supports_vision": True}
+        return c
+    monkeypatch.setattr(host, "catalog", catalog)
+    by_id = {m["id"]: m for m in TestClient(create_app(host)).get("/v1/models").json()["data"]}
+    assert by_id[f"family:{fam}"]["input_modalities"] == ["text", "image"]
+    assert any(m["input_modalities"] == ["text"] for m in by_id.values())
+
+
 # ---- model field convention --------------------------------------------
 
 def test_empty_model_uses_default_profile(client, host):
