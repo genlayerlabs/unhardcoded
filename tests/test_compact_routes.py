@@ -121,7 +121,7 @@ def test_an_empty_paid_summary_is_recorded_as_a_failed_seal(monkeypatch, calls_l
     assert call["cost_usd"] > 0
     assert float(_budget()["spent_usd"]) == pytest.approx(.02)
     assert _live_reservations() == 0
-    assert [args[4] for args in outcomes] == ["upstream_error"]
+    assert [args[4] for args in outcomes] == ["other"]
 
 
 def test_an_empty_summary_of_unknown_cost_keeps_the_reservation(monkeypatch):
