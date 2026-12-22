@@ -347,3 +347,38 @@ def test_saved_structured_probe_uses_only_selected_connection(monkeypatch):
         7, "bedrock_market", "saved", auth_env=None, structured="bedrock",
     ))
     assert result == ({}, {"bedrock": bedrock})
+
+
+# ---- a key bound to another route (UNH-163) ------------------------------------
+
+class _StatusResp(_FakeResp):
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("boom", request=httpx.Request("GET", "http://cp.test"),
+                                        response=httpx.Response(self.status_code))
+
+
+def _resolve_scoped(monkeypatch, status, payload):
+    _install(monkeypatch, [_StatusResp(status, payload)])
+    return asyncio.run(cpc.resolve_route(7, "gv-copy", project_id=4, environment_id=9, key_digest=DIGEST))
+
+
+def test_resolve_route_403_with_reason_names_the_allowed_route(monkeypatch):
+    with pytest.raises(cpc.RouteNotAllowed) as caught:
+        _resolve_scoped(monkeypatch, 403, {"reason": "route_not_allowed", "allowed_route": "compact"})
+    assert caught.value.allowed_route == "compact"
+    assert "route:compact" in str(caught.value)
+
+
+@pytest.mark.parametrize("status,payload", [
+    (403, {"error": "Application key is not authorized in this environment"}),
+    (403, {"reason": "route_not_allowed", "allowed_route": "Not A Slug!"}),
+    (403, {"reason": "something_else", "allowed_route": "compact"}),
+    (403, ValueError("not json")),
+    (404, {"reason": "route_not_allowed", "allowed_route": "compact"}),
+    (503, {"error": "Invalid published contract"}),
+])
+def test_resolve_route_other_refusals_stay_unavailable(monkeypatch, status, payload):
+    with pytest.raises(cpc.RouteUnavailable) as caught:
+        _resolve_scoped(monkeypatch, status, payload)
+    assert not isinstance(caught.value, cpc.RouteNotAllowed)
