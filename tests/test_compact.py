@@ -216,6 +216,44 @@ def test_compact_partial_failure_still_carries_cost(client, host):
     assert out["x_router"]["cost_usd"] == 0.00005
 
 
+@pytest.mark.parametrize("text", ["", "  \n\t "])
+def test_compact_empty_summary_is_reported_as_error(client, host, text):
+    # The provider answered ok but no text came back (a reasoning model spent
+    # the whole max_tokens): the call was paid, so it must not look like a seal
+    # that worked. Everything else about the response stays the same.
+    host.set_mock_response("comput3", "hermes-3-405b",
+                           _summarizer_result(text, tokens_in=13, tokens_out=512,
+                                              cost=0.00005))
+    msgs = _long_convo()
+    r = client.post("/v1/compact",
+                    json={"messages": msgs, "keep_recent": 4, "policy_ir": _PIN})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["compacted"] is False and out["messages"] == msgs
+    assert out["x_router"]["error"] == "empty_summary"
+    assert out["x_router"]["cost_usd"] == 0.00005
+    assert out["usage"]["completion_tokens"] == 512
+
+
+def test_compact_empty_summary_names_the_finish_reason(client, host):
+    res = _summarizer_result("", tokens_out=512)
+    res["response"]["finish_reason"] = "length"
+    host.set_mock_response("comput3", "hermes-3-405b", res)
+    r = client.post("/v1/compact",
+                    json={"messages": _long_convo(), "keep_recent": 4, "policy_ir": _PIN})
+    assert r.json()["x_router"]["error"] == "empty_summary: finish_reason=length"
+
+
+def test_compact_provider_failure_keeps_its_own_error(client, host):
+    host.set_mock_response("comput3", "hermes-3-405b",
+                           {"ok": False, "error": "server_error", "latency_ms": 5})
+    r = client.post("/v1/compact",
+                    json={"messages": _long_convo(), "keep_recent": 4, "policy_ir": _PIN})
+    out = r.json()
+    assert out["compacted"] is False
+    assert not out["x_router"]["error"].startswith("empty_summary")
+
+
 def test_compact_tokenless_provider_omits_usage_but_keeps_x_router(client, host):
     # A provider that reports no token counts: "usage" must be OMITTED (never
     # an empty {}), while x_router still carries the billed cost — the exact

@@ -1327,7 +1327,14 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
         summary = ((res.get("response") or {}).get("text") or "").strip()
         if not summary:                     # seal failed -> never lose content
-            return _costed({"messages": msgs, "compacted": False})
+            body = _costed({"messages": msgs, "compacted": False})
+            if res.get("ok"):               # paid for, but no text came back
+                reason = "empty_summary"
+                finish = (res.get("response") or {}).get("finish_reason")
+                if finish:
+                    reason += f": finish_reason={finish}"
+                body["x_router"]["error"] = reason
+            return body
         sealed = {"role": "system", "content": _SEAL_PREFIX + summary}
         return _costed({"messages": frozen + [sealed] + recent, "compacted": True})
 
