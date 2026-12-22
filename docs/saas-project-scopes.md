@@ -104,6 +104,25 @@ operator-only deployments are unaffected because their control-plane integration
 is disabled. Existing HTTP control-plane deployments must configure HTTPS or
 explicitly opt into their existing insecure transport before adopting this release.
 
+## Refusing a key that may not use a route
+
+A scoped route lookup answers `403` with `"reason": "route_not_allowed"` when the
+route is live but the calling key may not use it. A key that is bound to one
+route names it in `allowed_route`:
+
+```json
+{"error": "This key is bound to another route",
+ "reason": "route_not_allowed", "allowed_route": "compact"}
+```
+
+The ingress turns that into `403 caller_route_not_allowed` (the same code as the
+per-caller route allow-list) with the message `This key can call only
+route:compact.`; nothing is retried by well-behaved clients. A route that does
+not exist or is paused, and any other failure of the lookup, stays `503
+route_unavailable`. `allowed_route` must be a route slug; anything else is
+dropped and the message does not name a route. This costs the request nothing
+extra: it is the answer to the lookup the ingress already makes, uncached.
+
 ## Key limits, budgets and reconciliation
 
 The route response may carry the calling key's identity and limits:

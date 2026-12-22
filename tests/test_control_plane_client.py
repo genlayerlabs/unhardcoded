@@ -372,7 +372,6 @@ def test_resolve_route_403_with_reason_names_the_allowed_route(monkeypatch):
 
 @pytest.mark.parametrize("status,payload", [
     (403, {"error": "Application key is not authorized in this environment"}),
-    (403, {"reason": "route_not_allowed", "allowed_route": "Not A Slug!"}),
     (403, {"reason": "something_else", "allowed_route": "compact"}),
     (403, ValueError("not json")),
     (404, {"reason": "route_not_allowed", "allowed_route": "compact"}),
@@ -382,3 +381,10 @@ def test_resolve_route_other_refusals_stay_unavailable(monkeypatch, status, payl
     with pytest.raises(cpc.RouteUnavailable) as caught:
         _resolve_scoped(monkeypatch, status, payload)
     assert not isinstance(caught.value, cpc.RouteNotAllowed)
+
+
+def test_resolve_route_403_with_a_malformed_allowed_route_names_nothing(monkeypatch):
+    with pytest.raises(cpc.RouteNotAllowed) as caught:
+        _resolve_scoped(monkeypatch, 403, {"reason": "route_not_allowed", "allowed_route": "Not A Slug!"})
+    assert caught.value.allowed_route is None
+    assert "Slug" not in str(caught.value)
