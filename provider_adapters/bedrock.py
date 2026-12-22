@@ -9,7 +9,12 @@ from typing import Any, Callable
 
 from provider_adapters.common import (
     AsyncCallProviderHook,
+    ImageError,
     before_first_output,
+    content_blocks,
+    has_image,
+    image_error,
+    reject_images,
     first_token_timeout_err,
     first_token_timeout_s,
     ignore_delta,
@@ -70,6 +75,8 @@ def _openai_messages_to_bedrock(
     for msg in messages or []:
         role = msg.get("role")
         text = text_from_content(msg.get("content"))
+        if role != "user":
+            reject_images(msg.get("content"), role)
         if role == "system":
             if text:
                 system_parts.append(text)
@@ -110,7 +117,12 @@ def _openai_messages_to_bedrock(
                 out.append({"role": "assistant", "content": content})
             continue
 
-        if text:
+        if has_image(msg.get("content")):
+            out.append({"role": "user", "content": [
+                {"text": b["text"]} if "text" in b else
+                {"image": {"format": b["format"], "source": {"bytes": b["bytes"]}}}
+                for b in content_blocks(msg.get("content"))]})
+        elif text:
             out.append({"role": "user", "content": [{"text": text}]})
 
     system = [{"text": "\n\n".join(system_parts)}] if system_parts else None
@@ -265,7 +277,10 @@ async def stream_bedrock(
     region = _aws_region(request, _env_get)
     bedrock = client or (client_factory(region) if client_factory
                          else _bedrock_client(region, timeout_s, _env_get))
-    body = _bedrock_request(request)
+    try:
+        body = _bedrock_request(request)
+    except ImageError as exc:
+        return image_error(exc)
     t0 = time.monotonic()
     saw_output = False
     emitted = False
@@ -411,7 +426,10 @@ def make_bedrock_async_call_provider(
                 request, ignore_delta, env_get=_env_get, timeout_s=timeout_s,
                 client=client, client_factory=client_factory)
 
-        body = _bedrock_request(request)
+        try:
+            body = _bedrock_request(request)
+        except ImageError as exc:
+            return image_error(exc)
 
         region = _aws_region(request, _env_get)
         bedrock = _client(region)
