@@ -286,36 +286,50 @@ def test_profile_vision_refreshes_in_the_background(host, monkeypatch):
         assert data["profile:default"]["input_modalities"] == ["text", "image"]
 
 
-def test_refresh_database_wait_does_not_stall_requests(host, monkeypatch):
-    """The refresh reads the database in a worker thread and ranks from that
-    snapshot, so a slow store never delays a request being served."""
+def test_discovery_database_waits_do_not_stall_requests(tmp_path, host_store_clean, monkeypatch):
+    """With AntSeed enabled, discovery reads the buyer status. The refresh runs
+    every discover hook in a worker thread and ranks from those offers, so a
+    stalled buyer-status read never delays a listing and never runs on the loop."""
     import threading
     import time
+    import host_store
     import shim
-    from sources import openrouter
+    from serve import make_discover_hook
+    from sources.antseed import AntSeedSource
     monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
-    slow, started, seen = threading.Event(), threading.Event(), []
+    slow, started, reads, ranked_on = threading.Event(), threading.Event(), [], []
+
+    class SlowStore:
+        def __getattr__(self, name):
+            return getattr(host_store, name)
+
+        def buyer_status(self, pid):
+            if slow.is_set():
+                reads.append(threading.get_ident())
+                started.set()
+                time.sleep(0.6)
+            return host_store.buyer_status(pid)
+
+    text = config().replace("providers = {", "providers = {\n  antseed = {discovery='marketplace', "
+                            "discovery_id='antseed', api_kind='openai_compatible'},", 1)
+    host = build_host(tmp_path, text)
+    source = AntSeedSource(host.catalog(), store=SlowStore())
+    host.set_discover_hook(make_discover_hook([source]))
     real_rank = host.rank
 
-    def stats():
-        if slow.is_set():
-            started.set()
-            time.sleep(0.6)
-        return {"snapshot": True}
-
     def ranking(contract):
-        seen.append(openrouter.ROUTE_STATS_SNAPSHOT.get())
+        ranked_on.append(threading.get_ident())
         return real_rank(contract)
 
-    monkeypatch.setattr(shim.host_store, "route_stats", stats)
     monkeypatch.setattr(host, "rank", ranking)
     with TestClient(create_app(host)) as client:
         slow.set()
-        assert started.wait(3)  # a refresh is now waiting on the store
+        assert started.wait(3)  # a refresh is now waiting on the buyer status
         begun = time.monotonic()
         assert client.get("/v1/models").status_code == 200
         assert time.monotonic() - begun < 0.3
-    assert {"snapshot": True} in seen  # ranked from the prefetched stats, not a fresh query
+        time.sleep(0.8)  # let that refresh finish and rank
+    assert reads and ranked_on and not set(reads) & set(ranked_on)  # never on the loop thread
 
 
 def test_failed_refresh_keeps_known_image_support(host, monkeypatch):
