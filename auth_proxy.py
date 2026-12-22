@@ -943,7 +943,8 @@ async def _caller_auth_async(token: str | None) -> dict[str, Any]:
     if resolved.tenant_id is not None:
         out["tenant_id"] = resolved.tenant_id
     if resolved.scope_version == 2:
-        out.update(scope_version=2, project_id=resolved.project_id, environment_id=resolved.environment_id)
+        out.update(scope_version=2, consumer=resolved.consumer,
+                   project_id=resolved.project_id, environment_id=resolved.environment_id)
     return out
 
 
@@ -4284,6 +4285,30 @@ def _published_route_outcome(status: int, error_type: str | None, error_code: st
     return "other", fallback
 
 
+async def _route_models(auth: dict, after: str | None) -> JSONResponse:
+    if after and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", after):
+        return JSONResponse(status_code=400, content={"error": {
+            "message": "Invalid route cursor.", "type": "invalid_request_error"}})
+    try:
+        names, default, cursor = await control_plane_client.discover_routes(
+            auth["tenant_id"], auth["project_id"], auth["environment_id"], auth["digest"], after)
+    except control_plane_client.RouteUnavailable as exc:
+        return JSONResponse(status_code=503, content={"error": {
+            "message": str(exc), "type": "server_error", "code": "route_unavailable"}})
+    models = []
+    for name in names:
+        route = f"route:{name}"
+        if _route_allowed(auth["caller"], route, auth["meta"]):
+            model = {"id": route, "object": "model", "owned_by": auth["consumer"]}
+            if name == default:
+                model["default"] = True
+            models.append(model)
+    result = {"object": "list", "data": models}
+    if cursor:
+        result["next_after"] = cursor
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 async def proxy(path: str, request: Request) -> Response:
     path = _proxy_path(request)
@@ -4316,10 +4341,11 @@ async def proxy(path: str, request: Request) -> Response:
 
     caller = str(caller)
     consumer_meta = auth.get("meta") or {}
-    body = await request.body()
+    list_models = auth.get("scope_version") == 2 and request.method == "GET" and path == "v1/models"
+    body = b"" if list_models else await request.body()
     requested_route = _requested_route_from(path, body)
     published_route = None
-    if auth.get("tenant_id") is not None:
+    if auth.get("tenant_id") is not None and not list_models:
         # SaaS keys address published routes only. Raw policies, profiles and
         # pins cannot replace the workspace's published restrictions.
         import re
@@ -4369,7 +4395,7 @@ async def proxy(path: str, request: Request) -> Response:
             return JSONResponse(status_code=400, content={"error": {
                 "message": "Automatic routes cannot compact a conversation. Use another route.",
                 "type": "invalid_request_error", "code": "route_not_supported"}})
-    if not _route_allowed(caller, requested_route, consumer_meta):
+    if not list_models and not _route_allowed(caller, requested_route, consumer_meta):
         _record_reject(reason="route_not_allowed", path="/" + path, caller=caller, status=403, route=requested_route)
         _log({"event": "reject", "reason": "route_not_allowed", "caller": caller, "path": "/" + path, "route": requested_route})
         return JSONResponse(status_code=403, content={"error": {"message": "caller is not allowed to use this route", "type": "auth_error", "code": "caller_route_not_allowed"}})
@@ -4394,6 +4420,9 @@ async def proxy(path: str, request: Request) -> Response:
                        tenant_id=tenant_id, subject=subject, refusal_code="caller_rate_limit")
         _log({"event": "reject", "reason": "rate_limit", "caller": caller, "path": "/" + path})
         return _caller_rate_limit_response(consumer_meta, retry_after_s)
+
+    if list_models:
+        return await _route_models(auth, request.query_params.get("after"))
 
     # Control-plane key limits ride the (uncached) route resolution. A subject
     # (`g:<group>` / `k:<key>`) may span keys, so its bucket and budget are
