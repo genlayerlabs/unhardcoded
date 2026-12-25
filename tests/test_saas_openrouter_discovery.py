@@ -211,3 +211,28 @@ def test_managed_openrouter_uses_operator_discovery(base, openrouter, monkeypatc
 
     assert not openrouter['paths']
     assert child._tenant_offers == {}
+
+
+def test_managed_openrouter_loads_the_listing_without_operator_refreshers(base, openrouter, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'openrouter,openrouter_market')
+    base.set_env('OPENROUTER_API_KEY', 'sk-or-operator')
+    child = base.for_tenant(7, {}, ['openrouter', 'openrouter_market'], project_id=4, environment_id=9)
+
+    asyncio.run(tp.prepare(child))
+
+    rows = {row['id']: row for row in choices(child)}
+    assert set(rows) == {'openrouter|curated-model', 'openrouter_market|brand-new-model'}
+    assert (rows['openrouter|curated-model']['price_in'], rows['openrouter|curated-model']['price_out']) == pytest.approx((2.0, 8.0))
+    assert child._tenant_managed == {'openrouter', 'openrouter_market'}
+
+
+def test_managed_openrouter_reports_an_unavailable_listing(base, openrouter, monkeypatch):
+    monkeypatch.setenv('SAAS_SHARED_PROVIDERS', 'openrouter_market')
+    base.set_env('OPENROUTER_API_KEY', 'sk-or-operator')
+    openrouter['fail'] = True
+    child = base.for_tenant(7, {}, ['openrouter_market'], project_id=4, environment_id=9)
+
+    asyncio.run(tp.prepare(child))
+
+    assert child._tenant_offers == {'openrouter_market': []}
+    assert 'openrouter' in child._connection_errors
