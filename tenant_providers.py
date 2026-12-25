@@ -129,8 +129,9 @@ async def _aws(host):
 
 # OpenRouter's /models listing is public and identical for every tenant: one
 # shared snapshot, refreshed on demand by at most one request at a time. Its
-# offers are used only for tenants with their own OpenRouter key; they carry no
-# operator latency/health, and calls still authenticate with the tenant's key.
+# offers serve tenants with their own OpenRouter key, and managed calls while the
+# operator source is not refreshed. They carry no operator latency/health, and
+# calls still authenticate with the tenant's or the operator's key.
 # Without an operator OpenRouter source, it also publishes the reference prices.
 OPENROUTER_CATALOG_TTL_S = 600
 OPENROUTER_CATALOG_STALE_S = 3600
@@ -260,7 +261,9 @@ async def prepare(host):
         tasks.append(one('bedrock', _aws, ids))
     if configs.get('antseed') and host._env.get('ANTSEED_BYO_URL'):
         tasks.append(one('antseed', _buyer, ['antseed']))
-    if ('OPENROUTER_API_KEY' in getattr(host, '_tenant_byo_auth', ())
-            and 'openrouter_market' in (host._tenant_allowed or ())):
+    from sources.openrouter import reference_origin
+    # Managed calls use the operator source's offers, unless its refreshers are off.
+    if ('openrouter_market' in (host._tenant_allowed or ())
+            and ('OPENROUTER_API_KEY' in getattr(host, '_tenant_byo_auth', ()) or reference_origin() != 'operator')):
         tasks.append(_openrouter(host))
     await asyncio.gather(*tasks)
