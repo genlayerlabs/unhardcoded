@@ -147,17 +147,39 @@ def test_model_list_only_scoped_routes(model_list):
     response = client.get("/v1/models")
     assert response.status_code == 200
     assert response.json() == {"object": "list", "data": [
-        {"id": "route:assistant", "object": "model", "owned_by": "acme"},
-        {"id": "route:support", "object": "model", "owned_by": "acme"},
+        {"id": "route:assistant", "object": "model", "owned_by": "acme", "input_modalities": ["text"]},
+        {"id": "route:support", "object": "model", "owned_by": "acme", "input_modalities": ["text"]},
     ]}
     assert calls == [None]
+
+
+def test_model_list_route_modalities_are_the_bridges_union(model_list):
+    client, page, _ = model_list
+    # The bridge sends the union over each route's currently ranked candidates.
+    page.update(input_modalities={"assistant": ["text", "image"], "support": ["text"]})
+    data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+    assert data["route:assistant"]["input_modalities"] == ["text", "image"]
+    assert data["route:support"]["input_modalities"] == ["text"]
+    assert data["route:assistant"]["owned_by"] == "acme"
+
+
+@pytest.mark.parametrize("bad", [
+    {"assistant": "image"}, {"assistant": ["image"]}, {"assistant": ["text", "smell"]},
+    {"assistant": ["text", "text"]},
+    {"assistant": ["text", []]}, {"assistant": ["text", {}]}, {"assistant": [[], "text"]},
+    {"assistant": ["text", "image", "text", "image"]}, {"other": ["text"]}, ["text"]])
+def test_model_list_rejects_invalid_modalities(model_list, bad):
+    client, page, _ = model_list
+    page.update(input_modalities=bad)
+    assert client.get("/v1/models").status_code == 503
 
 
 def test_model_list_bound_default(model_list):
     client, page, _ = model_list
     page.update(routes=["support"], default_route="support")
     assert client.get("/v1/models").json() == {"object": "list", "data": [
-        {"id": "route:support", "object": "model", "owned_by": "acme", "default": True}]}
+        {"id": "route:support", "object": "model", "owned_by": "acme", "default": True,
+         "input_modalities": ["text"]}]}
 
 
 def test_model_list_drops_paused_and_unpublished_routes(model_list):
@@ -181,7 +203,7 @@ def test_model_list_respects_local_route_restrictions(model_list, monkeypatch):
     monkeypatch.setattr(auth_proxy, "_consumer_meta", lambda caller: {
         "status": "active", "allowed_routes": ["route:support"]})
     assert client.get("/v1/models").json()["data"] == [
-        {"id": "route:support", "object": "model", "owned_by": "acme"}]
+        {"id": "route:support", "object": "model", "owned_by": "acme", "input_modalities": ["text"]}]
 
 
 def test_model_list_invalid_cursor_skips_discovery(model_list):

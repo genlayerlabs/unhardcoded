@@ -228,3 +228,175 @@ def test_responses_image_with_only_a_file_id_is_refused_before_dispatch(host):
     items = [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "file_id": "f"}]}]
     assert responses_client(host, calls).post("/v1/responses", json={"input": items}).status_code == 400
     assert calls == []
+
+
+# ---- 3. profile entries on GET /v1/models list what the profile serves -------
+
+def listed(host):
+    # the context manager runs the lifespan, which refreshes profile vision
+    with TestClient(create_app(host)) as client:
+        return {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+
+
+def test_mixed_profile_lists_image_input(host):
+    # `blind` ranks first, but the profile can serve an image through `seer`.
+    assert listed(host)["profile:default"]["input_modalities"] == ["text", "image"]
+
+
+def test_text_only_profile_lists_text_only(tmp_path):
+    host = build_host(tmp_path, config().replace("supports_vision=true", "supports_vision=false"))
+    assert listed(host)["profile:default"]["input_modalities"] == ["text"]
+
+
+def test_listing_never_ranks_on_the_request_path(host, monkeypatch):
+    """Cold, warm and expired: the listing only reads what the background
+    refresh stored, so it makes no rank call (and no database read behind one)."""
+    import shim
+    real_rank, ranks = host.rank, []
+
+    def counting_rank(contract):
+        ranks.append(contract)
+        return real_rank(contract)
+
+    monkeypatch.setattr(host, "rank", counting_rank)
+    client = TestClient(create_app(host))  # no lifespan: nothing refreshed yet
+    cold = client.get("/v1/models").json()["data"]
+    assert ranks == []
+    assert next(m for m in cold if m["id"] == "profile:default")["input_modalities"] == ["text"]
+    for _ in range(3):
+        client.get("/v1/models")
+    assert ranks == []
+
+
+def test_profile_vision_refreshes_in_the_background(host, monkeypatch):
+    import shim
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    calls = []
+    real_rank = host.rank
+    monkeypatch.setattr(host, "rank", lambda c: (calls.append(c), real_rank(c))[1])
+    import time
+    with TestClient(create_app(host)) as client:
+        started = len(calls)
+        assert started >= 1  # the lifespan primed it before serving
+        deadline = time.monotonic() + 3
+        while len(calls) == started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(calls) > started  # expired values are refreshed by the poller
+        data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+        assert data["profile:default"]["input_modalities"] == ["text", "image"]
+
+
+def test_discovery_database_waits_do_not_stall_requests(tmp_path, host_store_clean, monkeypatch):
+    """With AntSeed enabled, discovery reads the buyer status. The refresh runs
+    every discover hook in a worker thread and ranks from those offers, so a
+    stalled buyer-status read never delays a listing and never runs on the loop."""
+    import threading
+    import time
+    import host_store
+    import shim
+    from serve import make_discover_hook
+    from sources.antseed import AntSeedSource
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    slow, started, reads, ranked_on = threading.Event(), threading.Event(), [], []
+
+    class SlowStore:
+        def __getattr__(self, name):
+            return getattr(host_store, name)
+
+        def buyer_status(self, pid):
+            if slow.is_set():
+                reads.append(threading.get_ident())
+                started.set()
+                time.sleep(0.6)
+            return host_store.buyer_status(pid)
+
+    text = config().replace("providers = {", "providers = {\n  antseed = {discovery='marketplace', "
+                            "discovery_id='antseed', api_kind='openai_compatible'},", 1)
+    host = build_host(tmp_path, text)
+    source = AntSeedSource(host.catalog(), store=SlowStore())
+    host.set_discover_hook(make_discover_hook([source]))
+    real_rank = host.rank
+
+    def ranking(contract):
+        ranked_on.append(threading.get_ident())
+        return real_rank(contract)
+
+    monkeypatch.setattr(host, "rank", ranking)
+    with TestClient(create_app(host)) as client:
+        slow.set()
+        assert started.wait(3)  # a refresh is now waiting on the buyer status
+        begun = time.monotonic()
+        assert client.get("/v1/models").status_code == 200
+        assert time.monotonic() - begun < 0.3
+        time.sleep(0.8)  # let that refresh finish and rank
+    assert reads and ranked_on and not set(reads) & set(ranked_on)  # never on the loop thread
+
+
+def test_failed_refresh_keeps_known_image_support(host, monkeypatch):
+    import time
+    import shim
+    monkeypatch.setattr(shim, "_PROFILE_VISION_REFRESH_S", 0.05)
+    real_rank, mode, calls = host.rank, {"v": "real"}, []
+
+    def ranking(contract):
+        calls.append(mode["v"])
+        if mode["v"] == "raise":
+            raise RuntimeError("transient")
+        if mode["v"] == "empty":
+            return [], []
+        return real_rank(contract)
+
+    monkeypatch.setattr(host, "rank", ranking)
+
+    def wait_for(kind):
+        mark = len(calls)
+        deadline = time.monotonic() + 3
+        while kind not in calls[mark:] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.15)  # let that refresh publish
+
+    def profile(client):
+        data = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+        return data["profile:default"]["input_modalities"]
+
+    with TestClient(create_app(host)) as client:
+        assert profile(client) == ["text", "image"]
+        mode["v"] = "raise"
+        wait_for("raise")
+        assert profile(client) == ["text", "image"]  # a failed rank forgets nothing
+        mode["v"] = "empty"
+        wait_for("empty")
+        assert profile(client) == ["text"]  # a successful empty rank does
+
+
+def test_refresh_does_not_restore_an_invalidated_seller(tmp_path, monkeypatch):
+    """A seller dropped (and its discovery invalidated) while the refresh is
+    between reading offers and ranking must not stay cached for live routing."""
+    text = config().replace("providers = {", "providers = {\n  mk = {discovery='marketplace', "
+                            "discovery_id='mk', api_kind='openai_compatible'},", 1)
+    host = build_host(tmp_path, text)
+    market = {"offers": [{"model_family": "ghost", "wire_model_id": "ghost",
+                          "capabilities": {"context": 1000},
+                          "seller_endpoint": "http://seller.test",
+                          "price_in_usd_per_mtok": 1, "price_out_usd_per_mtok": 1}]}
+    host.set_discover_hook(lambda did: {"ok": bool(market["offers"]), "offers": market["offers"],
+                                        "fetched_at_ms": 1000, "error": "no offers"})
+    real_prefetch, once = host.prefetch_discovery, []
+
+    def prefetch():
+        read = real_prefetch()  # the refresh read the seller...
+        if not once:
+            once.append(1)
+            market["offers"] = []  # ...then its verdict flipped and discovery was invalidated
+            host.invalidate_discovery("mk")
+        return read
+
+    monkeypatch.setattr(host, "prefetch_discovery", prefetch)
+    with TestClient(create_app(host)):
+        pass
+
+    def families():
+        ranked, _ = host.rank({"profile": "default"})
+        return {row["candidate"]["model_family"] for row in ranked}
+
+    assert "ghost" not in families()  # excluded by the very next ordinary rank

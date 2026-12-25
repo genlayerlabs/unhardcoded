@@ -164,7 +164,8 @@ def test_catalog_category_and_protocol_preview(routed, monkeypatch):
         {'model_family': 'jev-1.13', 'category': 'decision'}, {'model_family': 'chat'}]}}})
     client = TestClient(create_app(host))
     models = client.get('/v1/models?type=decisions').json()['data']
-    assert models == [{'id': 'family:jev-1.13', 'object': 'model', 'type': 'decision', 'category': 'Decision models'}]
+    assert models == [{'id': 'family:jev-1.13', 'object': 'model', 'type': 'decision', 'category': 'Decision models',
+                       'input_modalities': ['text']}]
     assert client.post('/x/rank', json={'policy_ir': POLICY}).json()['ranked'] == []
     assert len(client.post('/x/rank', json={'policy_ir': POLICY, 'protocol': 'decisions'}).json()['ranked']) == 2
     assert not calls

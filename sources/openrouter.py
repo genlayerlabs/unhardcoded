@@ -19,6 +19,7 @@ import route_reliability as _route_reliability
 from sources import Balance, Price
 from sources.antseed import canon_service
 
+
 BASE_URL = "https://openrouter.ai/api/v1"
 
 # Publishers of reference prices, highest priority first: the operator source
@@ -373,6 +374,7 @@ class OpenRouterSource:
                 "price_in": o["price_in_usd_per_mtok"],
                 "price_out": o["price_out_usd_per_mtok"],
                 "context": (o.get("capabilities") or {}).get("context"),
+                "capabilities": dict(o.get("capabilities") or {}),
                 "tradable": True,
                 "via": "openrouter",
             })

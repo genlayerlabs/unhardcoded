@@ -4290,7 +4290,7 @@ async def _route_models(auth: dict, after: str | None) -> JSONResponse:
         return JSONResponse(status_code=400, content={"error": {
             "message": "Invalid route cursor.", "type": "invalid_request_error"}})
     try:
-        names, default, cursor = await control_plane_client.discover_routes(
+        names, default, cursor, modalities = await control_plane_client.discover_routes(
             auth["tenant_id"], auth["project_id"], auth["environment_id"], auth["digest"], after)
     except control_plane_client.RouteUnavailable as exc:
         return JSONResponse(status_code=503, content={"error": {
@@ -4299,7 +4299,8 @@ async def _route_models(auth: dict, after: str | None) -> JSONResponse:
     for name in names:
         route = f"route:{name}"
         if _route_allowed(auth["caller"], route, auth["meta"]):
-            model = {"id": route, "object": "model", "owned_by": auth["consumer"]}
+            model = {"id": route, "object": "model", "owned_by": auth["consumer"],
+                     "input_modalities": modalities.get(name) or ["text"]}
             if name == default:
                 model["default"] = True
             models.append(model)

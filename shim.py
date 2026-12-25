@@ -58,6 +58,7 @@ from policy_templates import (
 
 _log = logging.getLogger("unhardcoded.shim")
 _PROVIDER_RELAY_REFRESH_S = 5
+_PROFILE_VISION_REFRESH_S = 30
 
 
 def _valid_relay_url(value: Any) -> bool:
@@ -368,10 +369,63 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             await asyncio.sleep(_PROVIDER_RELAY_REFRESH_S)
             await refresh_provider_relays()
 
+    # Which profiles can serve an image is found by the same vision-filtered
+    # rank a request runs, which may read the database. So it is refreshed here,
+    # off the request path, and GET /v1/models only reads the result: a cold or
+    # stale value under-reports (text only), it never blocks. Bounded by the
+    # number of configured profiles; each replica keeps its own copy.
+    profile_vision = {"names": frozenset()}
+
+    async def refresh_profile_vision():
+        """Rank every profile with the vision need, off the request path. The
+        route statistics a rank would read are fetched first in a worker thread,
+        so the store wait never holds the event loop or the Lua runtime; the rank
+        itself is CPU-only and runs on the loop, like any request's. A profile
+        whose rank fails keeps its previous value; only a successful rank that
+        returns nothing removes image support."""
+        from llm_router_host import DISCOVERY_PREFETCH
+        try:
+            epochs = host.discovery_epochs()
+            offers = await asyncio.to_thread(host.prefetch_discovery)
+            profiles = host.info().get("profile_names") or []
+        except Exception as exc:
+            _log.warning("profile vision refresh failed (%s)", type(exc).__name__)
+            return
+        previous, names = profile_vision["names"], set()
+        token = DISCOVERY_PREFETCH.set(offers)
+        try:
+            for name in profiles:
+                await asyncio.sleep(0)
+                try:
+                    ranked, _ = host.rank({"profile": name, "requirements": {"needs": ["vision"]}})
+                except Exception:
+                    if name in previous:
+                        names.add(name)
+                    continue
+                if ranked:
+                    names.add(name)
+        finally:
+            DISCOVERY_PREFETCH.reset(token)
+        # The rank cached those offers in the router's discovery cache. One that
+        # was invalidated after it was read (a verdict flipped, a seller dropped)
+        # is stale: invalidate it again so live routing never sees it.
+        now = host.discovery_epochs()
+        for discovery_id in offers:
+            if now.get(discovery_id, 0) != epochs.get(discovery_id, 0):
+                host.invalidate_discovery(discovery_id)
+        profile_vision["names"] = frozenset(names)
+
+    async def poll_profile_vision():
+        while True:
+            await asyncio.sleep(_PROFILE_VISION_REFRESH_S)
+            await refresh_profile_vision()
+
     @asynccontextmanager
     async def lifespan(_app):
         await refresh_provider_relays()
-        tasks = [asyncio.create_task(poll_provider_relays())]
+        await refresh_profile_vision()
+        tasks = [asyncio.create_task(poll_provider_relays()),
+                 asyncio.create_task(poll_profile_vision())]
         if facts is not None:
             tasks.append(asyncio.create_task(facts.run()))
         try:
@@ -747,14 +801,29 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             for row in (sstate.get('book') or {}).get('rows', []):
                 if row.get('category') == 'decision':
                     decision_families.add(row['model_family'])
+        # Image input is a family-level fact: a curated family capability or any
+        # live offer declaring supports_vision makes the family read images.
+        # Built from data already in memory; no I/O per request.
+        vision_families = {f for f, m in (host.catalog().get('models') or {}).items()
+                           if (m.get('capabilities') or {}).get('supports_vision')}
+        for sstate in _sources.SOURCE_STATE.values():
+            for row in (sstate.get('book') or {}).get('rows') or []:
+                if (row.get('capabilities') or {}).get('supports_vision') and row.get('model_family'):
+                    vision_families.add(row['model_family'])
+        vision_profiles = profile_vision["names"]
         data = []
         for model_id in ids:
             family = model_id.removeprefix('family:')
             category = 'decision' if family in decision_families or known_decision_model(family) else 'text'
             if type in ('decision', 'decisions') and category != 'decision' or type == 'text' and category != 'text':
                 continue
+            if model_id.startswith('profile:'):
+                modalities = ['text', 'image'] if model_id.removeprefix('profile:') in vision_profiles else ['text']
+            else:
+                modalities = ['text', 'image'] if family in vision_families else ['text']
             data.append({'id': model_id, 'object': 'model', 'type': category,
-                         'category': 'Decision models' if category == 'decision' else 'Text models'})
+                         'category': 'Decision models' if category == 'decision' else 'Text models',
+                         'input_modalities': modalities})
         return {"object": "list", "data": data}
 
     @app.get("/x/runtime")

@@ -18,6 +18,7 @@ from __future__ import annotations
 from amounts import decimal_amount, token_cost, token_rates
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -162,6 +163,11 @@ def _last_user_text(messages: list) -> str:
     return ""
 
 
+# Discovery results read ahead (off the event loop) for the rank running in this
+# context; None means every discover call goes to the hook, as for any request.
+DISCOVERY_PREFETCH: contextvars.ContextVar = contextvars.ContextVar("discovery_prefetch", default=None)
+
+
 class LLMRouterHost:
     def __init__(
         self,
@@ -192,6 +198,7 @@ class LLMRouterHost:
         self._call_hook: CallProviderHook = call_provider or _default_mock_call
         self._async_call_hook: AsyncCallProviderHook | None = call_provider_async
         self._discover_hook: DiscoverHook | None = discover
+        self._discovery_epochs: dict[str, int] = {}
         self._env: dict[str, str] = env if env is not None else dict(os.environ)
         self._provider_spend_config = (provider_spend_config if provider_spend_config is not None
             else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}")))
@@ -1145,7 +1152,14 @@ end
         self.router.update_metrics(provider, model, _to_lua(self.lua, delta))
 
     def invalidate_discovery(self, discovery_id: str) -> None:
+        self._discovery_epochs[discovery_id] = self._discovery_epochs.get(discovery_id, 0) + 1
         self.router.invalidate_discovery(discovery_id)
+
+    def discovery_epochs(self) -> dict:
+        """How many times each discovery id has been invalidated. A caller that
+        read offers ahead of time compares epochs to learn that they went stale
+        before it used them."""
+        return dict(self._discovery_epochs)
 
     # ---- mock control (for tests) --------------------------------------
 
@@ -1221,7 +1235,25 @@ end
                 return _to_lua(self.lua, {"ok": False, "error": "provider_not_connected"})
         if not self._discover_hook:
             return _to_lua(self.lua, {"ok": False, "error": "no_discover_hook"})
+        prefetched = DISCOVERY_PREFETCH.get()
+        if prefetched is not None:
+            # A caller that read discovery off the loop ranks from that result;
+            # an id it did not read is simply absent (never a database wait here).
+            return _to_lua(self.lua, prefetched.get(discovery_id)
+                           or {"ok": False, "error": "not_prefetched"})
         return _to_lua(self.lua, self._discover_hook(discovery_id))
+
+    def prefetch_discovery(self) -> dict:
+        """Run the discover hook for every marketplace provider of the catalog and
+        return {discovery_id: result}. The hooks read the database, so call this
+        from a worker thread; it is pure Python and never enters the Lua runtime.
+        Bind the result with DISCOVERY_PREFETCH around a rank to use it."""
+        hook = self._discover_hook
+        if not hook:
+            return {}
+        ids = {p.get("discovery_id") for p in (self.catalog().get("providers") or {}).values()
+               if isinstance(p, dict) and p.get("discovery") == "marketplace"}
+        return {i: hook(i) for i in sorted(i for i in ids if i)}
 
     def _h_price_multiplier(self, provider_id, source_name=None) -> float:
         if self._tenant_id is not None:
