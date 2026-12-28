@@ -388,3 +388,24 @@ def test_resolve_route_403_with_a_malformed_allowed_route_names_nothing(monkeypa
         _resolve_scoped(monkeypatch, 403, {"reason": "route_not_allowed", "allowed_route": "Not A Slug!"})
     assert caught.value.allowed_route is None
     assert "Slug" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status,payload", [
+    (404, {"error": "not found"}),
+    (404, {"reason": "something_else"}),
+    (404, {"reason": ["route_not_found"]}),
+    (404, ["route_not_found"]),
+    (404, ValueError("not json")),
+    (500, {"reason": "no_default_route"}),
+])
+def test_resolve_route_unexplained_failures_do_not_blame_the_request(monkeypatch, status, payload):
+    with pytest.raises(cpc.RouteUnavailable) as caught:
+        _resolve_scoped(monkeypatch, status, payload)
+    assert not isinstance(caught.value, cpc.RouteRequestInvalid)
+
+
+def test_route_not_found_with_a_malformed_route_names_nothing(monkeypatch):
+    _install(monkeypatch, [_StatusResp(404, {"reason": "route_not_found", "route": "Not A Slug!"})])
+    with pytest.raises(cpc.RouteRequestInvalid) as caught:
+        asyncio.run(cpc.resolve_route(7, "__key_default__", project_id=4, environment_id=9, key_digest=DIGEST))
+    assert "Slug" not in str(caught.value) and "__key_default__" not in str(caught.value)

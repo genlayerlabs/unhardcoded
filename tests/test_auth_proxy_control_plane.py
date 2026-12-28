@@ -741,8 +741,105 @@ def test_bound_key_calling_its_own_route_or_no_model_is_served(monkeypatch, mode
 
 
 @pytest.mark.parametrize('model', ['route:ghost', 'route:paused'])
-def test_bound_key_calling_an_unknown_or_paused_route_is_still_503(monkeypatch, model):
+def test_a_404_without_a_reason_is_still_503(monkeypatch, model):
     response, upstream, _ = _bound_key_post(monkeypatch, model)
     assert response.status_code == 503, response.text
     assert response.json()['error']['code'] == 'route_unavailable'
     assert upstream.requests == []
+
+
+# ---- a refused route says how to fix the request -------------------------------
+
+class _ReasonCP(_BoundKeyCP):
+    def __init__(self, status, payload):
+        super().__init__()
+        self.answer = status, payload
+
+    async def get(self, url, params=None, headers=None):
+        if '/routes/' not in url:
+            return await super().get(url, params=params, headers=headers)
+        status, payload = self.answer
+        return httpx.Response(status, request=httpx.Request('GET', url), json=payload)
+
+
+def _refused(monkeypatch, body, answer=(500, {}), path='/v1/chat/completions'):
+    require_host_store()
+    monkeypatch.setattr(cpc, '_client', _ReasonCP(*answer))
+    upstream = _upstream(monkeypatch)
+    response = TestClient(auth_proxy.app).post(path, headers={'Authorization': 'Bearer bound-key'}, json=body)
+    assert upstream.requests == []
+    return response.status_code, response.json()['error']
+
+
+@pytest.mark.parametrize('path', ['/v1/chat/completions', '/v1/responses', '/v1/compact'])
+@pytest.mark.parametrize('body', [{}, {'model': None}, {'model': ''}, {'model': 'auto'}])
+def test_missing_model_without_a_default_route_asks_for_model(monkeypatch, path, body):
+    status, error = _refused(monkeypatch, {'messages': [], **body},
+                             (404, {'error': 'x', 'reason': 'no_default_route'}), path)
+    assert status == 400
+    assert (error['code'], error['type'], error['param']) == ('model_required', 'invalid_request_error', 'model')
+    assert '"model": "route:' in error['message'] and 'GET /v1/models' in error['message']
+
+
+def test_unknown_route_is_404_naming_it(monkeypatch):
+    status, error = _refused(monkeypatch, {'model': 'route:ghost'},
+                             (404, {'error': 'x', 'reason': 'route_not_found', 'route': 'ghost'}))
+    assert status == 404
+    assert (error['code'], error['type'], error['param']) == ('route_not_found', 'invalid_request_error', 'model')
+    assert 'route:ghost' in error['message'] and 'GET /v1/models' in error['message']
+
+
+@pytest.mark.parametrize('body', [{}, {'model': 'route:compact'}])
+def test_a_bound_key_whose_route_is_unpublished_is_not_sent_to_other_routes(monkeypatch, body):
+    status, error = _refused(monkeypatch, body, (404, {
+        'error': 'x', 'reason': 'route_not_found', 'route': 'compact', 'bound': True}))
+    assert status == 404 and error['code'] == 'route_not_found'
+    assert 'only route' in error['message'] and 'route:compact' in error['message']
+    assert '__key_default__' not in error['message'] and '/v1/models' not in error['message']
+
+
+def test_a_stale_group_alias_points_to_the_key_group(monkeypatch):
+    status, error = _refused(monkeypatch, {'model': 'route:support'},
+                             (404, {'error': 'x', 'reason': 'route_alias_unavailable'}))
+    assert status == 404 and error['code'] == 'route_not_found'
+    assert 'route:support' in error['message'] and 'aliases' in error['message']
+
+
+@pytest.mark.parametrize('body', [
+    {'model': 'policy:auto', 'policy_ir': ['policy']}, {'model': 'family:jev-1.14'}, {'model': 'gpt-6.2-sol'}])
+def test_model_that_is_not_a_route_is_echoed_with_the_fix(monkeypatch, body):
+    status, error = _refused(monkeypatch, body)
+    assert status == 400 and error['code'] == 'route_required' and error['param'] == 'model'
+    assert body['model'] in error['message'] and '"model": "route:' in error['message']
+    assert ('policy_ir' in error['message']) == (body['model'] != 'gpt-6.2-sol')
+
+
+def test_a_long_model_is_not_echoed_whole(monkeypatch):
+    _, error = _refused(monkeypatch, {'model': 'x' * 5000})
+    assert len(error['message']) < 600
+
+
+def test_get_on_an_unsupported_endpoint_does_not_ask_for_a_body(monkeypatch):
+    monkeypatch.setattr(cpc, '_client', _BoundKeyCP())
+    require_host_store()
+    response = TestClient(auth_proxy.app).get('/v1/embeddings', headers={'Authorization': 'Bearer bound-key'})
+    assert response.status_code == 400 and response.json()['error']['code'] == 'endpoint_not_supported'
+
+
+def test_unsupported_endpoint_is_not_reported_as_a_missing_route(monkeypatch):
+    status, error = _refused(monkeypatch, {'model': 'route:compact'}, path='/v1/embeddings')
+    assert status == 400 and error['code'] == 'endpoint_not_supported'
+    assert '/v1/embeddings' in error['message'] and '/v1/chat/completions' in error['message']
+
+
+def test_a_model_with_broken_unicode_is_still_answered(monkeypatch):
+    monkeypatch.setattr(cpc, '_client', _BoundKeyCP())
+    require_host_store()
+    response = TestClient(auth_proxy.app).post('/v1/chat/completions', content=b'{"model": "\\ud800"}',
+                                               headers={'Authorization': 'Bearer bound-key'})
+    assert response.status_code == 400 and response.json()['error']['code'] == 'route_required'
+
+
+def test_an_unpublished_default_route_does_not_claim_to_be_the_only_one(monkeypatch):
+    _, error = _refused(monkeypatch, {}, (404, {'reason': 'route_not_found', 'route': 'compact'}))
+    assert "default route, route:compact," in error['message'] and 'only route' not in error['message']
