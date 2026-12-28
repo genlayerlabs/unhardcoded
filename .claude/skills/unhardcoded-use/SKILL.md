@@ -66,7 +66,7 @@ experiments. Both are available in the dashboard Skills tab.
 
 **Decision models:** discover `/v1/models?type=decisions`, preview `/x/rank`
 with `protocol: "decisions"`, then call `/v1/decisions` with `state` and typed
-`questions`. See `docs/DECISION-MODELS.md`; these are normal-router endpoints.
+`questions`. A Cloud key needs a published decision route. See `docs/DECISION-MODELS.md`.
 
 ## As an operator
 

@@ -249,9 +249,10 @@ def preview(host, intent):
     if isinstance(intent, dict) and intent.get("kind") == "automatic":
         from policy_selection import compile_automatic
         return compile_automatic(host, intent)
+    protocol = "chat"
     if isinstance(intent, dict) and intent.get("kind") == raw_policy.KIND:
-        normalized, timeouts = raw_policy.admit(host, intent)
-        targets = "all"
+        normalized, execution = raw_policy.admit(host, intent)
+        targets, protocol = "all", execution.get("protocol", protocol)
     else:
         term = compile_intent(intent)
         if intent.get("peer_signals"):
@@ -260,9 +261,9 @@ def preview(host, intent):
                    for provider in intent["peer_signals"]):
                 raise ValueError("Choose marketplace providers for peer signal settings.")
         normalized = host.normalize_policy(term, admit=True)
-        timeouts = dict.fromkeys(("timeout_ms", "first_token_timeout_ms"), intent.get("timeout_seconds", 8) * 1000)
+        execution = dict.fromkeys(("timeout_ms", "first_token_timeout_ms"), intent.get("timeout_seconds", 8) * 1000)
         targets = intent["targets"]
-    ranked, rejected = host.rank({"policy_ir": normalized["policy_ir"]})
+    ranked, rejected = host.rank({"policy_ir": normalized["policy_ir"], "protocol": protocol})
     rows = []
     explained = 0
     for r in ranked:
@@ -317,10 +318,10 @@ def preview(host, intent):
         task_previews.append({'preference': preference, 'eligible': len(candidates),
             'first': (_provider_label(host, candidates[0]['candidate']['provider_id']) + ' · ' + candidates[0]['candidate']['model_family']) if candidates else None})
     return {**normalized, "ranked": rows, "excluded": exclusions, "warnings": warnings, 'task_previews': task_previews,
-            "execution": {**timeouts, "task_policies": task_policies}}
+            "execution": {**execution, "task_policies": task_policies}}
 
 
-def install(app, scoped, handle_chat, chat_request):
+def install(app, scoped, handle_chat, chat_request, handle_decisions, decisions_request):
     @app.middleware("http")
     async def tenant_context(request: Request, call_next):
         raw = request.headers.get("x-llm-router-tenant")
@@ -364,7 +365,8 @@ def install(app, scoped, handle_chat, chat_request):
                 return await call_next(request)
             finally:
                 _active.reset(token)
-        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/v1/compact", "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
+        allowed = {shared_cost.PATH, shared_cost.ORIGIN_PATH, "/v1/chat/completions", "/v1/responses", "/v1/compact", "/v1/decisions", "/v1/systemone",
+                   "/x/saas/catalog", "/x/saas/preview", "/x/saas/test", "/x/saas/connections"}
         if request.url.path not in allowed:
             return JSONResponse({"error": {"message": "Unsupported tenant endpoint"}}, status_code=404)
         def no_own_credential():
@@ -468,6 +470,20 @@ def install(app, scoped, handle_chat, chat_request):
         if not gate(request):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         body = await request.json()
+        intent = body.get("intent")
+        if (isinstance(intent, dict) and intent.get("kind") == raw_policy.KIND
+                and intent.get("protocol") == "decisions"):
+            decision = body.get("decision")
+            if not isinstance(decision, dict) or decision.keys() != {"state", "questions"}:
+                return JSONResponse({"error": {"message": "Enter a test decision with state and questions."}},
+                                    status_code=400)
+            try:
+                built = await asyncio.to_thread(preview, scoped, intent)
+            except (ValueError, TypeError, KeyError) as exc:
+                return JSONResponse({"error": {"message": str(exc)}}, status_code=400)
+            return await handle_decisions(decisions_request(
+                **decision, policy_ir=built["policy_ir"],
+                **{name: built["execution"][name] for name in ("timeout_ms", "first_token_timeout_ms")}))
         prompt = body.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 8000:
             return JSONResponse({"error": {"message": "Enter a test prompt of up to 8,000 characters."}}, status_code=400)

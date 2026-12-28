@@ -12,7 +12,8 @@ _MAX_NODES = 256
 _MAX_DEPTH = 32
 _MAX_BYTES = 64 * 1024
 _MAX_NUMBER = 2 ** 63  # PostgreSQL returns larger floats as integers that Lua cannot hold.
-_FIELDS = {"kind", "policy_ir", "timeout_seconds", "first_token_timeout_seconds"}
+_FIELDS = {"kind", "policy_ir", "timeout_seconds", "first_token_timeout_seconds", "protocol"}
+_PROTOCOLS = ("chat", "decisions")
 _TIMEOUTS = ("timeout_ms", "first_token_timeout_ms")
 _DATA = {"filter_text", "filter_image", "chain"}  # Their arguments are not operations.
 _INTEGERS = {"max_tokens": 1, "top_k": 0, "seed": None}
@@ -109,9 +110,12 @@ def _reason(exc):
 
 
 def admit(host, intent):
-    """Return the normalized policy and its attempt timeouts."""
+    """Return the normalized policy and the execution settings of its attempts."""
     if unknown := intent.keys() - _FIELDS:
         raise PolicyError(f"A route written as JSON does not support: {', '.join(sorted(unknown))}.")
+    protocol = intent.get("protocol", "chat")
+    if protocol not in _PROTOCOLS:
+        raise PolicyError(f"protocol must be one of: {', '.join(_PROTOCOLS)}.")
     timeout = _seconds(intent.get("timeout_seconds", 8), "timeout_seconds", MAX_TIMEOUT_SECONDS)
     first_token = intent.get("first_token_timeout_seconds")
     first_token = timeout if first_token is None else _seconds(
@@ -126,4 +130,5 @@ def admit(host, intent):
         raise PolicyError(f"Invalid policy: {_reason(exc)}") from None
     _check_fields(normalized["policy_ir"])
     _check_xform(normalized["policy_ir"][4])
-    return normalized, {"timeout_ms": timeout, "first_token_timeout_ms": first_token}
+    return normalized, {"timeout_ms": timeout, "first_token_timeout_ms": first_token,
+                        **({"protocol": protocol} if protocol != "chat" else {})}

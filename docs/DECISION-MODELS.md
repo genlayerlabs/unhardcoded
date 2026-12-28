@@ -8,10 +8,10 @@ a caller pins a decision model or supplies a policy without `meets_req`.
 
 ## API and policies
 
-Use an existing **normal-router consumer key** with `POST /v1/decisions`.
-`POST /v1/systemone` is an equivalent endpoint for System One clients.
-These endpoints do not change Cloud's published-route contract; Cloud tenant
-keys continue to use their existing supported endpoints.
+Use a **normal-router consumer key**, or a Cloud key with a
+[published decision route](#published-routes), with `POST /v1/decisions`.
+`POST /v1/systemone` is an equivalent endpoint for System One clients. The body
+is the one of [OpenRouter's Decisions API](https://openrouter.ai/docs/api/reference/decisions):
 
 ```json
 {
@@ -27,11 +27,45 @@ keys continue to use their existing supported endpoints.
 }
 ```
 
-`choice`, `score`, and `noul` questions may be batched. Responses preserve
-`model`, `answers` and `usage`, adding `x_router` with the selected provider,
-peer, prices, cost and attempt trace. Responses are not streamed. Payloads are
-bounded to 32 KB, 32 questions, and 32 criteria per question. Unsupported chat
+`choice`, `score`, and `noul` questions may be batched. `predicate` is another
+name for `noul`, and its answer has type `noul`. `instructions` is optional; it
+and the criteria descriptions can be text, objects or arrays. Responses preserve
+`model`, `answers` and `usage`, adding the router's `id` and `provider`, and
+`x_router` with the selected provider, peer, prices, cost and attempt trace.
+A question that the provider declined has an answer of type `refusal`, and the
+other answers are still returned. Responses are not streamed. Payloads are
+bounded to 32 KB, 32 questions, and 32 criteria per question. Unsupported
 fields, invalid answers, oversized replies and redirects fail closed.
+
+Differences from OpenRouter's API:
+
+- The question types `box`, `multi_choice`, `extract_*` and `multi_extract_*`
+  are not supported.
+- `assets`, `provider`, `reference_date` and any other unknown field are refused
+  with a 400 that names it.
+- `session_id` groups calls like the router's own `session`. `user` and `trace`
+  are accepted and not used.
+- `error.code` is a text code or null, not the HTTP status.
+- The optional `annotations` of a response are not returned.
+
+### Published routes
+
+A Cloud key sends `"model": "route:<slug>"`, or no model for the key's default
+route. The route's owner publishes it as policy JSON with `"protocol": "decisions"`:
+
+```json
+{"kind": "policy_ir", "protocol": "decisions", "timeout_seconds": 5,
+ "policy_ir": ["policy", ["family_eq", "jev-1.14"], ["zero"], ["ordered"], ["id"],
+               ["always", {"action": "next_candidate"}]]}
+```
+
+The route supplies the policy and the timeouts, and the caller's are ignored. A
+chat route on these endpoints, or a decision route on a chat endpoint, answers
+400 `route_not_supported`. Key limits, prepaid credit and usage records work as
+for chat calls. A key with a `shared_budget` is refused with
+`shared_cost_unbounded`, because that mode can only bound plain chat requests.
+
+### Policies on the normal router
 
 Set `policy_ir` to the contents of `policies/jev-value-v1.json` for the qualified
 Jev policy: exact `jev-1.13` family, known prices <= $0.10/M input and output,

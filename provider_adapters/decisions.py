@@ -56,7 +56,8 @@ async def call_decisions(request, *, env_get, client=None, timeout_s=30,
                 if len(raw) > MAX_RESPONSE_BYTES:
                     return err('bad_response', 200, latency(), 'Decision response too large')
             try:
-                data = validate_response(json.loads(raw, object_pairs_hook=_unique_object), payload)
+                data = validate_response(json.loads(raw, object_pairs_hook=_unique_object), payload,
+                                         allow_refusal=request.get('allow_refusal', False))
             except (ValueError, TypeError, AttributeError, RecursionError):
                 return err('bad_response', 200, latency(), 'Invalid decision response')
             usage = data['usage']
