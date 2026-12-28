@@ -166,6 +166,17 @@ def main() -> None:
             return await stream_codex(
                 request, emit, auth=account, observe=observe,
                 client=provider_http)
+
+    async def responses_call(request):
+        if chatgpt_plan.is_plan(request):
+            return await chatgpt_plan.call(request, env_get=control_plane_client.env_get)
+        return await codex_call(request)
+
+    async def responses_stream(request, emit):
+        if chatgpt_plan.is_plan(request):
+            return await chatgpt_plan.stream(request, emit, env_get=control_plane_client.env_get)
+        return await codex_stream(request, emit)
+
     # The native api_kind adapters (anthropic/bedrock/google) come from the
     # modular provider registry; codex is wired here because its backend takes
     # the `observe` hook that feeds its scarcity-price source.
@@ -173,6 +184,7 @@ def main() -> None:
     # consults the request-scoped tenant BYO map first (set by the shim from the
     # trusted x-llm-router-tenant header), then the process env — identical to
     # os.environ.get while the control-plane feature is off.
+    import chatgpt_plan
     import control_plane_client
     _native = providers.native_adapter_handlers(args.timeout_s,
                                                 env_get=control_plane_client.env_get)
@@ -182,7 +194,7 @@ def main() -> None:
                                          env_get=control_plane_client.env_get,
                                          client=provider_http),
         handlers={**_native,
-                  "openai_codex": codex_call},
+                  "openai_codex": responses_call},
     )
     host.set_async_call_hook(call_async)
 
@@ -204,7 +216,7 @@ def main() -> None:
         # Native providers and Codex have real streaming twins; Codex also feeds
         # `observe` for quota/scarcity pricing.
         handlers={**_native_streaming,
-                  "openai_codex": codex_stream},
+                  "openai_codex": responses_stream},
     )
 
     from shim import create_app  # local import: keeps argparse errors fast
