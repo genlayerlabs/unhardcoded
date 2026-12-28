@@ -131,14 +131,23 @@ route names it in `allowed_route`:
 
 The ingress turns that into `403 caller_route_not_allowed` (the same code as the
 per-caller route allow-list) with the message `This key can call only
-route:compact.`; nothing is retried by well-behaved clients. A route that does
-not exist or is paused, and any other failure of the lookup, stays `503
-route_unavailable`. `allowed_route` must be a route slug; anything else is
-dropped and the message does not name a route.
+route:compact.`; nothing is retried by well-behaved clients. `allowed_route` must
+be a route slug; anything else is dropped and the message does not name a route.
+
+A `404` with a `reason` is also the caller's to fix:
+
+| `reason` | When | The ingress answers |
+| --- | --- | --- |
+| `no_default_route` | The call names no `model` and the key has no default route | `400 model_required` |
+| `route_not_found` | The route does not exist, is unpublished or is paused. `route` names it, and `bound` is true when it is the only route the key can call | `404 route_not_found` |
+| `route_alias_unavailable` | The key group replaces the route with one that is unpublished or paused | `404 route_not_found` |
+
+A `404` without a known `reason`, and any other failure of the lookup, stays
+`503 route_unavailable`.
 
 Cost of a refusal, on top of the route lookup the ingress already makes (the
 lookup count is unchanged and the lookup stays uncached): the client reads the
-403 body, which is a small JSON object, and the ingress records the rejection in
+response body, which is a small JSON object, and the ingress records the rejection in
 memory (one small event, a metrics counter and the stats counter under their
 locks, appended to the dashboard's recent-rejections deque, which holds at most
 `DASHBOARD_RECENT_LIMIT` entries, default 200). It makes no store query and no

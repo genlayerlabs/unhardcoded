@@ -4285,6 +4285,20 @@ def _published_route_outcome(status: int, error_type: str | None, error_code: st
     return "other", fallback
 
 
+_PUBLISHED_ROUTE_PATHS = ("v1/chat/completions", "v1/responses", "v1/compact")
+
+
+def _route_required_message(model: str, payload: dict) -> str:
+    shown = (model if len(model) <= 100 else model[:100] + "…").encode("utf-8", "replace").decode()
+    message = (f'"{shown}" is not a published route. Set "model" to one, for example "model": "route:production". '
+               "GET /v1/models lists the routes this key can call.")
+    if (model.startswith(("policy:", "profile:", "family:", "pin:"))
+            or payload.get("policy_ir") is not None or payload.get("flow_ir") is not None):
+        message += (" policy_ir, flow_ir and policy:, profile:, family: or pin: models do not work with this key: "
+                    "publish the policy as a route instead.")
+    return message
+
+
 async def _route_models(auth: dict, after: str | None) -> JSONResponse:
     if after and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", after):
         return JSONResponse(status_code=400, content={"error": {
@@ -4349,6 +4363,12 @@ async def proxy(path: str, request: Request) -> Response:
         # SaaS keys address published routes only. Raw policies, profiles and
         # pins cannot replace the workspace's published restrictions.
         import re
+        if request.method != "POST" or path not in _PUBLISHED_ROUTE_PATHS:
+            supported = ", ".join(f"POST /{p}" for p in _PUBLISHED_ROUTE_PATHS)
+            return JSONResponse(status_code=400, content={"error": {
+                "message": f"{request.method} /{path[:100]} is not available with this key. "
+                           f"Use {supported} or GET /v1/models.",
+                "type": "invalid_request_error", "code": "endpoint_not_supported"}})
         try:
             payload = json.loads(body)
             if not isinstance(payload, dict):
@@ -4358,11 +4378,10 @@ async def proxy(path: str, request: Request) -> Response:
                 "message": "Provide a JSON request object.", "type": "invalid_request_error"}})
         raw_model = payload.get("model") or payload.get("name")
         use_key_default = raw_model in (None, "", "auto")
-        if (request.method != "POST" or path not in {"v1/chat/completions", "v1/responses", "v1/compact"}
-                or not (use_key_default or re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route or ""))):
+        if not (use_key_default or re.fullmatch(r"route:[a-z0-9][a-z0-9-]{0,79}", requested_route or "")):
             return JSONResponse(status_code=400, content={"error": {
-                "message": "Use a published route, for example model='route:production'.",
-                "type": "invalid_request_error", "code": "route_required"}})
+                "message": _route_required_message(requested_route or "", payload),
+                "type": "invalid_request_error", "code": "route_required", "param": "model"}})
         if path == "v1/compact" and payload.get("decision_policy_ir") is not None:
             return JSONResponse(status_code=400, content={"error": {
                 "message": "decision_policy_ir is unavailable here: the published route selects the models.",
@@ -4388,6 +4407,10 @@ async def proxy(path: str, request: Request) -> Response:
             _record_reject(reason="route_not_allowed", path="/" + path, caller=caller, status=403, route=requested_route)
             return JSONResponse(status_code=403, content={"error": {
                 "message": str(exc), "type": "auth_error", "code": "caller_route_not_allowed"}})
+        except control_plane_client.RouteRequestInvalid as exc:
+            _record_reject(reason=exc.code, path="/" + path, caller=caller, status=exc.status, route=requested_route)
+            return JSONResponse(status_code=exc.status, content={"error": {
+                "message": str(exc), "type": "invalid_request_error", "code": exc.code, "param": "model"}})
         except control_plane_client.RouteUnavailable as exc:
             return JSONResponse(status_code=503, content={"error": {
                 "message": str(exc), "type": "server_error", "code": "route_unavailable"}})

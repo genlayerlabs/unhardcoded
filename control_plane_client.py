@@ -453,6 +453,44 @@ class RouteNotAllowed(RouteUnavailable):
                          else "This key may not use this route.")
 
 
+class RouteRequestInvalid(RouteUnavailable):
+    """The caller must change `model`: retrying the same request cannot succeed."""
+
+    def __init__(self, status: int, code: str, message: str):
+        self.status, self.code = status, code
+        super().__init__(message)
+
+
+def _invalid_route_request(response, name: str) -> RouteRequestInvalid | None:
+    if getattr(response, "status_code", None) != 404:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    reason = data.get("reason") if isinstance(data, dict) else None
+    if reason == "no_default_route":
+        return RouteRequestInvalid(400, "model_required", (
+            'Set "model" to a published route, for example "model": "route:production". It is required because '
+            "this key has no default route. GET /v1/models lists the routes this key can call."))
+    if reason == "route_alias_unavailable" and name != "__key_default__":
+        return RouteRequestInvalid(404, "route_not_found", (
+            f"The key group of this key replaces route:{name} with another route, which is not published or is "
+            "paused. Publish or resume that route, or change the route aliases of the key group."))
+    if reason != "route_not_found":
+        return None
+    if name != "__key_default__" and data.get("bound") is not True:
+        return RouteRequestInvalid(404, "route_not_found", (
+            f"route:{name} is not published in this key's environment, or it is paused. "
+            'Set "model" to one of the routes listed by GET /v1/models, or publish this one.'))
+    route = data.get("route")
+    known = f", route:{route}," if isinstance(route, str) and _ROUTE_SLUG_RE.fullmatch(route) else ""
+    subject = "The only route this key can call" if data.get("bound") is True else "This key's default route"
+    return RouteRequestInvalid(404, "route_not_found", (
+        f"{subject}{known} is not published or is paused. "
+        "Publish or resume it, or use another key."))
+
+
 def _route_not_allowed(response) -> RouteNotAllowed | None:
     if getattr(response, "status_code", None) != 403:
         return None
@@ -680,6 +718,9 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
         refused = _route_not_allowed(response)
         if refused is not None:
             raise refused
+        invalid = _invalid_route_request(response, name)
+        if invalid is not None:
+            raise invalid
         response.raise_for_status()
         data = response.json()
         if scoped:
@@ -691,10 +732,10 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
             raise ValueError("invalid route contract")
         data["key"], data["limits"] = _parse_key_limits(data, scoped)
         return data
-    except RouteNotAllowed:
+    except (RouteNotAllowed, RouteRequestInvalid):
         raise
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
-        raise RouteUnavailable("This route is unavailable or has not been published.") from exc
+        raise RouteUnavailable("The route could not be looked up. Try again later.") from exc
 
 
 def log_collision_once(consumer: str) -> None:
