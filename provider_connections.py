@@ -8,7 +8,7 @@ import re
 
 LABELS = {'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'anthropic': 'Anthropic',
           'gemini': 'Gemini', 'bedrock': 'Amazon Bedrock', 'antseed': 'AntSeed',
-          'io_net': 'IO.net', 'openai_codex': 'ChatGPT / Codex', 'ollama': 'Ollama'}
+          'io_net': 'IO.net', 'openai_codex': 'ChatGPT / Codex', 'chatgpt': 'ChatGPT plan', 'ollama': 'Ollama'}
 
 
 def label(pid):
@@ -41,8 +41,9 @@ def connections(host):
         group = p.get('source') or pid.removesuffix('_market')
         mode = ('aws' if p.get('api_kind') == 'bedrock' else
                 'buyer' if str(p.get('discovery_id', '')).startswith('antseed') else
+                'plan' if pid == 'chatgpt' else
                 'key' if key else 'managed')
-        if mode in ('aws', 'buyer'):
+        if mode in ('aws', 'buyer', 'plan'):
             key = None
         group_key = (group, key, mode)
         item = groups.setdefault(group_key, {'id': group, 'label': p.get('endpoint_label') or label(group),

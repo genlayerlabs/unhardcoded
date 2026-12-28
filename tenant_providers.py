@@ -12,6 +12,7 @@ import logging
 import math
 import time
 
+import chatgpt_plan
 import tenant_endpoints
 
 
@@ -19,7 +20,7 @@ _cache = OrderedDict()
 
 
 def configure(catalog, env, connections):
-    allowed = tenant_endpoints.configure(catalog, env, connections)
+    allowed = tenant_endpoints.configure(catalog, env, connections) | chatgpt_plan.configure(catalog, env, connections)
     aws = connections.get('bedrock') or {}
     if aws.get('access_key_id') and aws.get('secret_access_key') and aws.get('region'):
         env.update(AWS_ACCESS_KEY_ID=aws['access_key_id'], AWS_SECRET_ACCESS_KEY=aws['secret_access_key'],
@@ -259,6 +260,8 @@ async def prepare(host):
     if configs.get('bedrock') and host._env.get('AWS_ACCESS_KEY_ID'):
         ids = [pid for pid, p in host.catalog()['providers'].items() if p.get('api_kind') == 'bedrock']
         tasks.append(one('bedrock', _aws, ids))
+    if chatgpt_plan.PROVIDER in (host._tenant_allowed or ()):
+        tasks.append(one(chatgpt_plan.PROVIDER, chatgpt_plan.prepare, [chatgpt_plan.PROVIDER]))
     if configs.get('antseed') and host._env.get('ANTSEED_BYO_URL'):
         tasks.append(one('antseed', _buyer, ['antseed']))
     from sources.openrouter import reference_origin

@@ -12,6 +12,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 import byo_http
+import chatgpt_plan
 import control_plane_client as cp
 import host_store
 import settings
@@ -251,7 +252,7 @@ async def _probe(host, tenant_id, provider_id, scope):
     catalog = host.catalog()
     provider = catalog.get("providers", {}).get(provider_id)
     dynamic = provider is None and provider_id.startswith("byo_")
-    if provider is None and not dynamic:
+    if provider is None and not dynamic and provider_id != chatgpt_plan.PROVIDER:
         raise ProbeFailure("unknown")
     provider = provider or {}
     connection_ref = scope.get("connection_ref")
@@ -261,8 +262,8 @@ async def _probe(host, tenant_id, provider_id, scope):
         )
     else:
         structured = "bedrock" if provider.get("api_kind") == "bedrock" else None
-        if provider_id == "antseed":
-            structured = "antseed"
+        if provider_id in ("antseed", chatgpt_plan.PROVIDER):
+            structured = provider_id
         if dynamic:
             structured = tenant_endpoints.GROUP
         env, connections = await cp.probe_connection(
@@ -282,6 +283,11 @@ async def _probe(host, tenant_id, provider_id, scope):
         provider = catalog["providers"][provider_id]
         config = connections[tenant_endpoints.GROUP][provider["endpoint_name"]]
         return await _endpoint_probe(provider, env, config, catalog)
+    if provider_id == chatgpt_plan.PROVIDER:
+        try:
+            return {"model_count": len(await chatgpt_plan.discover(env))}
+        except httpx.HTTPStatusError as exc:
+            raise _provider_failure(exc.response.status_code, None) from None
     if provider.get("api_kind") == "bedrock":
         return {"model_count": await asyncio.to_thread(_bedrock_probe, env)}
     if provider_id == "antseed":

@@ -44,6 +44,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+import chatgpt_plan
 import control_plane_client
 from env_coerce import env_int
 import host_store
@@ -403,7 +404,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     # subscription backends (codex) are billed $0 per request — their ranking
     # price is a scarcity shadow price, not a cost
-    subscription_providers = frozenset(
+    subscription_providers = frozenset({chatgpt_plan.PROVIDER}) | frozenset(
         pid for pid, p in ((host.catalog() or {}).get("providers") or {}).items()
         if isinstance(p, dict) and p.get("api_kind") == "openai_codex")
 

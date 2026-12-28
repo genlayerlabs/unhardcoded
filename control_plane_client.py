@@ -378,7 +378,7 @@ async def tenant_connections(
                 raise ValueError('invalid managed provider authorization')
             managed = tuple(grants)
         return ({k: v for k, v in raw.items() if k in allowed_env and isinstance(v, str) and v},
-                {p: connections[p] for p in ('bedrock', 'antseed', 'openai_compatible')
+                {p: connections[p] for p in ('bedrock', 'antseed', 'openai_compatible', 'chatgpt')
                  if isinstance(connections.get(p), dict)}, managed,
                 _connection_refs(data.get('connection_refs')))
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
