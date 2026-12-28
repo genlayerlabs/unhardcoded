@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import control_plane_client
 from env_coerce import env_int
@@ -144,14 +144,19 @@ class ChatRequest(BaseModel):
 
 
 class DecisionsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """OpenRouter's /api/v1/decisions body, plus the router's own fields."""
+    model_config = ConfigDict(extra="allow")  # the handler names the unsupported fields
     model: str = ""
-    state: Any
-    questions: dict
+    state: Any = None
+    questions: Any = None
     policy_ir: list | None = None
     timeout_ms: int | None = None
     first_token_timeout_ms: int | None = None
-    session: str | None = None
+    session: Any = None
+    session_id: Any = None
+    # Observability labels of OpenRouter: accepted, not used.
+    user: Any = None
+    trace: Any = None
 
 
 class ResponsesRequest(BaseModel):
@@ -1417,22 +1422,41 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
 
     @app.post("/v1/decisions")
     @app.post("/v1/systemone")
-    async def decisions(req: DecisionsRequest, request: Request):
+    async def decisions(request: Request):
+        await _activate_tenant(request)
+        # FastAPI's own validation error echoes the input, which JSON cannot always carry.
+        try:
+            req = DecisionsRequest.model_validate(await request.json())
+        except ValidationError as exc:
+            error = exc.errors(include_url=False, include_input=False, include_context=False)[0]
+            field = ascii(".".join(map(str, error["loc"])))[:100]
+            return _openai_error(f"Invalid request field {field}: {error['msg']}", 'invalid_request_error', 400)
+        except (ValueError, RecursionError):
+            return _openai_error('Provide a JSON request object.', 'invalid_request_error', 400)
+        return await _handle_decisions(req, request)
+
+    async def _handle_decisions(req: DecisionsRequest, request: Request | None = None):
         from decision_protocol import validate_payload, decision_family
         try:
+            if req.model_extra:
+                raise ValueError(f"Unsupported fields: {', '.join(sorted(req.model_extra))[:500]}.")
             payload = validate_payload({'state': req.state, 'questions': req.questions})
+            for value in (req.session, req.session_id):
+                if value is not None and not isinstance(value, str):
+                    raise ValueError('session and session_id must be text.')
+                (value or '').encode()
             for value in (req.timeout_ms, req.first_token_timeout_ms):
                 if value is not None and not 1 <= value <= 120000:
                     raise ValueError('Decision timeouts must be between 1 and 120000 ms.')
         except (ValueError, TypeError, RecursionError) as exc:
             return _openai_error(str(exc), 'invalid_request_error', 400)
-        await _activate_tenant(request)
-        chat = ChatRequest(model=req.model, session=req.session,
+        chat = ChatRequest(model=req.model, session=req.session or req.session_id,
                            timeout_ms=req.timeout_ms, first_token_timeout_ms=req.first_token_timeout_ms)
-        _session_from_header(chat, request)
+        if request is not None:
+            _session_from_header(chat, request)
         contract = _request_to_contract(chat, default_profile, None)
-        contract.update(protocol='decisions', decision=payload)
-        if req.model and not req.model.startswith(('family:', 'pin:', 'policy:')):
+        contract.update(protocol='decisions', decision=payload, allow_refusal=True)
+        if req.model and not req.model.startswith(('family:', 'pin:', 'policy:', 'route:')):
             contract['requirements'] = {'model_family': decision_family(req.model)}
         if req.policy_ir is not None:
             contract['policy_ir'] = req.policy_ir
@@ -1455,8 +1479,12 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
         data = (result.get('response') or {}).get('decision')
         if not isinstance(data, dict):
             return _openai_error('Invalid decision provider response', 'server_error', 502)
-        return {**data, 'x_router': _build_x_router(result, subscription_providers,
-                                                  session=chat.session, owner=chat.caller)}
+        x_router = _build_x_router(result, subscription_providers, session=chat.session, owner=chat.caller)
+        usage = dict(data['usage'])
+        if usage.get('cost') is None and usage.get('input_tokens') is not None and x_router['cost_usd'] is not None:
+            usage['cost'] = x_router['cost_usd']
+        return {'id': f'gen-dec-{uuid.uuid4().hex[:24]}', 'provider': x_router['provider'],
+                **data, 'usage': usage, 'x_router': x_router}
 
     @app.post("/{profile_name}/v1/chat/completions")
     async def chat_completions_profiled(profile_name: str, req: ChatRequest, request: Request):
@@ -1859,7 +1887,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             yield _streaming.encode_error_event(err, err)
         yield _streaming.DONE_EVENT
 
-    install_saas(app, host, _handle_chat, ChatRequest)
+    install_saas(app, host, _handle_chat, ChatRequest, _handle_decisions, DecisionsRequest)
     return app
 
 

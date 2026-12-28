@@ -1037,6 +1037,14 @@ def drain_settles(timeout: float = 10.0) -> None:
     concurrent.futures.wait(list(_pending_settles), timeout=timeout)
 
 
+_DECISION_PATHS = ("v1/decisions", "v1/systemone")
+
+
+def _ledger_session(session: str | None) -> str | None:
+    """A session that Postgres can store and index: an insert that fails loses the call's cost."""
+    return session and session.replace("\0", "").encode("utf-8", "replace").decode()[:512]
+
+
 def _requested_route_from(path: str, body: bytes | None) -> str | None:
     route = None
     if body:
@@ -1054,7 +1062,7 @@ def _requested_route_from(path: str, body: bytes | None) -> str | None:
     # restricted to profile:default is not rejected before reaching the router.
     if not route and parts in (["v1", "chat", "completions"], ["v1", "responses"]):
         route = "profile:default"
-    if not route and parts in (["v1", "decisions"], ["v1", "systemone"]):
+    if not route and "/".join(parts) in _DECISION_PATHS:
         route = "policy:decisions"
     return str(route).strip() if route else None
 
@@ -4285,7 +4293,7 @@ def _published_route_outcome(status: int, error_type: str | None, error_code: st
     return "other", fallback
 
 
-_PUBLISHED_ROUTE_PATHS = ("v1/chat/completions", "v1/responses", "v1/compact")
+_PUBLISHED_ROUTE_PATHS = ("v1/chat/completions", "v1/responses", "v1/compact", *_DECISION_PATHS)
 
 
 def _route_required_message(model: str, payload: dict) -> str:
@@ -4414,6 +4422,16 @@ async def proxy(path: str, request: Request) -> Response:
         except control_plane_client.RouteUnavailable as exc:
             return JSONResponse(status_code=503, content={"error": {
                 "message": str(exc), "type": "server_error", "code": "route_unavailable"}})
+        decision_route = (published_route.get("execution") or {}).get("protocol") == "decisions"
+        if decision_route != (path in _DECISION_PATHS):
+            _record_reject(reason="route_not_supported", path="/" + path, caller=caller, status=400,
+                           route=requested_route)
+            return JSONResponse(status_code=400, content={"error": {
+                "message": (f'"{requested_route}" answers decisions, not chat. Send "state" and "questions" to '
+                            f'POST /v1/decisions, or set "model" to a chat route.' if decision_route else
+                            f'"{requested_route}" answers chat, not decisions. Set "model" to a route published as '
+                            f'JSON with "protocol": "decisions", or call POST /v1/chat/completions.'),
+                "type": "invalid_request_error", "code": "route_not_supported", "param": "model"}})
         if path == "v1/compact" and "_auto_contract" in payload:
             return JSONResponse(status_code=400, content={"error": {
                 "message": "Automatic routes cannot compact a conversation. Use another route.",
@@ -4837,7 +4855,7 @@ async def proxy(path: str, request: Request) -> Response:
                 caller=caller, method=request.method, path="/" + path, status=status,
                 latency_ms=latency_ms, provider=provider, model_family=model_family,
                 served_model_id=served_model_id, served_by=served_by, requested_model=requested_model,
-                session=session_id, tokens_in=tokens_in, tokens_out=tokens_out,
+                session=_ledger_session(session_id), tokens_in=tokens_in, tokens_out=tokens_out,
                 tokens_total=tokens_total, tokens_cached=tokens_cached, cost_usd=cost_usd,
                 cost_basis=cost_basis, winning_inference_cost_usd=winning_inference_cost_usd,
                 winning_inference_cost_basis=winning_inference_cost_basis,
@@ -4948,8 +4966,9 @@ async def proxy(path: str, request: Request) -> Response:
                 parsed_body = json.loads(body.decode("utf-8"))
                 if isinstance(parsed_body, dict):
                     requested_model = parsed_body.get("model")
-                    if parsed_body.get("session"):
-                        session_id = str(parsed_body.get("session"))
+                    session = parsed_body.get("session") or path in _DECISION_PATHS and parsed_body.get("session_id")
+                    if session:
+                        session_id = str(session)
             except Exception:
                 pass
         if shared_budget:
@@ -5279,6 +5298,8 @@ class _DeliveredText:
             # The summary is the only message that the caller did not send.
             summary = next((m for m in body["messages"] if m not in request["messages"]), {})
             events.append({"delta": summary.get("content")})
+        if isinstance(body.get("answers"), dict):
+            events.append({"delta": json.dumps(body["answers"])})
         for event in events:
             self._count(event)
         for frame in responses_sse_events(body):
@@ -5319,6 +5340,8 @@ def _input_bytes(payload: dict) -> int:
     messages = [payload.get("messages"), converted]
     pending = [(item, False, None) for item in messages]
     pending += [(payload.get(key), None, None) for key in ("tools", "tool_choice", "response_format")]
+    if "questions" in payload and "messages" not in payload and "input" not in payload:
+        pending += [(payload.get("state"), False, None), (payload["questions"], None, None)]
     size = 0
     while pending:
         # `media`: whether the item is inside a media part; None where there are none.

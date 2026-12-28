@@ -20,7 +20,15 @@ def known_decision_model(model):
     return bool(re.fullmatch(r'jev-(?:latest|\d[\w.-]*)', decision_family(model), re.I))
 
 
+def _description(value):
+    """Providers read text and structured JSON alike."""
+    if isinstance(value, str):
+        return len(value) <= 2000
+    return isinstance(value, (dict, list)) and len(json.dumps(value, ensure_ascii=False)) <= 2000
+
+
 def validate_payload(payload):
+    """Return the checked payload in the providers' vocabulary."""
     if not isinstance(payload, dict) or set(payload) != {'state', 'questions'}:
         raise ValueError('Provide state and questions.')
     if not isinstance(payload['state'], (str, dict, list)):
@@ -28,14 +36,19 @@ def validate_payload(payload):
     questions = payload['questions']
     if not isinstance(questions, dict) or not 1 <= len(questions) <= 32:
         raise ValueError('Provide between 1 and 32 questions.')
+    # OpenRouter's other name for noul. The answer has type noul.
+    questions = {name: {**question, 'type': 'noul'}
+                 if isinstance(question, dict) and question.get('type') == 'predicate' else question
+                 for name, question in questions.items()}
+    payload = {**payload, 'questions': questions}
     for name, question in questions.items():
         if not isinstance(name, str) or not 1 <= len(name) <= 64 or not isinstance(question, dict):
             raise ValueError('Invalid question.')
         if set(question) - {'type', 'instructions', 'criteria'}:
             raise ValueError('Unsupported question field.')
         instruction = question.get('instructions')
-        if not isinstance(instruction, str) or not 1 <= len(instruction) <= 2000:
-            raise ValueError('Each question needs instructions (1–2000 characters).')
+        if instruction is not None and (instruction in ('', [], {}) or not _description(instruction)):
+            raise ValueError('instructions must be text, an object or an array of 1–2000 characters.')
         kind, criteria = question.get('type'), question.get('criteria')
         if kind == 'choice':
             if not isinstance(criteria, dict) or not 1 <= len(criteria) <= 32:
@@ -52,15 +65,19 @@ def validate_payload(payload):
                 raise ValueError('Noul criteria must describe true and false.')
             values = (criteria or {}).values()
         else:
-            raise ValueError('Supported question types: choice, score, noul.')
-        if any(v is not None and (not isinstance(v, str) or len(v) > 2000) for v in values):
+            raise ValueError('Supported question types: choice, score, noul (predicate).')
+        if any(v is not None and not _description(v) for v in values):
             raise ValueError('Invalid criterion description.')
     if len(json.dumps(payload, allow_nan=False).encode()) > MAX_REQUEST_BYTES:
         raise ValueError('Decision request exceeds 32000 bytes.')
+    try:
+        json.dumps(payload, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise ValueError('state and questions must contain valid Unicode text.') from None
     return payload
 
 
-def validate_response(data, payload):
+def validate_response(data, payload, *, allow_refusal=False):
     if not isinstance(data, dict) or not isinstance(data.get('model'), str) or not data['model']:
         raise ValueError('Missing decision model.')
     answers = data.get('answers')
@@ -70,6 +87,8 @@ def validate_response(data, payload):
     for key, question in payload['questions'].items():
         answer = answers[key]
         kind = question['type']
+        if allow_refusal and isinstance(answer, dict) and answer.get('type') == 'refusal':
+            continue
         if not isinstance(answer, dict) or answer.get('type') != kind:
             raise ValueError('Invalid answer type.')
         if answer.get('confidence') is not None and not probability(answer['confidence']):
@@ -101,4 +120,7 @@ def validate_response(data, payload):
     cost = usage.get('cost')
     if cost is not None and (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
         raise ValueError('Invalid cost.')
-    return {'model': data['model'], 'answers': answers, 'usage': usage}
+    result = {'model': data['model'], 'answers': answers, 'usage': usage}
+    # The caller's response cannot carry NaN or lone surrogates.
+    json.dumps(result, allow_nan=False, ensure_ascii=False).encode()
+    return result

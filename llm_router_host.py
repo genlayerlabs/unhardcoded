@@ -827,6 +827,7 @@ end
                 req = self._pin_route(_to_py(step["request"]) or {})
                 if req.get('protocol') == 'decisions':
                     req['decision'] = json.loads(req['decision'])
+                    req['allow_refusal'] = contract.get('allow_refusal', False)
                 if (contract.get("first_token_timeout_ms") is not None
                         and req.get("first_token_timeout_ms") is None):
                     req["first_token_timeout_ms"] = contract["first_token_timeout_ms"]
