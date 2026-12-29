@@ -1,23 +1,23 @@
-"""A tenant's own ChatGPT plan, through OpenAI's Sign in with ChatGPT.
+"""A tenant's own ChatGPT plan, through the connector on the user's own computer.
 
-The control plane signs the user in and sends a short-lived access token; the
-provider exists only in that request's catalog. Off by default, as OpenAI's terms
-restrict it: https://openai.com/policies/sign-in-with-chatgpt-terms/. The wire
-rules: https://developers.openai.com/siwc/token-sharing-open-source.
+The connector holds the OpenAI tokens and sends the requests; connector_relay.py
+carries them there. The provider exists only in the catalog of a request whose tenant
+has a connection. Off without CHATGPT_RELAY_URL, as OpenAI's terms restrict it:
+https://openai.com/policies/sign-in-with-chatgpt-terms/. The wire rules:
+https://developers.openai.com/siwc/token-sharing-open-source.
 """
 import json
 import os
 
 import httpx
 
-import byo_http
+import control_plane_client as cp
 from codex_backend import aggregate_codex_sse, build_codex_body
-from provider_adapters.common import (ImageError, content_blocks, drive_http_sse, err, has_image, ignore_delta,
-                                      image_error, reject_images)
+from provider_adapters.common import (ImageError, content_blocks, drive_http_sse, drop_impossible_usage, err,
+                                      has_image, ignore_delta, image_error, reject_images)
 
 PROVIDER = "chatgpt"
-BASE_URL = "https://api.openai.com/v1"
-TOKEN_ENV = "CHATGPT_ACCESS_TOKEN"
+CONNECTION_ENV = "CHATGPT_CONNECTION_ID"
 USAGE_URL = "https://chatgpt.com/settings/usage"
 LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 # Codes that also arrive inside a stream, where no HTTP status classifies them.
@@ -26,44 +26,64 @@ ERROR_KINDS = {
     "subscription_sharing_user_not_eligible": "auth_error",
     "subscription_sharing_invalid_user": "auth_error",
     "subscription_sharing_unsupported_capability": "bad_request",
+    "chatgpt_sign_in_required": "auth_error",
+    "connector_busy": "server_error",
 }
 NAMESPACE = "app"
 MAX_LISTING = 4 * 1024 * 1024
+MAX_MODELS = 512
 DEFAULT_CONTEXT = 128000
 TERMINAL = {"response.completed", "response.incomplete", "response.failed", "error"}
+_client = None
 
 
-def enabled():
-    return os.getenv("CHATGPT_SIGN_IN_ENABLED") == "1"
+def relay_url():
+    return os.getenv("CHATGPT_RELAY_URL", "").rstrip("/")
+
+
+def _get_client():
+    global _client
+    if not cp.trusted_transport_ok(relay_url()):
+        raise httpx.UnsupportedProtocol("The ChatGPT relay requires HTTPS")
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=30, limits=httpx.Limits(max_connections=None))
+    return _client
+
+
+def _headers():
+    return {"Authorization": f"Bearer {cp.CONTROL_PLANE_INTERNAL_SECRET}"}
+
+
+def _url(connection_id, name):
+    return f"{relay_url()}/connections/{int(connection_id)}/v1/{name}"
 
 
 def configure(catalog, env, connections):
     config = connections.get(PROVIDER)
-    token = config.get("access_token") if isinstance(config, dict) else None
-    if not enabled() or not isinstance(token, str) or not token.strip() or PROVIDER in catalog["providers"]:
+    connection_id = config.get("connection_id") if isinstance(config, dict) else None
+    if (not relay_url() or type(connection_id) is not int or connection_id <= 0
+            or PROVIDER in catalog["providers"]):
         return set()
-    env[TOKEN_ENV] = token
+    env[CONNECTION_ENV] = str(connection_id)
     # The engine knows the Responses API as `openai_codex`; `is_plan` tells the two apart.
     catalog["providers"][PROVIDER] = dict(discovery="marketplace", discovery_id=PROVIDER, tier="partner",
-                                          api_kind="openai_codex", base_url=BASE_URL, auth_env=TOKEN_ENV,
+                                          api_kind="openai_codex", base_url=relay_url(), auth_env=CONNECTION_ENV,
                                           market_price_cap=dict(input=1000, output=1000))
     return {PROVIDER}
 
 
 def is_plan(request):
-    return request.get("provider_id") == PROVIDER and request.get("auth_env") == TOKEN_ENV
+    return request.get("provider_id") == PROVIDER and request.get("auth_env") == CONNECTION_ENV
 
 
 async def discover(env):
-    async with byo_http.buyer_client() as client:
-        async with client.stream("GET", BASE_URL + "/models",
-                                 headers={"Authorization": "Bearer " + env[TOKEN_ENV]}) as response:
-            response.raise_for_status()
-            body = bytearray()
-            async for chunk in response.aiter_bytes(chunk_size=65536):
-                body.extend(chunk)
-                if len(body) > MAX_LISTING:
-                    raise ValueError("The model listing is too large")
+    async with _get_client().stream("GET", _url(env[CONNECTION_ENV], "models"), headers=_headers()) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for chunk in response.aiter_bytes(chunk_size=65536):
+            body.extend(chunk)
+            if len(body) > MAX_LISTING:
+                raise ValueError("The model listing is too large")
     rows = json.loads(body)["models"]
     offers = []
     for row in rows:
@@ -72,10 +92,12 @@ async def discover(env):
             continue
         context = row.get("context_window")
         offers.append(dict(
-            model_family=slug, wire_model_id=slug, protocol="chat", seller_endpoint=BASE_URL,
+            model_family=slug, wire_model_id=slug, protocol="chat", seller_endpoint=relay_url(),
             capabilities={"context": context if type(context) is int and context > 0 else DEFAULT_CONTEXT,
                           "supports_tools": True},
             price_in_usd_per_mtok=0, price_out_usd_per_mtok=0))
+        if len(offers) == MAX_MODELS:
+            break
     return offers
 
 
@@ -124,9 +146,9 @@ def _parts(content):
 
 
 async def stream(request, emit, *, env_get, timeout_s=120.0):
-    token = env_get(TOKEN_ENV)
-    if not token:
-        return err("auth_error", 0, 0, "sign in with ChatGPT again")
+    connection_id = env_get(CONNECTION_ENV)
+    if not connection_id:
+        return err("auth_error", 0, 0, "no ChatGPT connector")
     try:
         body = build_body(request)
     except ImageError as exc:
@@ -146,18 +168,25 @@ async def stream(request, emit, *, env_get, timeout_s=120.0):
             acc.emitted = True
 
     timeout = (request.get("timeout_ms") or int(timeout_s * 1000)) / 1000.0
-    async with byo_http.buyer_client() as client:
-        # The token only ever goes to OpenAI: a request's base_url is not trusted here.
-        acc, failure = await drive_http_sse(
-            client=client, url=BASE_URL + "/responses", body=body, timeout=httpx.Timeout(timeout),
-            headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream", "User-Agent": "unhardcoded"},
-            request=request, on_event=on_event)
+    try:
+        client = _get_client()
+    except httpx.UnsupportedProtocol as exc:
+        return err("network_error", 0, 0, str(exc))
+    # A request's base_url is not trusted here: the bridge secret only goes to the relay.
+    acc, failure = await drive_http_sse(
+        client=client, url=_url(connection_id, "responses"), body=body, timeout=httpx.Timeout(timeout),
+        headers=_headers(), request=request, on_event=on_event)
     if failure is None:
         if not ended:
             return err("stream_interrupted", acc.status, acc.latency(), "the response ended early")
-        failure = aggregate_codex_sse(lines, acc.latency())
-        if failure["ok"]:
-            return failure
+        # The answer comes from a program on the user's computer, so it can be anything.
+        try:
+            failure = aggregate_codex_sse(lines, acc.latency())
+            if failure["ok"]:
+                drop_impossible_usage(failure["response"])
+                return failure
+        except (AttributeError, TypeError, ValueError):
+            return err("server_error", acc.status, acc.latency(), "the ChatGPT connector sent an invalid answer")
     for code, kind in ERROR_KINDS.items():
         if code in failure["error_message"]:
             failure = {**failure, "error_kind": kind}

@@ -470,17 +470,21 @@ def _peer_usage(usage):
     return clean
 
 
+def drop_impossible_usage(response):
+    for key in ("tokens_in", "tokens_out", "tokens_total", "tokens_cached", "tokens_reasoning"):
+        value = response.get(key)
+        if value is not None and not (type(value) is int and 0 <= value <= MAX_PEER_TOKENS):
+            response[key] = None
+    if isinstance(response.get("provider_usage"), dict):
+        response["provider_usage"] = _peer_usage(response["provider_usage"])
+
+
 def mark_peer_response(result: dict, request: dict, headers) -> dict:
     """Drop what an antseed seller cannot be trusted with in its answer, and keep
     the id under which the buyer records its bill (see seller_bills.py)."""
     response = result.get("response")
     if response and (request.get("offer") or {}).get("peer_id"):
         response["cost_reported"] = None
-        for key in ("tokens_in", "tokens_out", "tokens_total", "tokens_cached", "tokens_reasoning"):
-            value = response.get(key)
-            if value is not None and not (type(value) is int and 0 <= value <= MAX_PEER_TOKENS):
-                response[key] = None
-        if isinstance(response.get("provider_usage"), dict):
-            response["provider_usage"] = _peer_usage(response["provider_usage"])
+        drop_impossible_usage(response)
         response["peer_request_id"] = headers.get("x-antseed-request-id")
     return result
