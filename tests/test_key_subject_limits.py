@@ -421,7 +421,7 @@ def test_reservation_released_on_capacity_failure(monkeypatch):
     up = _Upstream()
     _saas(monkeypatch, limits={"monthly_budget_usd": "1", "rate_per_min": None, "burst": None}, upstream=up)
 
-    async def full():
+    async def full(_tenant_id):
         return False
     monkeypatch.setattr(auth_proxy, "_capacity_acquire", full)
     r = _post(TestClient(auth_proxy.app))
@@ -1647,3 +1647,24 @@ def test_cut_off_stream_keeps_the_credential_origin(monkeypatch, origin):
     assert recorded[-1]["cost_basis"] == "estimated_disconnect"
     details = recorded[-1]["usage_cost_details"] or {}
     assert (details.get("credential_origin"), details.get("connection_ref")) == (origin, "12" if origin else None)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_tenant_concurrency_refusal_releases_the_budget_and_the_slot(monkeypatch, stream):
+    require_host_store()
+    make = (lambda: _StreamResp()) if stream else (lambda: _JsonResp())
+    up = _saas(monkeypatch, limits={"monthly_budget_usd": 1.0}, upstream=_Upstream(make))
+    monkeypatch.setattr(auth_proxy, "MAX_INFLIGHT_REQUESTS_PER_TENANT", 1)
+    monkeypatch.setattr(auth_proxy, "_tenant_requests", {5: 1})
+    client = TestClient(auth_proxy.app)
+
+    refused = _post(client)
+    assert refused.status_code == 429
+    assert refused.headers["retry-after"]
+    assert refused.json()["error"]["code"] == "tenant_concurrency_limit"
+    assert not up.requests
+    assert _live_reservations() == 0
+
+    auth_proxy._tenant_requests.clear()
+    assert [_post(client).status_code for _ in range(3)] == [200] * 3
+    assert auth_proxy._tenant_requests == {}

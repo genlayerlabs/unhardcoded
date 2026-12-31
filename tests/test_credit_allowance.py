@@ -332,7 +332,7 @@ def test_refused_credits_take_nothing_from_the_caps(monkeypatch, client, allowan
 @pytest.mark.parametrize("refusal,status", [("capacity", 503), ("slots", 429)])
 def test_a_refusal_after_admission_releases_every_level(monkeypatch, client, refusal, status):
     if refusal == "capacity":
-        async def full():
+        async def full(_tenant_id):
             return False
         monkeypatch.setattr(auth_proxy, "_capacity_acquire", full)
     else:
@@ -343,6 +343,7 @@ def test_a_refusal_after_admission_releases_every_level(monkeypatch, client, ref
     up = _nested(monkeypatch, CAPS, monthly_budget_usd=Decimal("5"), shared_allowance=CREDIT)
     _put_shared(client, 0, "1", int(time.time()) + 60)
     assert _post(client).status_code == status
+    assert auth_proxy._tenant_requests == {}
     assert_settled(client, "0", "0")
     assert up.requests == []
 

@@ -242,6 +242,49 @@ def test_proxy_sheds_excess_load_with_retry_after(monkeypatch):
     assert auth_proxy._active_requests == 1
 
 
+@pytest.mark.asyncio
+async def test_tenant_concurrency_is_bounded_per_tenant(monkeypatch):
+    monkeypatch.setattr(auth_proxy, "MAX_INFLIGHT_REQUESTS_PER_TENANT", 1)
+    monkeypatch.setattr(auth_proxy, "MAX_INFLIGHT_REQUESTS_BY_TENANT", {7: 2, 8: 0})
+    monkeypatch.setattr(auth_proxy, "MAX_PENDING_REQUESTS", 1)
+    monkeypatch.setattr(auth_proxy, "CAPACITY_QUEUE_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(auth_proxy, "_capacity", asyncio.Semaphore(3))
+    monkeypatch.setattr(auth_proxy, "_active_requests", 0)
+    monkeypatch.setattr(auth_proxy, "_pending_requests", 0)
+    monkeypatch.setattr(auth_proxy, "_tenant_requests", {})
+
+    assert auth_proxy._tenant_at_capacity(8)
+    assert not auth_proxy._tenant_at_capacity(None)
+    for tenant in (6, 7, 7):
+        assert not auth_proxy._tenant_at_capacity(tenant)
+        assert await auth_proxy._capacity_acquire(tenant)
+    assert auth_proxy._tenant_at_capacity(6)
+    assert auth_proxy._tenant_at_capacity(7)
+
+    # A queued request counts against its tenant, and a timed out one stops counting.
+    waiter = asyncio.create_task(auth_proxy._capacity_acquire(5))
+    await asyncio.sleep(0)
+    assert auth_proxy._tenant_at_capacity(5)
+    assert await waiter is False
+    assert not auth_proxy._tenant_at_capacity(5)
+    cancelled = asyncio.create_task(auth_proxy._capacity_acquire(5))
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+
+    for tenant in (6, 7, 7):
+        auth_proxy._capacity_release(tenant)
+    assert auth_proxy._tenant_requests == {}
+    assert auth_proxy._active_requests == 0
+
+
+@pytest.mark.parametrize("raw", ["[]", '{"org": 1}', '{"1": -1}', '{"1": true}', '{"1": "2"}', '{"01": 1}', "{"])
+def test_tenant_concurrency_overrides_reject_bad_configuration(raw):
+    with pytest.raises(ValueError, match="MAX_INFLIGHT_REQUESTS_BY_TENANT"):
+        auth_proxy._load_tenant_inflight(raw)
+
+
 def test_prometheus_surface_has_autoscaling_and_availability_metrics(monkeypatch):
     monkeypatch.setattr(auth_proxy, "_active_requests", 7)
     monkeypatch.setattr(auth_proxy, "_pending_requests", 3)
@@ -644,6 +687,108 @@ async def test_provider_daily_spend_covers_concurrent_streams_and_tenant_calls(
     assert result["ok"]
     state = host_store_clean.provider_spend_state("bedrock", *spend_host.provider_spend_limit("bedrock"))
     assert Decimal(state["committed_usd"]) == Decimal("0.025")
+
+
+def test_tenant_provider_spend_is_separate_and_atomic(host_store_clean, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+
+    store = host_store_clean
+    cap, amount, tenant_cap = Decimal("0.50"), Decimal("0.10"), Decimal("0.30")
+    monkeypatch.setattr(store, "_PROVIDER_SPEND_DAY", "DATE '2026-01-01'")
+
+    def reserve(tenant):
+        try:
+            return store.reserve_provider_spend("shared", cap, amount, tenant, tenant_cap)
+        except store.TenantSpendDenied:
+            return "tenant"
+
+    def committed():
+        return Decimal(store.provider_spend_state("shared", cap, amount)["committed_usd"])
+
+    with ThreadPoolExecutor(8) as replicas:
+        results = list(replicas.map(reserve, [1] * 8))
+    assert results.count("tenant") == 5
+    # A tenant refusal does not touch the ceiling of the account.
+    assert committed() == Decimal("0.30")
+    day = next(result for result in results if result != "tenant")
+    assert [reserve(2), reserve(2)] == [day, day]
+    # The account is exhausted: the refused attempt must not be charged to the tenant.
+    assert reserve(2) is None
+    store.settle_provider_spend_async("shared", day, -amount, 1)
+    assert reserve(2) == day
+    assert reserve(2) == "tenant"
+    store.settle_provider_spend_async("shared", day, -amount, 2)
+    assert reserve(1) == day
+    assert reserve(1) == "tenant"
+
+    monkeypatch.setattr(store, "_PROVIDER_SPEND_DAY", "DATE '2026-01-02'")
+    assert reserve(1)
+    # A late settlement of the previous day leaves today alone.
+    store.settle_provider_spend_async("shared", day, -amount, 1)
+    assert committed() == amount
+    assert [reserve(1), reserve(1), reserve(1)][-1] == "tenant"
+
+
+@pytest.mark.parametrize("extra", [
+    '"tenant_daily_usd":"-1"', '"tenant_daily_usd":null', '"tenants":[]', '"tenants":{"org":"1"}',
+    '"tenants":{"01":"1"}', '"tenants":{"1":null}'])
+def test_tenant_provider_spend_rejects_bad_configuration(extra):
+    import provider_spend
+
+    with pytest.raises(ValueError, match="ROUTER_PROVIDER_DAILY_SPEND"):
+        provider_spend.load('{"bedrock":{"daily_usd":"1","max_attempt_usd":"0.1",%s}}' % extra)
+
+
+@pytest.mark.asyncio
+async def test_tenant_provider_spend_leaves_other_tenants_served(host_store_clean, monkeypatch):
+    from llm_router_host import LLMRouterHost
+    from saas_routes import compile_intent
+    from shim import _openai_error_from_router
+
+    monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "bedrock")
+    monkeypatch.setattr("llm_router_host._fold_route_outcome", lambda *args, **kwargs: None)
+    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/managed.lua", env={
+        "CUSTOM_CLOUD_SECRET": "fixture",
+        "ROUTER_PROVIDER_DAILY_SPEND": (
+            '{"bedrock":{"daily_usd":"1","max_attempt_usd":"0.10",'
+            '"tenant_daily_usd":"0.10","tenants":{"3":"0.20"}}}'),
+    })
+    host.init()
+
+    async def unmetered(request):
+        return {"ok": True, "response": {"text": "served"}}
+
+    host.set_async_call_hook(unmetered)
+    contract = {"policy_ir": compile_intent({"targets": ["bedrock|shared-model"]}),
+                "messages": [{"role": "user", "content": "test"}]}
+
+    async def call(tenant_id):
+        return await host.for_tenant(tenant_id, {}, ["bedrock"]).execute_async(contract)
+
+    assert (await call(1))["ok"]
+    denied = await call(1)
+    assert denied["error"] == "exhausted: tenant_spend_denied"
+    assert _openai_error_from_router(denied).status_code == 429
+    assert (await call(2))["ok"]
+    assert [(await call(3))["ok"] for _ in range(3)] == [True, True, False]
+    # The operator's own calls have no tenant limit.
+    assert [(await host.execute_async(contract))["ok"] for _ in range(2)] == [True, True]
+
+    async def metered(request):
+        return {"ok": True, "response": {"text": "served", "cost_reported": 0.01}}
+
+    # The reported cost replaces the bound on the tenant's limit too.
+    host.set_async_call_hook(metered)
+    assert [(await call(4))["ok"] for _ in range(2)] == [True, False]
+    with host_store_clean._get_pool().connection() as conn:
+        assert float(conn.execute("SELECT committed_usd FROM provider_tenant_daily_spend"
+                                  " WHERE tenant_id = 4").fetchone()[0]) == 0.01
+    # A tenant's own credentials are not limited.
+    own = {**contract, "policy_ir": compile_intent({
+        "targets": ["bedrock|shared-model", "custom_cloud|shared-model"]})}
+    result = await host.for_tenant(4, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["bedrock"]).execute_async(own)
+    assert result["chosen"]["provider_id"] == "custom_cloud"
 
 
 @pytest.mark.asyncio

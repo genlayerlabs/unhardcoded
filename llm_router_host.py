@@ -195,7 +195,7 @@ class LLMRouterHost:
         self._env: dict[str, str] = env if env is not None else dict(os.environ)
         self._provider_spend_config = (provider_spend_config if provider_spend_config is not None
             else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}")))
-        self._provider_spend_limits, self._provider_spend_ids = self._provider_spend_config
+        self._provider_spend_limits, self._provider_spend_ids, self._tenant_spend_limits = self._provider_spend_config
         self.provider_facts = provider_facts if provider_facts is not None else ProviderFacts()
         try:
             fact_max_age_s = int(self._env.get(_PROVIDER_FACT_MAX_AGE_ENV, "300"))
@@ -797,7 +797,7 @@ end
         contract = with_derived_needs(contract)  # an image needs a vision model, on every route kind
         session = contract.get("session")
         provider_diagnostics = []
-        spend_denials = set()
+        spend_denials = {}
         provider_attempt = 0
         engine_contract = contract
         if contract.get('protocol') == 'decisions':
@@ -854,15 +854,22 @@ end
                 day = None
                 if identity is not None:
                     spend = self._provider_spend_limits[identity]
+                    tenant_limit = self._tenant_spend_limit(identity)
+                    spend_tenant = self._tenant_id if tenant_limit is not None else None
                     if identity not in spend_denials:
+                        denial = "provider_spend_denied"
                         try:
                             day = await asyncio.wait_for(asyncio.to_thread(
-                                host_store.reserve_provider_spend, identity, *spend), timeout=1.5)
+                                host_store.reserve_provider_spend, identity, *spend, spend_tenant, tenant_limit),
+                                timeout=1.5)
+                        except host_store.TenantSpendDenied:
+                            denial = "tenant_spend_denied"
                         except Exception as exc:
                             _log.warning("Provider spend admission unavailable (%s)", type(exc).__name__)
+                        if day is None:
+                            spend_denials[identity] = denial
                     if day is None:
-                        spend_denials.add(identity)
-                        self._skip_candidate(handle, req, "provider_spend_denied")
+                        self._skip_candidate(handle, req, spend_denials[identity])
                         step = self.router.execute_step(handle, None, None)
                         continue
                 if on_attempt is not None:
@@ -877,7 +884,7 @@ end
                     if actual is not None:
                         if actual > spend[1]:
                             _log.warning("Reported cost exceeds the configured attempt bound for %s", identity)
-                        host_store.settle_provider_spend_async(identity, day, actual - spend[1])
+                        host_store.settle_provider_spend_async(identity, day, actual - spend[1], spend_tenant)
                 diagnostic = bounded_diagnostics(resp.get("diagnostics"))
                 if diagnostic and len(provider_diagnostics) < 32:
                     diagnostic.update(bounded_diagnostics({
@@ -909,6 +916,12 @@ end
 
     def provider_spend_limit(self, identity):
         return self._provider_spend_limits.get(identity)
+
+    def _tenant_spend_limit(self, identity):
+        if self._tenant_id is None:
+            return None
+        default, overrides = self._tenant_spend_limits[identity]
+        return overrides.get(self._tenant_id, default)
 
     def _uses_managed_credentials(self, request):
         return self._tenant_id is None or (

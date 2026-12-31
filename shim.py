@@ -2504,7 +2504,7 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
         status = 503
     elif kind == "auth_error":
         status = 401
-    elif kind == "rate_limit":
+    elif kind in {"rate_limit", "tenant_spend_denied"}:
         status = 429
     elif kind in ("bad_request", "context_overflow"):
         status = 400
