@@ -42,6 +42,7 @@ The usage ledger (`calls`) only records LLM calls that reached the router.
 """
 from __future__ import annotations
 
+from datetime import date
 import re
 import time
 import asyncio
@@ -66,7 +67,6 @@ _RECENT_LIMIT_MAX = 500
 _EXPORT_LIMIT_MAX = 5000
 _BUDGET_SUBJECTS_MAX = 500
 _SUBJECT_RE = re.compile(r"[gkepo]:[1-9][0-9]{0,17}")
-_PERIOD_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _MAX_TS = 253402300799   # 9999-12-31T23:59:59Z: beyond it the ledger's to_timestamp overflows
 
 
@@ -378,10 +378,21 @@ async def internal_usage_export(request: Request, caller: str = "", after_id: in
     return JSONResponse({"caller": caller, **({"scope_version": 2, **scope} if scope else {}), **page})
 
 
+def _budget_period(value: str) -> bool:
+    """YYYY-MM, YYYY-MM-DD or YYYY-Www, and a date that exists."""
+    if not re.fullmatch(r"[0-9]{4}-([0-9]{2}(-[0-9]{2})?|W[0-9]{2})", value):
+        return False
+    try:
+        date.fromisoformat(value if len(value) == 10 else f"{value}-1" if "W" in value else f"{value}-01")
+    except ValueError:
+        return False
+    return True
+
+
 @router.get("/internal/budgets")
 async def internal_budgets(request: Request, tenant_id: int | None = None,
                            period: str = "") -> JSONResponse:
-    """Spent/reserved per key subject for one tenant and UTC month. Subjects
+    """Spent/reserved per key subject for one tenant and UTC day, ISO week or month. Subjects
     are namespaced by tenant, so another tenant's identical subject never
     leaks into this answer."""
     denied = _gate(request)
@@ -390,7 +401,7 @@ async def internal_budgets(request: Request, tenant_id: int | None = None,
     subjects = request.query_params.getlist("subject")
     if tenant_id is None or tenant_id <= 0:
         return JSONResponse({"error": "tenant_required"}, status_code=400)
-    if not _PERIOD_RE.fullmatch(period):
+    if not _budget_period(period):
         return JSONResponse({"error": "invalid_period"}, status_code=400)
     if (not subjects or len(subjects) > _BUDGET_SUBJECTS_MAX
             or any(not _SUBJECT_RE.fullmatch(s) for s in subjects)):

@@ -106,7 +106,7 @@ def _reservation_usd() -> float:
     return value if math.isfinite(value) and value > 0 else 0.05
 
 
-# Held against a control-plane key subject's monthly budget per in-flight call
+# Held against a control-plane key subject's budget per in-flight call
 # and replaced by the actual cost when the call is recorded; overshoot is
 # bounded by concurrent calls x (actual cost - reservation).
 CLOUD_BUDGET_RESERVATION_USD = _reservation_usd()
@@ -1036,7 +1036,7 @@ _LEVEL_BY_PREFIX = {f"{level[0]}:": level for level in control_plane_client.SCOP
 
 
 def _budget_levels(auth: dict, key_identity: dict | None, limits: dict) -> list[tuple[str, Decimal | None]]:
-    """Each subject the call spends from with its monthly limit, widest first."""
+    """Each subject the call spends from with its limit, widest first."""
     if key_identity is None:
         return []
     ids = {"organization": auth["tenant_id"]}
@@ -1046,6 +1046,12 @@ def _budget_levels(auth: dict, key_identity: dict | None, limits: dict) -> list[
     return [*((f"{level[0]}:{ids[level]}", caps.get(level))
               for level in control_plane_client.SCOPE_LEVELS if level in ids),
             (key_identity["subject"], limits.get("monthly_budget_usd"))]
+
+
+def _limit_periods(levels: list[tuple[str, Decimal | None]], limits: dict) -> dict[str, str]:
+    """The period of each subject's limit."""
+    periods = limits.get("budget_periods") or {}
+    return {subject: periods.get(_LEVEL_BY_PREFIX.get(subject[:2], "key"), "monthly") for subject, _ in levels}
 
 
 def _submit_settle(call_id: str, cost: Decimal | float | None, caller: str,
@@ -4586,8 +4592,9 @@ async def proxy(path: str, request: Request) -> Response:
     own_only, refusal = False, None
     admission_scope = admission_hold = None
     budget_levels = _budget_levels(auth, key_identity, key_limits)
-    budget_period = time.strftime("%Y-%m", time.gmtime())
-    spend_levels = ((int(auth["tenant_id"]), budget_period, [level for level, _ in budget_levels])
+    limit_periods = _limit_periods(budget_levels, key_limits)
+    budget_day = time.strftime("%Y-%m-%d", time.gmtime())
+    spend_levels = ((int(auth["tenant_id"]), budget_day, [level for level, _ in budget_levels])
                     if budget_levels else None)
     budget_limits = {subject: limit for subject, limit in budget_levels if limit is not None}
     scope_caps = [(level, limit) for level, limit in budget_limits.items() if level != subject]
@@ -4625,7 +4632,7 @@ async def proxy(path: str, request: Request) -> Response:
                     if done.cancelled() or done.exception() is not None:
                         return
                     result = done.result()
-                    # A shared refusal can still have held the key's and the monthly limits for an
+                    # A shared refusal can still have held the key's and the other limits for an
                     # own-key call (nothing says so in the result), so release whatever the call
                     # holds; settling a reservation that holds nothing is a no-op.
                     if result[1]:
@@ -4641,7 +4648,7 @@ async def proxy(path: str, request: Request) -> Response:
                 None, budget_limit, scope, shared_budget["monthly_budget_usd"], amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
                 strict=shared_budget.get("require_allowance", False),
-                fallback=tenant_fallback, own_keys=tenant_fallback is None, scope_caps=scope_caps)
+                fallback=tenant_fallback, own_keys=tenant_fallback is None, scope_caps=scope_caps, limit_periods=limit_periods)
             admission_scope = scope
             allowance_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
             shared_exhausted = allowance_exhausted or rejected == f"s:{scope}"
@@ -4651,14 +4658,14 @@ async def proxy(path: str, request: Request) -> Response:
                 None, budget_limit, shared_allowance["scope"], None, amount,
                 reservation["id"], KEY_BUDGET_RESERVATION_TTL_S, flat=True,
                 strict=shared_allowance.get("require_allowance", False), refundable=ledger_settled,
-                own_keys=True, scope_caps=scope_caps)
+                own_keys=True, scope_caps=scope_caps, limit_periods=limit_periods)
             admission_scope = shared_allowance["scope"]
             allowance_exhausted = shared_exhausted = rejected == host_store.SHARED_ALLOWANCE_EXHAUSTED
         else:
             rejected, store_ok, spent_usd, _reserved = await _admit(
                 host_store.reserve_subject_budget, int(auth["tenant_id"]), key_identity["subject"],
-                budget_period, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
-                scope_caps=scope_caps)
+                budget_day, budget_limit, amount, reservation["id"], KEY_BUDGET_RESERVATION_TTL_S,
+                scope_caps=scope_caps, limit_periods=limit_periods)
         if not store_ok:
             _metric_store_error("key_budget")
             _record_reject(reason="key_budget_unavailable", path="/" + path,
@@ -4682,7 +4689,8 @@ async def proxy(path: str, request: Request) -> Response:
                          "code": code, "spent_usd": format(spent_usd, "f")}
             else:
                 error = {"message": f"{kind} budget exhausted", "type": "budget_error", "code": code,
-                         "budget_usd": float(limit), "spent_usd": round(float(spent_usd), 6)}
+                         "budget_usd": float(limit), "budget_period": limit_periods.get(rejected, "monthly"),
+                         "spent_usd": round(float(spent_usd), 6)}
             if shared_exhausted:
                 for field in ("guidance", "help_url"):
                     if value := (shared_budget or shared_allowance).get(field):

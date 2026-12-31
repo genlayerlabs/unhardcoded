@@ -517,6 +517,7 @@ def _validate_scope(data, tenant_id, project_id, environment_id):
 
 _SUBJECT_RE = re.compile(r"[gk]:[1-9][0-9]{0,17}")
 SCOPE_LEVELS = ("organization", "project", "environment")   # widest first
+BUDGET_PERIODS = ("daily", "weekly", "monthly")
 _BUDGET_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,12})?")
 _SHARED_ALLOWANCE_KEYS = {"scope", "guidance", "help_url", "hold_usd", "require_allowance", "settle_ledger_cost",
                           "max_output_tokens"}
@@ -606,7 +607,7 @@ def _positive_int_or_none(value: Any) -> int | None:
 
 
 def _parse_scope_budgets(value: Any, scoped: bool) -> dict[str, Decimal]:
-    """Monthly caps by level above the key. A null level has no cap."""
+    """Caps by level above the key. A null level has no cap."""
     if value is None:
         return {}
     if not isinstance(value, dict) or not value.keys() <= set(SCOPE_LEVELS):
@@ -615,6 +616,16 @@ def _parse_scope_budgets(value: Any, scoped: bool) -> dict[str, Decimal]:
     if caps and not scoped:
         raise ValueError("scope budgets without a scope")
     return caps
+
+
+def _parse_budget_periods(value: Any) -> dict[str, str]:
+    """The period of the key's limit and of each scope budget. A level left out is monthly."""
+    if value is None:
+        return {}
+    if (not isinstance(value, dict) or not value.keys() <= {"key", *SCOPE_LEVELS}
+            or any(period not in BUDGET_PERIODS for period in value.values())):
+        raise ValueError("invalid budget periods")
+    return dict(value)
 
 
 def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | None]:
@@ -650,6 +661,9 @@ def _parse_key_limits(data: dict, scoped: bool) -> tuple[dict | None, dict | Non
     scope_budgets = _parse_scope_budgets(limits.get("scope_budgets"), scoped)
     if scope_budgets:
         normalized["scope_budgets"] = scope_budgets
+    budget_periods = _parse_budget_periods(limits.get("budget_periods"))
+    if budget_periods:
+        normalized["budget_periods"] = budget_periods
     shared = _parse_shared_budget(limits.get("shared_budget"))
     if shared is not None:
         normalized["shared_budget"] = shared
@@ -695,8 +709,8 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
 
     The response may carry the calling key's identity and limits (`key`:
     {id, subject, labels}; `limits`: {monthly_budget_usd, rate_per_min, burst,
-    scope_budgets}); they are returned normalized (budget as Decimal, absent ->
-    None) and enforced by the ingress. `scope_budgets=1` and
+    scope_budgets, budget_periods}); they are returned normalized (budget as Decimal,
+    absent -> None) and enforced by the ingress. `scope_budgets=1`, `budget_periods=1` and
     `shared_allowance_settings=1` tell the control plane that this router enforces
     them. Because this lookup is uncached and keyed by the digest, a revoked
     scoped key is refused on its very next request."""
@@ -712,7 +726,7 @@ async def resolve_route(tenant_id: int, name: str, *, project_id=None, environme
         response = await _get_client().get(
             f"{CONTROL_PLANE_URL}{path}",
             params={"key_sha256": key_digest, "automatic_version": "1", "scope_budgets": "1",
-                    "shared_allowance_settings": "1"} if scoped else None,
+                    "budget_periods": "1", "shared_allowance_settings": "1"} if scoped else None,
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
         refused = _route_not_allowed(response)

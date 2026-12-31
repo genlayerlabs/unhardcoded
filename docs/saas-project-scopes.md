@@ -173,9 +173,9 @@ After the plan rate check the ingress enforces, in order:
 1. the subject token bucket `"{caller}|{subject}"` (`429 key_rate_limit` with
    `Retry-After`);
 2. an atomic PostgreSQL reservation of `CLOUD_BUDGET_RESERVATION_USD` (default
-   0.05, capped at the budget itself) against `(tenant, subject, UTC month)`,
+   0.05, capped at the budget itself) against `(tenant, subject, period)`,
    admitted only if `spent + reserved + reservation <= budget`
-   (`402 key_budget_exhausted` with `budget_usd` and `spent_usd`);
+   (`402 key_budget_exhausted` with `budget_usd`, `budget_period` and `spent_usd`);
 3. the per-pod capacity permit.
 
 An unavailable store fails closed (`503 key_rate_limit_unavailable` /
@@ -185,9 +185,32 @@ reservation. A failed call with unknown cost books zero. A lost reservation
 releases after 15 minutes and reported actual cost can exceed the estimate.
 The recorded `routing_summary` includes `key_id` and `subject`.
 
+### Daily and weekly limits
+
+`limits.budget_periods` gives the period of `monthly_budget_usd` (`key`) and of
+each level in `scope_budgets`:
+
+```json
+"budget_periods": {"key": "daily", "organization": "weekly"}
+```
+
+The periods are `daily` (UTC day), `weekly` (ISO week, from Monday 00:00 UTC)
+and `monthly` (UTC month), the default. An unknown level or period makes the
+route unavailable. The scoped route lookup sends `budget_periods=1`, which tells
+the control plane that this router enforces them.
+
+Every call counts in the day, the week and the month of its reservation, so a
+limit whose period changes counts what the new period already spent. Days and
+weeks do not include calls settled by a router without this feature. Their
+totals are deleted after 35 days; months are kept.
+
+While replicas of 2 versions run, an older one that names months only does not
+see the calls that newer ones have in flight. A limit can be exceeded by those
+calls until the older replicas are gone.
+
 ### Environment, project and organization caps
 
-`limits.scope_budgets` caps the monthly spend of all scoped keys below a level.
+`limits.scope_budgets` caps the spend of all scoped keys below a level.
 Unscoped keys count toward the organization's spend but are not refused by its cap:
 
 ```json
@@ -211,8 +234,8 @@ the smallest limit. A `shared_budget` call reserves its full
 refuses calls that `tenant_fallback_usd` would otherwise serve with tenant
 credentials.
 
-Settlement books the cost on every level, limited or not, so a cap set during a
-month counts what that month already spent. It does not count calls settled by a
+Settlement books the cost on every level, limited or not, so a cap set later
+counts what its period already spent. It does not count calls settled by a
 router without this feature. Calls without a key identity are not booked. If a
 call has no reservation at all, unknown cost books nothing. If a settlement is
 lost, levels without a reservation miss that call. Calls of one organization
@@ -485,8 +508,9 @@ aggregation or paging):
   not yet delivered: every call with `ts < watermark_ts` is in a page at or
   before `next_after_id`. Other replicas' writer backlogs are covered only by
   the lag.
-* `GET /internal/budgets?tenant_id=&period=YYYY-MM&subject=...` (repeatable, at
-  most 500) returns `spent_usd` and live `reserved_usd` per subject.
+* `GET /internal/budgets?tenant_id=&period=&subject=...` (repeatable, at most
+  500) returns `spent_usd` and live `reserved_usd` per subject. `period` is a
+  month (`YYYY-MM`), an ISO week (`YYYY-Www`) or a day (`YYYY-MM-DD`), in UTC.
 
 `GET /internal/usage/refusals?tenant_id=<id>&since_ts=<epoch>&until_ts=<epoch>`
 uses the same `x-internal-secret` as usage. Both timestamps are required and
