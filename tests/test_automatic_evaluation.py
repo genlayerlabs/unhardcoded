@@ -9,7 +9,7 @@ from evaluations.automatic import evaluate
 def test_dataset_covers_catalog_and_declares_nontext_fixtures():
     cases = json.loads((Path(__file__).resolve().parents[1] / 'evaluations/automatic-v1.json').read_text())
     assert {c['acceptable_policies'][0] for c in cases} == {p['id'] for p in catalog()}
-    assert len({c['id'] for c in cases}) == len(cases) == 27
+    assert len({c['id'] for c in cases}) == len(cases) == 30
     assert all(c['fixture_requirements'] != 'text' for c in cases if c['acceptable_policies'][0] in {'vision', 'long-document', 'coding-agent'})
 
 

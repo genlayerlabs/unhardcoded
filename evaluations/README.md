@@ -1,6 +1,6 @@
 # Automatic routing qualification
 
-`automatic-v1.json` is a versioned set of 24 hand-labelled synthetic task descriptions covering all 12 workloads. It is a seed for qualification, not evidence of Jev accuracy or savings. Vision, agent and long-document rows explicitly require an image, tools or long corpus before an end-to-end run; a text-only replay cannot qualify those workloads.
+`automatic-v1.json` is a versioned set of 30 hand-labelled synthetic task descriptions covering all 15 policies: 12 workloads and 3 difficulty tiers (`simple`, `normal`, `frontier`) for a task that fits no workload. A tier and a workload can both be right for one task, so those cases list both as acceptable. It is a seed for qualification, not evidence of Jev accuracy or savings. Vision, agent and long-document rows explicitly require an image, tools or long corpus before an end-to-end run; a text-only replay cannot qualify those workloads.
 
 Run `python -m evaluations.automatic measurements.json` to score paired measurements. It makes no network calls. Each JSON row must contain the case `id`, `selected_id`, measured `constraint_violations`, `baseline_quality` and `automatic_quality` (0–1, same rubric), end-to-end `baseline_latency_ms` and `automatic_latency_ms`, and `baseline_cost_usd`, `inference_cost_usd`, `decision_cost_usd`. Unknown cost is JSON null and invalidates aggregate savings. Costs include failed attempts; automatic latency includes decision and fallback. Do not substitute routing agreement for answer quality.
 

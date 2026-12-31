@@ -14,23 +14,26 @@ def test_catalog_compiles_and_identity_is_stable(template_host):
     assert all(len(p["policy_id"]) == 64 for p in a.values())
 
 
-def test_difficulty_tiers_rank_dynamically_by_benchmarks_and_cost(template_host):
-    cheap = {"provider_id": "antseed", "model_family": "fast-cheap", "price_in": .05,
-             "price_out": .10, "traits": {"bench_intelligence": 0.55}, "capabilities": {"context": 64000}}
-    frontier = {"provider_id": "antseed", "model_family": "top-frontier", "price_in": 2.0,
-                "price_out": 8.0, "traits": {"bench_intelligence": 0.95}, "capabilities": {"context": 128000}}
-    limits = {"allowed_models": ["antseed|fast-cheap", "antseed|top-frontier"],
-              "max_price_in": 5, "max_price_out": 15}
-    simple_ranked, _ = template_host.rank({
-        "policy_ir": compile_policy("simple", limits),
-        "extra_candidates": [cheap, frontier],
-    })
-    frontier_ranked, _ = template_host.rank({
-        "policy_ir": compile_policy("frontier", limits),
-        "extra_candidates": [cheap, frontier],
-    })
-    assert simple_ranked[0]["candidate"]["model_family"] == "fast-cheap"
-    assert frontier_ranked[0]["candidate"]["model_family"] == "top-frontier"
+def test_difficulty_tiers_trade_benchmark_against_cost(template_host):
+    """The same three models, the same limits: only the tier changes which wins.
+    The host reads bench_intelligence per model family, as the live one does."""
+    # cheap-low: free, 0.1. value: 0.8. frontier-expensive: 0.9, and here the dearest.
+    template_host.update_metrics("openrouter", "frontier-expensive", {"price_in": 4, "price_out": 4})
+    limits = {"allowed_models": ["openai_codex|cheap-low", "antseed|value",
+                                 "openrouter|frontier-expensive"],
+              "max_price_in": 5, "max_price_out": 5}
+
+    def order(tier):
+        ranked, _ = template_host.rank({"policy_ir": compile_policy(tier, limits)})
+        return [row["candidate"]["model_family"] for row in ranked]
+
+    assert order("simple")[0] == "cheap-low"
+    assert order("frontier") == ["frontier-expensive", "value", "cheap-low"]
+    # In between, the best benchmark is not worth twice the price of the next one.
+    assert order("normal")[0] == "value"
+    # A price limit still decides first: the frontier tier does not exceed it.
+    ranked, _ = template_host.rank({"policy_ir": compile_policy("frontier", {**limits, "max_price_in": 3})})
+    assert [row["candidate"]["model_family"] for row in ranked] == ["value", "cheap-low"]
 
 
 def test_all_policies_preserve_price_and_provider_restrictions(template_host):

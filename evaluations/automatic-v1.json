@@ -147,7 +147,8 @@
     "id": "reasoning-1",
     "task": "Prove by induction that the sum of the first n odd integers is n squared.",
     "acceptable_policies": [
-      "reasoning"
+      "reasoning",
+      "frontier"
     ],
     "fixture_requirements": "text"
   },
@@ -155,7 +156,8 @@
     "id": "reasoning-2",
     "task": "Analyze the assumptions behind a three-stage scheduling optimization and derive the optimum.",
     "acceptable_policies": [
-      "reasoning"
+      "reasoning",
+      "frontier"
     ],
     "fixture_requirements": "text"
   },
@@ -192,30 +194,56 @@
     "fixture_requirements": "image"
   },
   {
-    "id": "simple-iso-date",
-    "task": "Help me with something.",
+    "id": "simple-1",
+    "task": "Answer yes or no: is 2028 a leap year?",
+    "acceptable_policies": [
+      "simple",
+      "conversation"
+    ],
+    "fixture_requirements": "text"
+  },
+  {
+    "id": "simple-2",
+    "task": "Put this list of names in alphabetical order.",
     "acceptable_policies": [
       "simple"
     ],
-    "fixture_requirements": "text",
-    "prompt": "Return true if 2026-12-31 is a valid ISO-8601 date."
+    "fixture_requirements": "text"
   },
   {
-    "id": "normal-compare-proposals",
-    "task": "Help me with something.",
+    "id": "normal-1",
+    "task": "Explain the practical differences between renting and leasing a car.",
     "acceptable_policies": [
-      "normal"
+      "normal",
+      "general"
     ],
-    "fixture_requirements": "text",
-    "prompt": "Summarize the key differences between these two governance proposals."
+    "fixture_requirements": "text"
   },
   {
-    "id": "frontier-contract-audit",
-    "task": "Help me with something.",
+    "id": "normal-2",
+    "task": "Draft a sensible agenda for a one-hour project kickoff meeting.",
     "acceptable_policies": [
-      "frontier"
+      "normal",
+      "general"
     ],
-    "fixture_requirements": "text",
-    "prompt": "Audit this multi-round consensus fee settlement contract for subtle economic griefing edge cases."
+    "fixture_requirements": "text"
+  },
+  {
+    "id": "frontier-1",
+    "task": "Find the flaw an attacker could exploit in this incentive scheme, where the rules conflict and no single reading is clearly right.",
+    "acceptable_policies": [
+      "frontier",
+      "reasoning"
+    ],
+    "fixture_requirements": "text"
+  },
+  {
+    "id": "frontier-2",
+    "task": "Audit this lending protocol design for subtle economic edge cases under adversarial behaviour.",
+    "acceptable_policies": [
+      "frontier",
+      "reasoning"
+    ],
+    "fixture_requirements": "text"
   }
 ]
