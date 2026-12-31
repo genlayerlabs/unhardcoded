@@ -10,6 +10,17 @@ import math
 
 CATALOG_VERSION = "auto/v1"
 
+# Greyboxing of every policy of a route. The terms are the ones Cloud compiles
+# for a route with fixed models, so the two kinds of route behave alike:
+#   defensive   the prompt is normalized and the temperature is jittered; the
+#               selection stays deterministic.
+#   stochastic  the prompt is normalized and the model is sampled by rank.
+# `chain` is an ordered list of models, which an automatic route does not have.
+GREYBOX_MODES = ("defensive", "stochastic")
+FILTER_TEXT_RECIPE = ["NFKC", "RmZeroWidth", "NormalizeWS"]
+DEFENSIVE_TEMPERATURE_JITTER = 0.2
+STOCHASTIC_SAMPLE_TEMPERATURE = 1.0
+
 # id, description, example, quality weight, minimum context, required capability
 _SPECS = (
     ("general", "General assistance or an ambiguous task; the conservative fallback.", "Help me plan my day", .35, 0, None),
@@ -42,7 +53,7 @@ def validate_constraints(value):
                 "reliability_floor": .8, "timeout_seconds": 8,
                 "max_output_tokens": 2048, "priority": "cost",
                 "required_capabilities": [], "allowed_models": []}
-    if set(value) - set(defaults) - {"provider_order"}:
+    if set(value) - set(defaults) - {"provider_order", "greybox_mode"}:
         raise ValueError("Unknown routing limit")
     out = {**defaults, **deepcopy(value)}
     for name, low, high in (("max_price_in", 0, 1000), ("max_price_out", 0, 1000),
@@ -72,6 +83,12 @@ def validate_constraints(value):
         raise ValueError("provider_order must be an array of up to 16 distinct provider identifiers")
     if not providers:
         out.pop("provider_order", None)
+    # Absent and "none" are the same limits, so they are the same policies.
+    mode = out.pop("greybox_mode", None)
+    if mode not in (None, "none"):
+        if mode not in GREYBOX_MODES:
+            raise ValueError("Automatic routes support defensive or stochastic greyboxing")
+        out["greybox_mode"] = mode
     return out
 
 
@@ -105,12 +122,19 @@ def compile_policy(policy_id, constraints=None):
     for reason in ("timeout", "server_error", "network_error", "rate_limit", "auth_error",
                    "payment_required", "model_unavailable", "context_overflow"):
         failure = ["override", failure, reason, {"action": "next_candidate"}]
-    selector = ["argmax"]
+    mode = limits.get("greybox_mode")
+    # Sampling replaces only the choice among equals in what follows: an open
+    # breaker and the order of providers still come first.
+    selector = ["sample", STOCHASTIC_SAMPLE_TEMPERATURE] if mode == "stochastic" else ["argmax"]
     for provider in reversed(limits.get("provider_order", [])):
         selector = ["prefer", ["provider_eq", provider], selector]
     selector = ["prefer", ["not", ["is", "breaker_open"]], selector]
-    return ["policy", gates, score, selector,
-            ["set_param", "timeout_ms", limits["timeout_seconds"] * 1000], failure]
+    xform = ["set_param", "timeout_ms", limits["timeout_seconds"] * 1000]
+    if mode:
+        xform = ["seq", xform, ["filter_text", list(FILTER_TEXT_RECIPE)]]
+        if mode == "defensive":
+            xform.append(["jitter", "temperature", DEFENSIVE_TEMPERATURE_JITTER])
+    return ["policy", gates, score, selector, xform, failure]
 
 
 def build_bundle(host, policy_ids, constraints=None):

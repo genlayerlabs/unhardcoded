@@ -69,9 +69,13 @@ def compile_automatic(host, intent):
              "provider": r["candidate"]["provider_id"], "family": r["candidate"]["model_family"],
              "label": f"{r['candidate']['model_family']} · {r['candidate']['provider_id']}"} for r in ranked]
     normalized = host.normalize_policy(fallback["policy_ir"], admit=True)
+    warnings = ["Automatic selection sends bounded task text to your OpenRouter decision connection.",
+                "Price limits are per million tokens, not a monthly spending cap."]
+    if constraints.get("greybox_mode") == "stochastic":
+        warnings.append("Stochastic greyboxing varies model selection per call across eligible models; "
+                        "use defensive greyboxing for consensus-sensitive validator workloads.")
     return {**normalized, "ranked": rows, "excluded": [], "task_previews": [],
-        "warnings": ["Automatic selection sends bounded task text to your OpenRouter decision connection.",
-                     "Price limits are per million tokens, not a monthly spending cap."],
+        "warnings": warnings,
         "automatic_policies": [{"id": p, "description": v["description"]} for p, v in policies.items()],
         "decision_connection_available": bool(decision_credential(host)),
         "execution": {"timeout_ms": constraints["timeout_seconds"] * 1000,

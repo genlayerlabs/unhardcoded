@@ -109,6 +109,30 @@ async def test_mutated_policy_or_description_is_rejected_before_network(automati
     assert not provider.calls
 
 
+def test_greybox_is_compiled_here_and_a_rewritten_bundle_is_rejected(automatic_host):
+    plain = compile_automatic(automatic_host, intent())["execution"]["automatic"]
+    assert plain == compile_automatic(
+        automatic_host, intent(constraints={"greybox_mode": "none"}))["execution"]["automatic"]
+    assert "greybox_mode" not in plain["constraints"]
+
+    built = compile_automatic(automatic_host, intent(constraints={"greybox_mode": "stochastic"}))
+    config = built["execution"]["automatic"]
+    assert validate_config(automatic_host, config)["greybox_mode"] == "stochastic"
+    assert any("Stochastic greyboxing" in warning for warning in built["warnings"])
+    for name, policy in config["policies"].items():
+        assert policy["policy_id"] != plain["policies"][name]["policy_id"]
+        assert policy["policy_ir"][4][-1] == ["filter_text", ["NFKC", "RmZeroWidth", "NormalizeWS"]]
+
+    # The mode belongs to the limits. Beside them it is not a known setting,
+    # and policies changed after compilation are not the authorized ones.
+    with pytest.raises(ValueError, match="Unsupported automatic configuration"):
+        compile_automatic(automatic_host, {**intent(), "greybox_mode": "stochastic"})
+    rewritten = deepcopy(plain)
+    rewritten["policies"] = deepcopy(config["policies"])
+    with pytest.raises(ValueError, match="identity"):
+        validate_config(automatic_host, rewritten)
+
+
 def test_provider_order_versions_and_rebuild(automatic_host):
     legacy = compile_automatic(automatic_host, intent())["execution"]["automatic"]
     assert legacy["version"] == 1

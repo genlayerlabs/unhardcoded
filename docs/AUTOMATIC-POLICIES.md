@@ -34,6 +34,19 @@ Omitting the list or passing an empty list preserves contract version 1 and its
 policy identities. A nonempty list publishes contract version 2, which older
 routers reject as an unsupported automatic contract.
 
+Set `constraints.greybox_mode` to `defensive` or `stochastic` to greybox every
+policy of the route. Both normalize the prompt text (`NFKC`, `RmZeroWidth`,
+`NormalizeWS`). `defensive` also jitters the temperature by 0.2 and keeps the
+selection deterministic. `stochastic` samples the model by its rank in the
+score: with the temperature of 1.0 used here, the best eligible model is
+attempted first half of the time, the second a quarter, and so on, inside each
+breaker-state and provider group. `chain` is an ordered list of models, which
+an automatic route does not have, and is rejected. The mode is part of the
+limits, so the engine compiles it and each policy has another identity: a
+control plane cannot add it to a published bundle afterwards. Omitting it or
+passing `none` preserves the policy identities. Older routers reject the
+setting as an unknown routing limit.
+
 Published contracts must store the normalized terms, engine identities, catalog
 version and descriptions together. Existing revisions must never resolve a
 policy by an unversioned mutable name. General is a mandatory fallback; if it
