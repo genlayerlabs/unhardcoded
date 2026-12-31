@@ -106,6 +106,8 @@ services:
       CP_ALLOW_INSECURE_HTTP: ${CP_ALLOW_INSECURE_HTTP:-0}
       CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:-}
       CONTROL_PLANE_INTERNAL_SECRET: ${CONTROL_PLANE_INTERNAL_SECRET:-}
+      # Proxies in front of the ingress that append to X-Forwarded-For (0 = use the peer address).
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-0}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DASHBOARD_KEY_ENV_PATH: /run/llm-router/.env.secrets
       # env_file carries the HOST path; inside the container the file is the
@@ -123,7 +125,7 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
-      - --proxy-headers
+      - --no-proxy-headers
     ports:
       - "127.0.0.1:${LLM_ROUTER_HOST_PORT:-8080}:8080"
     healthcheck:

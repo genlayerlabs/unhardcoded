@@ -1688,3 +1688,25 @@ def test_repeated_route_denials_add_no_store_access_log_write_or_unbounded_histo
     assert auth_proxy._stats["total_rejects"] == before + rows
     assert len(auth_proxy._stats["recent"]) <= auth_proxy.RECENT_LIMIT
     assert auth_proxy._stats["recent"].maxlen == auth_proxy.RECENT_LIMIT
+
+
+def test_address_refusals_add_no_per_address_state(host_store_clean, monkeypatch):
+    """Refusing a key limited to addresses keeps one cached entry however many callers come."""
+    import control_plane_client as cpc
+    from test_auth_proxy_control_plane import _FakeCPClient, _FakeUpstream
+
+    cpc.reset_for_tests()
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_URL", "http://cp.test")
+    monkeypatch.setattr(cpc, "CONTROL_PLANE_INTERNAL_SECRET", "s3cret")
+    monkeypatch.setattr(cpc, "TRUSTED_PROXY_COUNT", 1)
+    cp = _FakeCPClient([{"active": True, "consumer": "acme", "tenant_id": 7,
+                         "allowed_ips": ["203.0.113.5"]}])
+    monkeypatch.setattr(cpc, "_client", cp)
+    monkeypatch.setattr(auth_proxy, "_client", _FakeUpstream())
+    client = TestClient(auth_proxy.app)
+    for n in range(200):
+        r = client.get("/v1/models", headers={"Authorization": "Bearer tok-scale",
+                                              "X-Forwarded-For": f"198.51.{n // 250}.{n % 250 + 1}"})
+        assert r.status_code == 403
+    assert cp.calls == 1 and len(cpc._resolve_cache) == 1
+    cpc.reset_for_tests()

@@ -31,6 +31,7 @@ import asyncio
 import contextvars
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -43,11 +44,18 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from env_coerce import env_int
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 log = logging.getLogger("llm-router-control-plane")
 
 CONTROL_PLANE_URL = os.getenv("CONTROL_PLANE_URL", "").rstrip("/")
 CONTROL_PLANE_INTERNAL_SECRET = os.getenv("CONTROL_PLANE_INTERNAL_SECRET", "")
 ALLOW_INSECURE_HTTP = os.getenv("CP_ALLOW_INSECURE_HTTP", "0").lower() in {"1", "true", "yes"}
+TRUSTED_PROXY_COUNT = max(0, env_int("TRUSTED_PROXY_COUNT", 0))
+_ALLOWED_IPS_MAX = 256  # Cloud allows 50; this only bounds what a cached entry can hold
 RESOLVE_TTL_S = float(os.getenv("CP_RESOLVE_TTL_S", "60"))
 NEGATIVE_TTL_S = float(os.getenv("CP_NEGATIVE_TTL_S", "15"))
 RESOLVE_STALE_GRACE_S = float(os.getenv("CP_RESOLVE_STALE_GRACE_S", "300"))
@@ -118,6 +126,9 @@ class ResolvedKey:
     environment_id: int | None = None
     rate_limit_guidance: str | None = None
     rate_limit_help_url: str | None = None
+    # Networks the key may be used from; empty means no restriction. Parsed once
+    # per resolve and checked against each request's own address.
+    allowed_ips: tuple[IPNetwork, ...] = ()
 
 
 _resolve_cache: dict[str, ResolvedKey] = {}  # sha256 hex -> entry (positive AND negative)
@@ -190,6 +201,83 @@ def _rate_limit_help_url(value: Any) -> str | None:
     return None
 
 
+def _normalize_network(network: IPNetwork) -> IPNetwork:
+    """An IPv4-mapped IPv6 range (::ffff:a.b.c.d/96+) becomes the IPv4 range."""
+    if isinstance(network, ipaddress.IPv6Network) and network.prefixlen >= 96 \
+            and network.network_address.ipv4_mapped is not None:
+        return ipaddress.IPv4Network(
+            (network.network_address.ipv4_mapped, network.prefixlen - 96))
+    return network
+
+
+def parse_allowed_ips(value: Any) -> tuple[IPNetwork, ...] | None:
+    """A key's address list: networks, () for no restriction, None when the list
+    is malformed, JSON null included (the caller must then refuse the key, never
+    leave it open). Only an absent field is "no list": the caller defaults it to []."""
+    if not isinstance(value, list) or len(value) > _ALLOWED_IPS_MAX:
+        return None
+    out: list[IPNetwork] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip() or len(entry) > 64:
+            return None
+        try:
+            out.append(_normalize_network(ipaddress.ip_network(entry.strip(), strict=False)))
+        except ValueError:
+            return None
+    return tuple(out)
+
+
+# An address as a proxy writes it: v4, v4:port, v6, [v6], [v6]:port, each IPv6 with
+# an optional %zone. The whole text must match, so nothing after the address is ignored.
+_ADDRESS_FORM = re.compile(
+    r"(?:(?P<v4>\d{1,3}(?:\.\d{1,3}){3})(?::(?P<port4>\d{1,5}))?"
+    r"|(?P<bare6>[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
+    r"|\[(?P<v6>[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)\](?::(?P<port6>\d{1,5}))?)")
+
+
+def normalize_address(value: Any) -> IPAddress | None:
+    """A textual address as an ip_address, IPv4-mapped IPv6 as IPv4; None if it is not one."""
+    if not isinstance(value, str):
+        return None
+    match = _ADDRESS_FORM.fullmatch(value.strip())
+    if match is None:
+        return None
+    text = match["v4"] or match["v6"] or match["bare6"]
+    port = match["port4"] or match["port6"]
+    if port is not None and int(port) > 65535:
+        return None
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def client_address(headers: Any, peer: str | None, trusted_proxies: int) -> IPAddress | None:
+    """The caller's address. With no trusted proxy it is the peer's. Otherwise it
+    is the Nth entry from the right of X-Forwarded-For, which the nearest trusted
+    proxy appended: the leftmost entries are the caller's to forge. Fewer entries
+    than trusted proxies, or an entry that is no address, leave it unknown."""
+    if trusted_proxies <= 0:
+        return normalize_address(peer)
+    values = headers.getlist("x-forwarded-for") if hasattr(headers, "getlist") \
+        else [headers.get("x-forwarded-for") or ""]
+    entries = [part for value in values for part in str(value).split(",")]
+    if len(entries) < trusted_proxies:
+        return None
+    return normalize_address(entries[-trusted_proxies])
+
+
+def address_allowed(allowed: tuple[IPNetwork, ...], address: IPAddress | None) -> bool:
+    if not allowed:
+        return True
+    if address is None:
+        return False
+    return any(address.version == network.version and address in network for network in allowed)
+
+
 def _parse_resolved(data: Any) -> ResolvedKey:
     if not isinstance(data, dict):
         data = {}
@@ -212,6 +300,9 @@ def _parse_resolved(data: Any) -> ResolvedKey:
             active = False
     elif project_id is not None or environment_id is not None:
         active = False  # Never downgrade a partial scoped identity to tenant-wide.
+    allowed_ips = parse_allowed_ips(data.get("allowed_ips", []))
+    if allowed_ips is None:
+        active = False  # A malformed list is never read as "unrestricted".
     return ResolvedKey(
         active=active,
         consumer=consumer if active else None,
@@ -224,6 +315,7 @@ def _parse_resolved(data: Any) -> ResolvedKey:
         environment_id=environment_id if active and version == 2 else None,
         rate_limit_guidance=_optional_public_text(data.get("rate_limit_guidance"), 512) if active else None,
         rate_limit_help_url=_rate_limit_help_url(data.get("rate_limit_help_url")) if active else None,
+        allowed_ips=allowed_ips if active and allowed_ips else (),
     )
 
 
@@ -233,7 +325,8 @@ async def _fetch_resolve(digest: str) -> ResolvedKey | None:
     try:
         resp = await _get_client().get(
             f"{CONTROL_PLANE_URL}/internal/keys/resolve",
-            params={"sha256": digest, "scope_version": "2", "automatic_version": "1"},
+            params={"sha256": digest, "scope_version": "2", "automatic_version": "1",
+                    "allowed_ips_version": "1"},
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET},
         )
     except httpx.HTTPError as exc:

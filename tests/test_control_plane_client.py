@@ -113,7 +113,8 @@ def test_resolve_fetches_then_serves_from_cache(monkeypatch):
     assert len(fake.calls) == 1
     call = fake.calls[0]
     assert call["url"].endswith("/internal/keys/resolve")
-    assert call["params"] == {"sha256": DIGEST, "scope_version": "2", "automatic_version": "1"}
+    assert call["params"] == {"sha256": DIGEST, "scope_version": "2", "automatic_version": "1",
+                              "allowed_ips_version": "1"}
     assert call["headers"] == {"x-internal-secret": "s3cret"}
 
 
