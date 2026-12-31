@@ -2,7 +2,7 @@
 import asyncio
 
 from sources import refresh_traits_once
-from sources.antseed import AntseedSource
+from sources.antseed import AntSeedSource
 
 
 class _FakeOracle:
@@ -32,7 +32,7 @@ class _FakeHost:
 
 def test_antseed_inherits_benchmarks_and_capabilities_from_oracle():
     catalog = {"providers": {"antseed": {"models": {}}}, "models": {}}
-    src = AntseedSource(catalog)
+    src = AntSeedSource(catalog)
     oracle = _FakeOracle([
         {
             "model_family": "gpt-6.3-astra",
