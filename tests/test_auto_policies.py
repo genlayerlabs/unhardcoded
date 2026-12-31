@@ -7,10 +7,30 @@ from test_policy_templates import template_host
 
 def test_catalog_compiles_and_identity_is_stable(template_host):
     ids = [p["id"] for p in catalog()]
-    assert len(ids) == len(set(ids)) == 12
+    assert len(ids) == len(set(ids)) == 15
+    assert {"simple", "normal", "frontier"}.issubset(ids)
     a = build_bundle(template_host, ids)
     assert a == build_bundle(template_host, ids)
     assert all(len(p["policy_id"]) == 64 for p in a.values())
+
+
+def test_difficulty_tiers_rank_dynamically_by_benchmarks_and_cost(template_host):
+    cheap = {"provider_id": "antseed", "model_family": "fast-cheap", "price_in": .05,
+             "price_out": .10, "bench_intelligence": 55, "capabilities": {"context": 64000}}
+    frontier = {"provider_id": "antseed", "model_family": "top-frontier", "price_in": 2.0,
+                "price_out": 8.0, "bench_intelligence": 95, "capabilities": {"context": 128000}}
+    limits = {"allowed_models": ["antseed|fast-cheap", "antseed|top-frontier"],
+              "max_price_in": 5, "max_price_out": 15}
+    simple_ranked, _ = template_host.rank({
+        "policy_ir": compile_policy("simple", limits),
+        "extra_candidates": [cheap, frontier],
+    })
+    frontier_ranked, _ = template_host.rank({
+        "policy_ir": compile_policy("frontier", limits),
+        "extra_candidates": [cheap, frontier],
+    })
+    assert simple_ranked[0]["candidate"]["model_family"] == "fast-cheap"
+    assert frontier_ranked[0]["candidate"]["model_family"] == "top-frontier"
 
 
 def test_all_policies_preserve_price_and_provider_restrictions(template_host):
