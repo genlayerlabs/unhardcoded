@@ -789,8 +789,8 @@ class AntSeedSource:
             return cached[1]
         index: dict[str, dict] = {}
         for offer in offers:
-            ctx = (offer.get("capabilities") or {}).get("context")
-            meta = {"context": ctx, "traits": offer.get("traits") or {}}
+            caps = dict(offer.get("capabilities") or {})
+            meta = {"capabilities": caps, "traits": offer.get("traits") or {}}
             for name in (offer.get("model_family"), offer.get("wire_model_id")):
                 key = canon_service(name) if name else ""
                 if key and key not in index:
@@ -834,17 +834,24 @@ class AntSeedSource:
         it."""
         base = row.get("base_family")
         model = self._models.get(base) if base else None
+        oracle_meta = self._trait_index().get(canon_service(row["service"]))
         if model:
+            live_traits = (oracle_meta["traits"] or None) if oracle_meta else None
             return {"capabilities": dict(model.get("capabilities") or {}),
                     "quality_hint": (None if row.get("variant")
                                      else model.get("static_quality_hint")),
-                    "traits": None}
-        meta = self._trait_index().get(canon_service(row["service"]))
-        if meta is None:
+                    "traits": live_traits}
+        if oracle_meta is None:
             return {"capabilities": {}, "quality_hint": None, "traits": None}
-        caps = {"context": int(meta["context"])} if meta["context"] else {}
+        raw_caps = oracle_meta.get("capabilities") or {}
+        caps = {}
+        if raw_caps.get("context"):
+            caps["context"] = int(raw_caps["context"])
+        for flag in ("supports_tools", "supports_json_mode", "supports_vision", "supports_seed"):
+            if raw_caps.get(flag):
+                caps[flag] = True
         return {"capabilities": caps, "quality_hint": None,
-                "traits": meta["traits"] or None}
+                "traits": oracle_meta["traits"] or None}
 
     def _unbound_top(self, sellers: dict[str, set[str]]) -> list[dict]:
         """The unbound wire names ranked by DISTINCT sellers — "161 unbound" turned
