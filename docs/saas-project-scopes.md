@@ -160,8 +160,9 @@ A resolved key can carry `allowed_ips`, a list of IP addresses and CIDR ranges
 (IPv4 or IPv6). The router asks for it with `allowed_ips_version=1` on the resolve
 call. A control plane that does not know the parameter must answer `{"active": false}`
 for a restricted key, so a router without support never admits one. A response
-without `allowed_ips`, or with an empty list, leaves the key unrestricted. A list
-that is not an array of valid addresses or ranges (at most 256 entries) makes the
+without the field, or with an empty list, leaves the key unrestricted. A list
+that is not an array of valid addresses or ranges (at most 256 entries), an
+explicit `null` included, makes the
 key inactive, never unrestricted.
 
 The router checks the list on **every request**, after the key resolves and
@@ -175,11 +176,16 @@ refusal is counted with the other ingress refusals under the reason
 
 The caller's address comes from `TRUSTED_PROXY_COUNT` (default `0`):
 
-- `0`: the connection's peer address. `X-Forwarded-For` is ignored.
+- `0`: the connection's peer address. `X-Forwarded-For` is ignored. The ingress must then
+  run with `--no-proxy-headers` (the image and `compose.yml` do), as Uvicorn would otherwise
+  replace the peer by the forwarded address for a loopback client.
 - `N > 0`: the Nth entry from the **right** of `X-Forwarded-For` (all header lines
   joined in order). The leftmost entries are the caller's to forge and are never used.
   With fewer than N entries, or an entry that is not an address, the address is
   unknown.
+
+Each entry must be exactly an address (`1.2.3.4`, `1.2.3.4:80`, `2001:db8::1`, `[2001:db8::1]:80`,
+optionally with a `%zone`); anything after it makes the address unknown.
 
 A restricted key whose caller address is unknown is refused. IPv4-mapped IPv6
 addresses (`::ffff:203.0.113.5`) are compared as IPv4.

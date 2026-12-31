@@ -212,9 +212,8 @@ def _normalize_network(network: IPNetwork) -> IPNetwork:
 
 def parse_allowed_ips(value: Any) -> tuple[IPNetwork, ...] | None:
     """A key's address list: networks, () for no restriction, None when the list
-    is malformed (the caller must then refuse the key, never leave it open)."""
-    if value is None:
-        return ()
+    is malformed, JSON null included (the caller must then refuse the key, never
+    leave it open). Only an absent field is "no list": the caller defaults it to []."""
     if not isinstance(value, list) or len(value) > _ALLOWED_IPS_MAX:
         return None
     out: list[IPNetwork] = []
@@ -228,17 +227,27 @@ def parse_allowed_ips(value: Any) -> tuple[IPNetwork, ...] | None:
     return tuple(out)
 
 
+# An address as a proxy writes it: v4, v4:port, v6, [v6], [v6]:port, each IPv6 with
+# an optional %zone. The whole text must match, so nothing after the address is ignored.
+_ADDRESS_FORM = re.compile(
+    r"(?:(?P<v4>\d{1,3}(?:\.\d{1,3}){3})(?::(?P<port4>\d{1,5}))?"
+    r"|(?P<bare6>[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
+    r"|\[(?P<v6>[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)\](?::(?P<port6>\d{1,5}))?)")
+
+
 def normalize_address(value: Any) -> IPAddress | None:
     """A textual address as an ip_address, IPv4-mapped IPv6 as IPv4; None if it is not one."""
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if text.startswith("[") and "]" in text:  # [v6]:port
-        text = text[1:text.index("]")]
-    elif text.count(":") == 1:  # v4:port
-        text = text.split(":", 1)[0]
+    match = _ADDRESS_FORM.fullmatch(value.strip())
+    if match is None:
+        return None
+    text = match["v4"] or match["v6"] or match["bare6"]
+    port = match["port4"] or match["port6"]
+    if port is not None and int(port) > 65535:
+        return None
     try:
-        address = ipaddress.ip_address(text.split("%", 1)[0])
+        address = ipaddress.ip_address(text)
     except ValueError:
         return None
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
@@ -291,7 +300,7 @@ def _parse_resolved(data: Any) -> ResolvedKey:
             active = False
     elif project_id is not None or environment_id is not None:
         active = False  # Never downgrade a partial scoped identity to tenant-wide.
-    allowed_ips = parse_allowed_ips(data.get("allowed_ips"))
+    allowed_ips = parse_allowed_ips(data.get("allowed_ips", []))
     if allowed_ips is None:
         active = False  # A malformed list is never read as "unrestricted".
     return ResolvedKey(

@@ -53,10 +53,21 @@ def _chat(client, xff, token="tok-ip", **kw):
 
 # ---- parsing -------------------------------------------------------------------
 
-def test_absent_or_empty_list_is_unrestricted():
-    assert cpc.parse_allowed_ips(None) == ()
+def test_absent_field_is_unrestricted():
+    resolved = cpc._parse_resolved({**KEY})
+    assert resolved.active and resolved.allowed_ips == ()
+
+
+def test_empty_list_is_unrestricted():
     assert cpc.parse_allowed_ips([]) == ()
-    assert cpc._parse_resolved({**KEY}).allowed_ips == ()
+    resolved = cpc._parse_resolved({**KEY, "allowed_ips": []})
+    assert resolved.active and resolved.allowed_ips == ()
+
+
+def test_explicit_null_makes_the_key_inactive():
+    assert cpc.parse_allowed_ips(None) is None
+    resolved = cpc._parse_resolved({**KEY, "allowed_ips": None})
+    assert not resolved.active and resolved.consumer is None
 
 
 @pytest.mark.parametrize("value", ["10.0.0.1", {"a": 1}, [1], [""], ["nope"], ["10.0.0.0/33"],
@@ -205,3 +216,70 @@ def test_resolve_announces_support(monkeypatch):
     monkeypatch.setattr(cp, "get", spy)
     _chat(TestClient(auth_proxy.app), None)
     assert seen[0]["allowed_ips_version"] == "1"
+
+
+_MALFORMED = ["203.0.113.5]", "203.0.113.5:80x", "203.0.113.5:99999", "203.0.113.5:", "203.0.113.5 junk",
+              "[2001:db8::1]junk", "[2001:db8::1]:", "2001:db8::1%", "2001:db8::1%zone!x", "203.0.113.5%eth0",
+              "[203.0.113.5", "1:2", "", "203.0.113.5,203.0.113.6", "203.0.113.5:80:81"]
+_WELL_FORMED = {"203.0.113.5": "203.0.113.5", "203.0.113.5:8080": "203.0.113.5", " 203.0.113.5 ": "203.0.113.5",
+                "[2001:db8::1]": "2001:db8::1", "[2001:db8::1]:443": "2001:db8::1",
+                "2001:db8::1": "2001:db8::1", "::ffff:203.0.113.5": "203.0.113.5",
+                "[::ffff:203.0.113.5]:80": "203.0.113.5"}
+
+
+@pytest.mark.parametrize("text", _MALFORMED)
+def test_malformed_address_is_unknown(text):
+    assert cpc.normalize_address(text) is None
+
+
+@pytest.mark.parametrize("text,expected", _WELL_FORMED.items())
+def test_well_formed_address_forms(text, expected):
+    assert cpc.normalize_address(text) == IP(expected)
+
+
+@pytest.mark.parametrize("text", _MALFORMED[:-2])
+def test_malformed_forwarded_entry_gets_403(monkeypatch, text):
+    if not text.strip():
+        pytest.skip("an empty header is covered by the unknown-address test")
+    _setup(monkeypatch, {**KEY, "allowed_ips": ["203.0.113.5", "2001:db8::1"]})
+    r = _chat(TestClient(auth_proxy.app), text)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "ip_not_allowed"
+
+
+# ---- the server must not rewrite the peer --------------------------------------
+
+def test_zero_trusted_proxies_ignore_forwarded_headers_through_the_server(monkeypatch):
+    """Uvicorn rewrites the peer from X-Forwarded-For for loopback clients unless proxy
+    headers are off; the shipped commands turn them off, and the check then sees the socket."""
+    import socket
+    import threading
+    import time
+    import uvicorn
+
+    _setup(monkeypatch, {**KEY, "allowed_ips": ["203.0.113.5"]}, proxies=0)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(auth_proxy.app, host="127.0.0.1", port=port,
+                                           proxy_headers=False, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        import httpx
+        r = httpx.post(f"http://127.0.0.1:{port}/v1/chat/completions", json={"model": "route:production", "messages": []},
+                       headers={"Authorization": "Bearer tok-ip", "X-Forwarded-For": "203.0.113.5"})
+        assert r.status_code == 403 and "127.0.0.1" in r.json()["error"]["message"]
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def test_shipped_server_commands_turn_proxy_headers_off():
+    for name in ("Dockerfile", "compose.yml"):
+        text = (ROOT / name).read_text()
+        assert "--no-proxy-headers" in text, name
+        assert "--proxy-headers" not in text.replace("--no-proxy-headers", ""), name

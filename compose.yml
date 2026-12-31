@@ -125,7 +125,7 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
-      - --proxy-headers
+      - --no-proxy-headers
     ports:
       - "127.0.0.1:${LLM_ROUTER_HOST_PORT:-8080}:8080"
     healthcheck:
