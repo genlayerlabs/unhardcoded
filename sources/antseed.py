@@ -775,7 +775,7 @@ class AntSeedSource:
     # ---- model metadata ---------------------------------------------------
 
     def _trait_index(self) -> dict[str, dict]:
-        """{canonical model name -> {"context", "traits"}} over the bound trait
+        """{canonical model name -> {"capabilities", "traits"}} over the bound trait
         oracle's live catalog, keyed by BOTH the oracle's policy family and its
         wire id so either spelling a peer uses lands. Rebuilt only when the oracle
         publishes a new snapshot list (it replaces the list per refresh), so the
@@ -789,8 +789,8 @@ class AntSeedSource:
             return cached[1]
         index: dict[str, dict] = {}
         for offer in offers:
-            ctx = (offer.get("capabilities") or {}).get("context")
-            meta = {"context": ctx, "traits": offer.get("traits") or {}}
+            caps = dict(offer.get("capabilities") or {})
+            meta = {"capabilities": caps, "traits": offer.get("traits") or {}}
             for name in (offer.get("model_family"), offer.get("wire_model_id")):
                 key = canon_service(name) if name else ""
                 if key and key not in index:
@@ -828,23 +828,36 @@ class AntSeedSource:
         reads a seller's open failures across every variant of the base family
         (`_shared_family_health`), so renaming a service does not shed a record.
 
+        A curated family also takes the oracle's benchmark traits when its wire
+        name is one the oracle lists. That join is by the wire name the peer
+        serves, not by the base family, so a variant whose name the oracle does
+        not list gets none: the argument above holds for traits as for the hint.
+
         A genuinely uncurated name gets what the live trait oracle can prove and
-        nothing more. An absent context stays ABSENT: inventing one to clear a
+        nothing more: its context, the capability flags the oracle reports, and
+        its traits. An absent context stays ABSENT: inventing one to clear a
         `min_context` gate would route a prompt to a model that silently truncates
         it."""
         base = row.get("base_family")
         model = self._models.get(base) if base else None
+        oracle_meta = self._trait_index().get(canon_service(row["service"]))
         if model:
+            live_traits = (oracle_meta["traits"] or None) if oracle_meta else None
             return {"capabilities": dict(model.get("capabilities") or {}),
                     "quality_hint": (None if row.get("variant")
                                      else model.get("static_quality_hint")),
-                    "traits": None}
-        meta = self._trait_index().get(canon_service(row["service"]))
-        if meta is None:
+                    "traits": live_traits}
+        if oracle_meta is None:
             return {"capabilities": {}, "quality_hint": None, "traits": None}
-        caps = {"context": int(meta["context"])} if meta["context"] else {}
+        raw_caps = oracle_meta.get("capabilities") or {}
+        caps = {}
+        if raw_caps.get("context"):
+            caps["context"] = int(raw_caps["context"])
+        for flag in ("supports_tools", "supports_json_mode", "supports_vision", "supports_seed"):
+            if raw_caps.get(flag):
+                caps[flag] = True
         return {"capabilities": caps, "quality_hint": None,
-                "traits": meta["traits"] or None}
+                "traits": oracle_meta["traits"] or None}
 
     def _unbound_top(self, sellers: dict[str, set[str]]) -> list[dict]:
         """The unbound wire names ranked by DISTINCT sellers — "161 unbound" turned
