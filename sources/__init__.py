@@ -259,10 +259,11 @@ TRAITS_REFRESH_S = 3600
 
 
 async def refresh_traits_once(host: Any, trait_source: Any, consumers: list[Any]) -> None:
-    """Refresh a bound trait oracle's live catalog without pushing prices, then
-    invalidate discovery for sources that inherit traits from it."""
+    """Refresh a bound trait oracle's model metadata and nothing else, then
+    invalidate discovery for the sources that inherit traits from it. The oracle's
+    own discovery offers and prices are not touched (see its refresh_traits)."""
     try:
-        await trait_source.pricing()
+        await trait_source.refresh_traits()
         for consumer in consumers:
             for pid in getattr(consumer, "provider_ids", ()):
                 host.invalidate_discovery(pid)
@@ -283,7 +284,7 @@ def start_traits_refresh(host: Any, registry: list[ProviderSource]) -> list[asyn
     by_oracle: dict[int, tuple[Any, list[Any]]] = {}
     for source in registry:
         oracle = getattr(source, "_trait_source", None)
-        if oracle is None or not callable(getattr(oracle, "pricing", None)):
+        if oracle is None or not callable(getattr(oracle, "refresh_traits", None)):
             continue
         key = id(oracle)
         if key not in by_oracle:

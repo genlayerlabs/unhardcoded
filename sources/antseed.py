@@ -775,7 +775,7 @@ class AntSeedSource:
     # ---- model metadata ---------------------------------------------------
 
     def _trait_index(self) -> dict[str, dict]:
-        """{canonical model name -> {"context", "traits"}} over the bound trait
+        """{canonical model name -> {"capabilities", "traits"}} over the bound trait
         oracle's live catalog, keyed by BOTH the oracle's policy family and its
         wire id so either spelling a peer uses lands. Rebuilt only when the oracle
         publishes a new snapshot list (it replaces the list per refresh), so the
@@ -828,8 +828,14 @@ class AntSeedSource:
         reads a seller's open failures across every variant of the base family
         (`_shared_family_health`), so renaming a service does not shed a record.
 
+        A curated family also takes the oracle's benchmark traits when its wire
+        name is one the oracle lists. That join is by the wire name the peer
+        serves, not by the base family, so a variant whose name the oracle does
+        not list gets none: the argument above holds for traits as for the hint.
+
         A genuinely uncurated name gets what the live trait oracle can prove and
-        nothing more. An absent context stays ABSENT: inventing one to clear a
+        nothing more: its context, the capability flags the oracle reports, and
+        its traits. An absent context stays ABSENT: inventing one to clear a
         `min_context` gate would route a prompt to a model that silently truncates
         it."""
         base = row.get("base_family")
