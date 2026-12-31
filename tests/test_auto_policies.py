@@ -68,12 +68,44 @@ def test_provider_order_respects_breakers_and_preserves_unlisted_scores(template
     assert providers(ordered) == [preferred[1], *baseline[:-2], preferred[0]]
 
 
+def test_greybox_keeps_filters_scores_and_provider_order(template_host):
+    limits = {"max_price_in": 2, "allowed_models": ["antseed|family-a", "bedrock|family-a"],
+              "provider_order": ["bedrock", "antseed"]}
+    plain = compile_policy("coding-agent", limits)
+    # No mode and "none" are the same limits: the identities of routes already
+    # published do not move.
+    assert compile_policy("coding-agent", {**limits, "greybox_mode": "none"}) == plain
+    timeout, recipe = ["set_param", "timeout_ms", 8000], ["filter_text", ["NFKC", "RmZeroWidth", "NormalizeWS"]]
+
+    defensive = compile_policy("coding-agent", {**limits, "greybox_mode": "defensive"})
+    assert defensive[:4] == plain[:4] and defensive[5] == plain[5]
+    assert defensive[4] == ["seq", timeout, recipe, ["jitter", "temperature", .2]]
+
+    stochastic = compile_policy("coding-agent", {**limits, "greybox_mode": "stochastic"})
+    assert stochastic[:3] == plain[:3] and stochastic[5] == plain[5]
+    assert stochastic[4] == ["seq", timeout, recipe]
+    # Only the choice among equals is sampled. The breaker and the order of
+    # providers still wrap it.
+    assert stochastic[3] == ["prefer", ["not", ["is", "breaker_open"]],
+                             ["prefer", ["provider_eq", "bedrock"],
+                              ["prefer", ["provider_eq", "antseed"], ["sample", 1.0]]]]
+
+    ids = set()
+    for mode in ("none", "defensive", "stochastic"):
+        term = compile_policy("coding-agent", {**limits, "greybox_mode": mode})
+        ids.add(template_host.normalize_policy(term, admit=True)["policy_id"])
+        ranked, _ = template_host.rank({"policy_ir": term})
+        assert [row["candidate"]["provider_id"] for row in ranked] == ["bedrock", "antseed"]
+    assert len(ids) == 3
+
+
 @pytest.mark.parametrize("limits", [{"max_price_in": float("nan")}, {"max_price_out": -1},
     {"timeout_seconds": True}, {"priority": "ignore"}, {"required_capabilities": ["shell"]},
     {"allowed_models": ["invalid"]}, {"unknown": 1}, [], False, 0, "",
     {"provider_order": "openai"}, {"provider_order": ["openai", "openai"]},
     {"provider_order": [42]}, {"provider_order": [""]}, {"provider_order": ["a|b"]},
-    {"provider_order": [str(i) for i in range(17)]}])
+    {"provider_order": [str(i) for i in range(17)]},
+    {"greybox_mode": "chain"}, {"greybox_mode": "DEFENSIVE"}, {"greybox_mode": 1}])
 def test_invalid_limits_rejected(limits):
     with pytest.raises(ValueError):
         compile_policy("general", limits)
