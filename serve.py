@@ -311,6 +311,8 @@ def attach_sources(app, host, catalog=None, registry=None,
                 tasks = sources_mod.start_verdicts_refresh(host, registry)
                 if _enabled("RUN_CREDITS_REFRESHER"):
                     tasks += sources_mod.start_credits_refresh(host, registry)
+                if _enabled("RUN_TRAITS_REFRESHER"):
+                    tasks += sources_mod.start_traits_refresh(host, registry)
             # The autonomous AntSeed funding loop lives HERE, in the router: the
             # buyer identity + sqlite are on an RWO PVC bound to this pod and the
             # sidecar control server is pod-local. Ships dark — it re-reads
