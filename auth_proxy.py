@@ -996,10 +996,33 @@ async def _caller_auth_async(token: str | None) -> dict[str, Any]:
            "storage": "control_plane", "meta": meta}
     if resolved.tenant_id is not None:
         out["tenant_id"] = resolved.tenant_id
+    if resolved.allowed_ips:
+        out["allowed_ips"] = resolved.allowed_ips  # enforced per request by _ip_refusal
     if resolved.scope_version == 2:
         out.update(scope_version=2, consumer=resolved.consumer,
                    project_id=resolved.project_id, environment_id=resolved.environment_id)
     return out
+
+
+def _ip_refusal(auth: dict[str, Any], request: Request, path: str) -> JSONResponse | None:
+    """403 ip_not_allowed when the key is limited to other addresses than the
+    request's. Runs on every request, as the resolved key is cached and shared by
+    callers at different addresses. The message names the address the router
+    saw, never the list."""
+    allowed = auth.get("allowed_ips")
+    if not allowed:
+        return None
+    address = control_plane_client.client_address(
+        request.headers, request.client.host if request.client else None,
+        control_plane_client.TRUSTED_PROXY_COUNT)
+    if control_plane_client.address_allowed(allowed, address):
+        return None
+    _record_reject(reason="ip_not_allowed", path=path, caller=auth.get("caller"), status=403,
+                   tenant_id=auth.get("tenant_id"), refusal_code="ip_not_allowed")
+    return JSONResponse(status_code=403, content={"error": {
+        "message": (f"this key cannot be used from {address}" if address is not None
+                    else "this key cannot be used: the caller's address is unknown"),
+        "type": "auth_error", "code": "ip_not_allowed"}})
 
 
 def _rate_ok(caller: str, meta: dict[str, Any] | None = None) \
@@ -2403,10 +2426,13 @@ async def consumer_skill(request: Request, name: str = "policy-authoring") -> Re
     and the same key auth (revoked/expired/inactive keys are rejected)."""
     auth = request.headers.get("authorization") or ""
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else auth.strip()
-    if not (await _caller_auth_async(token)).get("ok"):
+    auth = await _caller_auth_async(token)
+    if not auth.get("ok"):
         return JSONResponse(status_code=401, content={"error": {
             "message": "invalid or inactive API key",
             "type": "auth_error", "code": "consumer_auth"}})
+    if refused := _ip_refusal(auth, request, request.url.path):
+        return refused
     return await _skill_response(name)
 
 
@@ -2439,10 +2465,13 @@ async def _skill_response(name: str) -> Response:
 # or mutate state: they admit/normalize a term, preview the ranking, or list the
 # field vocabulary — all derived from the live catalog the skill already shows.
 async def _consumer_x_proxy(request: Request, method: str, path: str) -> Response:
-    if not (await _caller_auth_async(_extract_token(request))).get("ok"):
+    auth = await _caller_auth_async(_extract_token(request))
+    if not auth.get("ok"):
         return JSONResponse(status_code=401, content={"error": {
             "message": "invalid or inactive API key",
             "type": "auth_error", "code": "consumer_auth"}})
+    if refused := _ip_refusal(auth, request, request.url.path):
+        return refused
     if _client is None:
         return JSONResponse(status_code=502, content={"error": {
             "message": "router client unavailable", "type": "router_error", "code": "router"}})
@@ -2481,9 +2510,12 @@ async def consumer_x_policy_templates(request: Request) -> Response:
 async def consumer_x_policy_template(request: Request, template_id: str) -> Response:
     if template_id not in {item["id"] for item in template_catalog()}:
         # Keep the forwarded path bounded, including encoded path fragments.
-        if not (await _caller_auth_async(_extract_token(request))).get("ok"):
+        auth = await _caller_auth_async(_extract_token(request))
+        if not auth.get("ok"):
             return JSONResponse(status_code=401, content={"error": {
                 "message": "invalid or inactive API key", "code": "consumer_auth"}})
+        if refused := _ip_refusal(auth, request, request.url.path):
+            return refused
         return JSONResponse(status_code=404, content={"error": {
             "message": "Unknown policy template", "code": "template_not_found"}})
     return await _consumer_x_proxy(request, "POST", f"/x/policy/templates/{template_id}")
@@ -3108,6 +3140,8 @@ async def key_usage(request: Request) -> Response:
             "caller_key_expired": "caller key is expired",
         }
         return JSONResponse(status_code=status_code, content={"error": {"message": messages.get(code, "caller not authorized"), "type": "auth_error", "code": code}})
+    if refused := _ip_refusal(auth, request, request.url.path):
+        return refused
     caller = str(auth.get("caller"))
     try:
         options = _usage_query_options(request.query_params)
@@ -3156,6 +3190,8 @@ async def session_view(sid: str, request: Request) -> Response:
         code = auth.get("error_code") or "caller_auth"
         status_code = 403 if code in {"caller_inactive", "caller_key_revoked", "caller_key_expired"} else 401
         return JSONResponse(status_code=status_code, content={"error": {"message": "caller not authorized", "type": "auth_error", "code": code}})
+    if refused := _ip_refusal(auth, request, request.url.path):
+        return refused
     assert _client is not None
     # Forward the authed consumer key so the upstream meter scopes the read to
     # the session's OWNER (bound when the sid was first metered). A consumer must
@@ -4415,6 +4451,8 @@ async def proxy(path: str, request: Request) -> Response:
         error_type = "server_error" if status_code == 503 else "auth_error"
         return JSONResponse(status_code=status_code, content={"error": {"message": messages.get(code, "caller not authorized"), "type": error_type, "code": code}})
 
+    if refused := _ip_refusal(auth, request, "/" + path):
+        return refused
     caller = str(caller)
     consumer_meta = auth.get("meta") or {}
     list_models = auth.get("scope_version") == 2 and request.method == "GET" and path == "v1/models"

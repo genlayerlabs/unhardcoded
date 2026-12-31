@@ -154,6 +154,46 @@ locks, appended to the dashboard's recent-rejections deque, which holds at most
 log write, so a slow database or log sink does not slow it, and replicas share
 no state for it.
 
+## Limiting a key to addresses
+
+A resolved key can carry `allowed_ips`, a list of IP addresses and CIDR ranges
+(IPv4 or IPv6). The router asks for it with `allowed_ips_version=1` on the resolve
+call. A control plane that does not know the parameter must answer `{"active": false}`
+for a restricted key, so a router without support never admits one. A response
+without `allowed_ips`, or with an empty list, leaves the key unrestricted. A list
+that is not an array of valid addresses or ranges (at most 256 entries) makes the
+key inactive, never unrestricted.
+
+The router checks the list on **every request**, after the key resolves and
+before any rate limit or budget, because the cached answer is shared by callers at
+different addresses. A call from another address gets `403` with code
+`ip_not_allowed`. The message names the address the router saw, never the list. The
+refusal is counted with the other ingress refusals under the reason
+`ip_not_allowed`. It applies to every endpoint that takes the key: `/v1/*`
+(streaming included), `/v1/models`, `/v1/usage`, `/v1/session/*`, `/skill` and the key-authenticated
+`/x/*` reads. The `/v1/connector` relay is not covered.
+
+The caller's address comes from `TRUSTED_PROXY_COUNT` (default `0`):
+
+- `0`: the connection's peer address. `X-Forwarded-For` is ignored.
+- `N > 0`: the Nth entry from the **right** of `X-Forwarded-For` (all header lines
+  joined in order). The leftmost entries are the caller's to forge and are never used.
+  With fewer than N entries, or an entry that is not an address, the address is
+  unknown.
+
+A restricted key whose caller address is unknown is refused. IPv4-mapped IPv6
+addresses (`::ffff:203.0.113.5`) are compared as IPv4.
+
+Request path: the check adds one parse of the header and a scan of at most 256
+networks on the request, with no query, call or lock. The parsed list lives in the
+cached resolve entry, which is already bounded, so nothing new grows with traffic.
+When the database is slow or down nothing changes: the list needs no database. A
+refusal adds one counter write on the existing bounded background queue, which drops
+when full. Replicas share nothing new; each decides from its own cached entry. A
+changed list reaches a replica once its cached entry expires (`CP_RESOLVE_TTL_S`,
+default 60 seconds, plus a stale grace of `CP_RESOLVE_STALE_GRACE_S`, default 300
+seconds, if the control plane is unreachable).
+
 ## Key limits, budgets and reconciliation
 
 The route response may carry the calling key's identity and limits:
