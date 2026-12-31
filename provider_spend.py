@@ -2,11 +2,20 @@
 from __future__ import annotations
 
 import json
+import re
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
 SCALE = Decimal("0.000000000001")
 MAX_USD = Decimal("1000000000")
-SpendConfig = tuple[dict[str, tuple[Decimal, Decimal]], dict[str, str]]
+TenantLimits = tuple[Decimal | None, dict[int, Decimal]]  # default and overrides by tenant ID
+SpendConfig = tuple[dict[str, tuple[Decimal, Decimal]], dict[str, str], dict[str, TenantLimits]]
+
+
+def tenant_id(raw: str) -> int:
+    """Parse a tenant ID that is a JSON object key."""
+    if not re.fullmatch(r"[1-9][0-9]{0,17}", raw, re.ASCII):
+        raise ValueError("Expected a tenant ID")
+    return int(raw)
 
 
 def usd(value, *, reported=False) -> Decimal:
@@ -25,21 +34,23 @@ def usd(value, *, reported=False) -> Decimal:
 
 
 def load(raw: str) -> SpendConfig:
-    """Return limits by upstream account and the mapping from catalog IDs."""
+    """Return limits by upstream account, the mapping from catalog IDs, and tenant limits by account."""
     try:
         data = json.loads(raw, parse_float=Decimal)
         if not isinstance(data, dict):
             raise ValueError
         limits = {}
         identities = {}
+        tenant_limits = {}
         for identity, entry in data.items():
             if (not identity or len(identity) > 128 or not isinstance(entry, dict)
-                    or set(entry) - {"daily_usd", "max_attempt_usd", "provider_ids"}):
+                    or set(entry) - {"daily_usd", "max_attempt_usd", "provider_ids", "tenant_daily_usd", "tenants"}):
                 raise ValueError
             limit = usd(entry.get("daily_usd"))
             reserve = usd(entry.get("max_attempt_usd"))
             providers = entry.get("provider_ids", [identity])
-            if not reserve or not isinstance(providers, list) or not providers:
+            tenants = entry.get("tenants", {})
+            if not reserve or not isinstance(providers, list) or not providers or not isinstance(tenants, dict):
                 raise ValueError
             for provider_id in providers:
                 if (not isinstance(provider_id, str) or not provider_id or len(provider_id) > 128
@@ -47,7 +58,9 @@ def load(raw: str) -> SpendConfig:
                     raise ValueError
                 identities[provider_id] = identity
             limits[identity] = (limit, reserve)
-        return limits, identities
+            tenant_limits[identity] = (usd(entry["tenant_daily_usd"]) if "tenant_daily_usd" in entry else None,
+                                       {tenant_id(tenant): usd(value) for tenant, value in tenants.items()})
+        return limits, identities, tenant_limits
     except ValueError as exc:
         raise ValueError("Invalid ROUTER_PROVIDER_DAILY_SPEND configuration") from exc
 

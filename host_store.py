@@ -540,6 +540,13 @@ _SCHEMA_STATEMENTS = [
         committed_usd NUMERIC NOT NULL DEFAULT 0 CHECK (committed_usd >= 0),
         override_usd NUMERIC
     )""",
+    """CREATE TABLE IF NOT EXISTS provider_tenant_daily_spend (
+        provider_id TEXT NOT NULL,
+        tenant_id BIGINT NOT NULL,
+        utc_day DATE NOT NULL,
+        committed_usd NUMERIC NOT NULL DEFAULT 0 CHECK (committed_usd >= 0),
+        PRIMARY KEY (provider_id, tenant_id)
+    )""",
     """CREATE TABLE IF NOT EXISTS subject_budget_usage (
         tenant_id    BIGINT NOT NULL,
         subject      TEXT NOT NULL,
@@ -859,8 +866,9 @@ def _prune() -> None:
                          (_hourly_retention_floor(int(now)),))
             conn.execute("DELETE FROM route_outcome_hours WHERE hour_ts < %s",
                          (_hourly_retention_floor(int(now)),))
-            conn.execute("DELETE FROM provider_daily_spend WHERE utc_day <"
-                         " (statement_timestamp() AT TIME ZONE 'UTC')::date - 1")
+            for table in ("provider_tenant_daily_spend", "provider_daily_spend"):
+                conn.execute(f"DELETE FROM {table} WHERE utc_day <"
+                             " (statement_timestamp() AT TIME ZONE 'UTC')::date - 1")
             # Swept and precharged reservations allow reconciliation through
             # one day after expiry. Pruning a precharge leaves its spend intact.
             # A refundable hold is given back first.
@@ -1554,10 +1562,35 @@ def consumer_for_digest(digest: str) -> "tuple[str | None, bool]":
 _PROVIDER_SPEND_DAY = "(transaction_timestamp() AT TIME ZONE 'UTC')::date"
 
 
-def reserve_provider_spend(provider_id: str, limit: Decimal, amount: Decimal) -> date | None:
-    """Atomically charge the maximum attempt cost before upstream dispatch."""
+class TenantSpendDenied(Exception):
+    """The tenant's own daily limit on an upstream account is used up."""
+
+
+def reserve_provider_spend(provider_id: str, limit: Decimal, amount: Decimal,
+                           tenant_id: int | None = None, tenant_limit: Decimal | None = None) -> date | None:
+    """Atomically charge the maximum attempt cost before upstream dispatch.
+
+    With a tenant, charge its daily limit too: both charges or none.
+    """
     with _get_pool().connection(timeout=0.3) as conn:
         conn.execute("SET LOCAL statement_timeout = '500ms'")
+        if tenant_id is not None:
+            # Every writer locks the tenant's row before the account's.
+            charged = conn.execute(f"""
+                INSERT INTO provider_tenant_daily_spend AS spend (provider_id, tenant_id, utc_day, committed_usd)
+                SELECT %(provider)s, %(tenant)s, {_PROVIDER_SPEND_DAY}, %(amount)s
+                WHERE %(amount)s <= %(limit)s
+                ON CONFLICT (provider_id, tenant_id) DO UPDATE
+                SET utc_day = EXCLUDED.utc_day,
+                    committed_usd = EXCLUDED.committed_usd
+                        + CASE WHEN spend.utc_day = EXCLUDED.utc_day THEN spend.committed_usd ELSE 0 END
+                WHERE spend.utc_day < EXCLUDED.utc_day
+                   OR (spend.utc_day = EXCLUDED.utc_day
+                       AND spend.committed_usd + EXCLUDED.committed_usd <= %(limit)s)
+                RETURNING utc_day
+            """, {"provider": provider_id, "tenant": tenant_id, "amount": amount, "limit": tenant_limit}).fetchone()
+            if charged is None:
+                raise TenantSpendDenied
         conn.execute(f"""
             INSERT INTO provider_daily_spend (utc_day, provider_id)
             VALUES ({_PROVIDER_SPEND_DAY}, %s)
@@ -1572,14 +1605,22 @@ def reserve_provider_spend(provider_id: str, limit: Decimal, amount: Decimal) ->
               AND committed_usd + %s <= COALESCE(override_usd, %s)
             RETURNING utc_day
         """, (amount, provider_id, amount, limit)).fetchone()
+        if row is None:
+            conn.rollback()
     return row[0] if row else None
 
 
-def settle_provider_spend_async(provider_id: str, day: date, adjustment: Decimal) -> None:
+def settle_provider_spend_async(provider_id: str, day: date, adjustment: Decimal,
+                                tenant_id: int | None = None) -> None:
     """Adjust the original day's charge once. Dropped refunds keep the charge."""
     def settle():
         with _get_pool().connection(timeout=0.3) as conn:
             conn.execute("SET LOCAL statement_timeout = '500ms'")
+            if tenant_id is not None:
+                conn.execute("""
+                    UPDATE provider_tenant_daily_spend SET committed_usd = committed_usd + %s
+                    WHERE utc_day = %s AND provider_id = %s AND tenant_id = %s
+                """, (adjustment, day, provider_id, tenant_id))
             conn.execute("""
                 UPDATE provider_daily_spend SET committed_usd = committed_usd + %s
                 WHERE utc_day = %s AND provider_id = %s
@@ -4089,7 +4130,7 @@ def truncate_all_for_tests() -> None:
         conn.execute("TRUNCATE calls, ingress_refusals, route_outcome_hours, settings_overrides, provider_overlays,"
                      " provider_facts, provider_funding, provider_relays,"
                      " consumer_keys, consumer_key_digests, consumer_rate_buckets, connection_check_limits,"
-                     " provider_daily_spend,"
+                     " provider_daily_spend, provider_tenant_daily_spend,"
                      " peer_concurrency_leases,"
                      " consumer_budget_usage, analytics_hourly, analytics_rollup_state,"
                      " scoped_usage_hours, scoped_usage_coverage, peer_offers, seller_verdicts, seller_verdict_reads, seller_verdict_epoch, buyer_status, seller_bills, seller_channels, seller_calls, seller_history, route_observations,"

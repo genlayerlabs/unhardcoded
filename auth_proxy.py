@@ -73,6 +73,27 @@ BURST = int(os.getenv("BURST", "200"))
 MAX_INFLIGHT_REQUESTS = max(0, int(os.getenv("MAX_INFLIGHT_REQUESTS", "0")))
 MAX_PENDING_REQUESTS = max(0, int(os.getenv("MAX_PENDING_REQUESTS", "0")))
 CAPACITY_QUEUE_TIMEOUT_S = max(0.0, float(os.getenv("CAPACITY_QUEUE_TIMEOUT_S", "2")))
+
+
+def _load_tenant_inflight(raw: str) -> dict[int, int]:
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError
+        limits = {}
+        for tenant, limit in data.items():
+            if type(limit) is not int or limit < 0:
+                raise ValueError
+            limits[provider_spend.tenant_id(tenant)] = limit
+        return limits
+    except ValueError as exc:
+        raise ValueError("Invalid MAX_INFLIGHT_REQUESTS_BY_TENANT configuration") from exc
+
+
+# Per-replica share of one tenant, queued requests included. A zero default means
+# no limit; a zero override blocks the tenant.
+MAX_INFLIGHT_REQUESTS_PER_TENANT = max(0, int(os.getenv("MAX_INFLIGHT_REQUESTS_PER_TENANT", "0")))
+MAX_INFLIGHT_REQUESTS_BY_TENANT = _load_tenant_inflight(os.getenv("MAX_INFLIGHT_REQUESTS_BY_TENANT", "{}"))
 REQUEST_ALLOWANCES_ENABLED = os.getenv("REQUEST_ALLOWANCES_ENABLED") == "1"
 
 
@@ -220,6 +241,7 @@ _stats_lock = RLock()
 _capacity: asyncio.Semaphore | None = None
 _active_requests = 0
 _pending_requests = 0
+_tenant_requests: dict[int, int] = {}
 
 # Low-cardinality Prometheus state. Caller/model/provider labels are
 # deliberately absent: the durable ledger owns those dimensions and putting
@@ -279,7 +301,38 @@ def _new_stats() -> dict[str, Any]:
     }
 
 
-async def _capacity_acquire() -> bool:
+def _tenant_at_capacity(tenant_id: int | None) -> bool:
+    if tenant_id is None:
+        return False
+    limit = MAX_INFLIGHT_REQUESTS_BY_TENANT.get(tenant_id)
+    if limit is None:
+        if not MAX_INFLIGHT_REQUESTS_PER_TENANT:
+            return False
+        limit = MAX_INFLIGHT_REQUESTS_PER_TENANT
+    return _tenant_requests.get(tenant_id, 0) >= limit
+
+
+def _tenant_release(tenant_id: int | None) -> None:
+    count = _tenant_requests.pop(tenant_id, 0) - 1
+    if count > 0:
+        _tenant_requests[tenant_id] = count
+
+
+async def _capacity_acquire(tenant_id: int | None = None) -> bool:
+    """Count the request against its tenant, then enter the pod's bounded section."""
+    # No await between the caller's _tenant_at_capacity check and this line.
+    if tenant_id is not None:
+        _tenant_requests[tenant_id] = _tenant_requests.get(tenant_id, 0) + 1
+    acquired = False
+    try:
+        acquired = await _pod_capacity_acquire()
+    finally:
+        if not acquired:
+            _tenant_release(tenant_id)
+    return acquired
+
+
+async def _pod_capacity_acquire() -> bool:
     """Enter the bounded upstream section, queueing only a small burst.
 
     HPA/KEDA cannot create a pod before the first burst arrives.  The short
@@ -312,9 +365,10 @@ async def _capacity_acquire() -> bool:
     return True
 
 
-def _capacity_release() -> None:
+def _capacity_release(tenant_id: int | None = None) -> None:
     global _active_requests
     _active_requests = max(0, _active_requests - 1)
+    _tenant_release(tenant_id)
     if _capacity is not None:
         _capacity.release()
 
@@ -1821,7 +1875,7 @@ def _recent_provider_attempts(window_s: int = PROVIDER_HEALTH_WINDOW_S) -> dict[
 
 
 def _funding_groups(providers):
-    _, identities = provider_spend.load(os.getenv("ROUTER_PROVIDER_DAILY_SPEND", "{}"))
+    _, identities, _ = provider_spend.load(os.getenv("ROUTER_PROVIDER_DAILY_SPEND", "{}"))
     return provider_spend.accounts(providers, identities)
 
 
@@ -4657,8 +4711,20 @@ async def proxy(path: str, request: Request) -> Response:
             reservation["done"] = True
             _submit_settle(reservation["id"], cost, caller, spend_levels, scope_cost=scope_cost)
 
+    if _tenant_at_capacity(tenant_id):
+        _settle_reservation(0.0)
+        _record_reject(reason="tenant_concurrency_limit", path="/" + path,
+                       caller=caller, status=429, route=requested_route,
+                       tenant_id=tenant_id, subject=subject, refusal_code="tenant_concurrency_limit")
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(max(1, math.ceil(CAPACITY_QUEUE_TIMEOUT_S)))},
+            content={"error": {
+                "message": "organization has too many concurrent requests; retry shortly",
+                "type": "rate_limit_error", "code": "tenant_concurrency_limit"}})
+
     try:
-        acquired = await _capacity_acquire()
+        acquired = await _capacity_acquire(tenant_id)
     except BaseException:
         _settle_reservation(0.0)
         raise
@@ -4691,7 +4757,7 @@ async def proxy(path: str, request: Request) -> Response:
                     host_store.settle_request_allowance_async(done.result()[0], False)
             slot.add_done_callback(release_slot)
             _settle_reservation(0.0)
-            _capacity_release()
+            _capacity_release(tenant_id)
             raise
         else:
             rejection = None
@@ -4700,7 +4766,7 @@ async def proxy(path: str, request: Request) -> Response:
                 headers = {"Retry-After": str(max(1, math.ceil(period_end - time.time())))}
         if rejection:
             _settle_reservation(0.0)
-            _capacity_release()
+            _capacity_release(tenant_id)
             reject_status, code, message = rejection
             _record_reject(reason=code, path="/" + path, caller=caller, status=reject_status,
                            route=requested_route, tenant_id=tenant_id, subject=subject,
@@ -4923,7 +4989,7 @@ async def proxy(path: str, request: Request) -> Response:
             finally:
                 if allowance_id is not None:
                     host_store.settle_request_allowance_async(allowance_id, consume_slot)
-                _capacity_release()
+                _capacity_release(tenant_id)
 
     try:
         # Built inside the try so a failure here still reaches _finish, which

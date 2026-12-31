@@ -40,6 +40,12 @@ volume. The API pool scales independently.
   at most `MAX_PENDING_REQUESTS` briefly. Excess load receives `503
   router_overloaded` with `Retry-After`; callers can retry another ready replica
   instead of driving the pod into probe timeouts and 502s.
+- `MAX_INFLIGHT_REQUESTS_PER_TENANT` bounds what 1 tenant can hold of that, queued
+  requests included. `MAX_INFLIGHT_REQUESTS_BY_TENANT` overrides it by tenant ID,
+  e.g. `{"12":60}`. Excess requests receive `429 tenant_concurrency_limit` with
+  `Retry-After`. The limit is per pod: replicas multiply it. Zero, the default,
+  means no limit; a zero override blocks the tenant. Keep it below
+  `MAX_INFLIGHT_REQUESTS`, or 1 tenant can still fill the pod.
 - Codex credentials stay on the control PVC. `codex_broker.py` selects an
   account and performs calls behind `CODEX_BROKER_TOKEN`; responses contain only
   canonical call results and quota headers, never tokens.
@@ -158,6 +164,21 @@ successful response replaces the bound. Unmetered failures, cancellation,
 missing usage, and dropped settlement writes keep the full charge. Requests
 that cannot reserve take the next ranked candidate. The synchronous embedding
 requires the async driver to use capped providers.
+
+`tenant_daily_usd` limits each tenant on the account, and `tenants` overrides it
+by tenant ID:
+
+```json
+{"example-provider":{"daily_usd":"2000.00","max_attempt_usd":"0.25","tenant_daily_usd":"50.00","tenants":{"12":"1000.00"}}}
+```
+
+An attempt has to fit both the tenant's limit and `daily_usd`, which stays the
+ceiling for all tenants together. Tenant limits are shared by all replicas and
+count from 00:00 UTC. A tenant over its limit takes the next ranked candidate,
+and receives `429` if its limit refused the last one. Its own credentials are not
+limited. Without `tenant_daily_usd`, only the listed
+tenants have a limit. A release that does not know these 2 fields refuses to
+start with them, so deploy the release first.
 
 On the private router admin listener,
 `GET /x/providers/{upstream_account}/daily-spend` returns today's effective ceiling,
