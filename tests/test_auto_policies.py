@@ -16,9 +16,9 @@ def test_catalog_compiles_and_identity_is_stable(template_host):
 
 def test_difficulty_tiers_rank_dynamically_by_benchmarks_and_cost(template_host):
     cheap = {"provider_id": "antseed", "model_family": "fast-cheap", "price_in": .05,
-             "price_out": .10, "bench_intelligence": 55, "capabilities": {"context": 64000}}
+             "price_out": .10, "traits": {"bench_intelligence": 0.55}, "capabilities": {"context": 64000}}
     frontier = {"provider_id": "antseed", "model_family": "top-frontier", "price_in": 2.0,
-                "price_out": 8.0, "bench_intelligence": 95, "capabilities": {"context": 128000}}
+                "price_out": 8.0, "traits": {"bench_intelligence": 0.95}, "capabilities": {"context": 128000}}
     limits = {"allowed_models": ["antseed|fast-cheap", "antseed|top-frontier"],
               "max_price_in": 5, "max_price_out": 15}
     simple_ranked, _ = template_host.rank({

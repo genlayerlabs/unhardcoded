@@ -190,5 +190,32 @@
       "vision"
     ],
     "fixture_requirements": "image"
+  },
+  {
+    "id": "simple-iso-date",
+    "task": "Help me with something.",
+    "acceptable_policies": [
+      "simple"
+    ],
+    "fixture_requirements": "text",
+    "prompt": "Return true if 2026-12-31 is a valid ISO-8601 date."
+  },
+  {
+    "id": "normal-compare-proposals",
+    "task": "Help me with something.",
+    "acceptable_policies": [
+      "normal"
+    ],
+    "fixture_requirements": "text",
+    "prompt": "Summarize the key differences between these two governance proposals."
+  },
+  {
+    "id": "frontier-contract-audit",
+    "task": "Help me with something.",
+    "acceptable_policies": [
+      "frontier"
+    ],
+    "fixture_requirements": "text",
+    "prompt": "Audit this multi-round consensus fee settlement contract for subtle economic griefing edge cases."
   }
 ]
