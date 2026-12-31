@@ -35,6 +35,9 @@ _SPECS = (
     ("reasoning", "Difficult multi-step analysis, mathematical proofs or tradeoffs.", "Prove this claim and examine counterexamples", .85, 0, None),
     ("creative-writing", "Original narrative, persuasive copy or creative ideation.", "Write the opening scene of a mystery", .5, 0, None),
     ("vision", "Interpret an image supplied with the request.", "Describe the chart in this image", .5, 0, "supports_vision"),
+    ("simple", "Straightforward, routine or mechanical prompt (basic lookup, formatting, yes/no or trivial extraction) where a fast, low-cost model suffices.", "Return true if this string is a valid ISO date", .1, 0, None),
+    ("normal", "Standard everyday prompt requiring solid comprehension and judgment without deep multi-step reasoning.", "Summarize the key differences between these two proposals", .5, 0, None),
+    ("frontier", "Hard, ambiguous, adversarial or multi-step reasoning prompt requiring a top-tier frontier model ranked highest on intelligence benchmarks.", "Audit this smart contract logic for subtle economic edge cases", .9, 0, None),
 )
 
 

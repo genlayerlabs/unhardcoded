@@ -77,6 +77,9 @@ class OpenRouterSource:
         # sync hook — offers_sync runs inside rank, so it must not rebuild the
         # whole catalog per call. Empty until the first refresh populates it.
         self._offers: list[dict] = []
+        # The same rows, built by refresh_traits() for a router that does not run
+        # pricing(). live_offers() reads them; discovery (offers_sync) never does.
+        self._trait_offers: list[dict] = []
         providers = catalog.get("providers") or {}
         market_cfg = providers.get("openrouter_market") or {}
         self._market_aliases: dict[str, str] = {
@@ -252,7 +255,7 @@ class OpenRouterSource:
         _reference_rates[self._reference_origin] = {
             key: rates for key, rates in table.items() if key and rates is not None}
 
-    def _offer_for(self, m: dict) -> dict | None:
+    def _offer_for(self, m: dict, live_traits: dict | None = None) -> dict | None:
         """An offer for one live OpenRouter model, or None when it's a curated
         family (already served by the static `openrouter` provider — skip to
         avoid a duplicate candidate) or has non-numeric pricing."""
@@ -282,7 +285,7 @@ class OpenRouterSource:
         # truth. Without these under `capabilities`, a request carrying tools (or
         # images / json_object) auto-derives a need the discovered candidate can't
         # satisfy → filtered out, making the whole live long tail unroutable.
-        traits = self._live_traits.get(mid) or {}
+        traits = (self._live_traits if live_traits is None else live_traits).get(mid) or {}
         if traits.get("cap_tools"):
             caps["supports_tools"] = True
         if traits.get("cap_response_format") or traits.get("cap_structured_outputs"):
@@ -353,8 +356,27 @@ class OpenRouterSource:
         OpenRouter catalog with each model's real context and traits. Exposed
         read-only so ANOTHER source can join its own raw wire names against real
         model metadata instead of inventing it (sources/antseed, whose marketplace
-        rows carry none). Empty until the first refresh."""
-        return self._offers
+        rows carry none). Empty until the first refresh.
+
+        A router that does not run pricing() has no discovery offers; it serves
+        the rows of refresh_traits() here instead, and only here."""
+        return self._offers or self._trait_offers
+
+    async def refresh_traits(self) -> None:
+        """Fetch the public /models catalog and rebuild ONLY what live_offers()
+        serves: each model's context, capability flags and benchmark traits.
+
+        This is for a router with RUN_SOURCE_REFRESHERS=0. It is not pricing():
+        it publishes no prices and no reference rates, asks for no endpoint
+        details (one request per model), and leaves `_offers` alone, so the
+        OpenRouter long tail does not become routable through discovery because
+        another source wanted its benchmarks."""
+        body = await self._get("/models")
+        models = [m for m in (body.get("data") or []) if m.get("id")]
+        live = {m["id"]: self._traits_for(m) for m in models}
+        self._add_ranks(live)
+        self._trait_offers = [o for o in (self._offer_for(m, live) for m in models)
+                              if o is not None]
 
     def market_book(self) -> dict:
         """Read-only full list of the live (uncurated) OpenRouter models for the

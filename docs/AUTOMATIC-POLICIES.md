@@ -1,12 +1,17 @@
 # Automatic policy catalog
 
-`auto_policies.py` owns `auto/v1`: twelve workload policies, descriptions and
-examples. They compile to ordinary sigma-pol/v2 terms and are admitted and
+`auto_policies.py` owns `auto/v1`: twelve workload policies and three
+difficulty tiers, with their descriptions and examples. They compile to ordinary sigma-pol/v2 terms and are admitted and
 identified by the existing Lua engine. They do not make network calls.
 
 The initial catalog covers general assistance, conversation, classification,
 structured extraction, translation, summarization, long documents, coding,
-coding agents, reasoning, creative writing and vision. Different quality/cost
+coding agents, reasoning, creative writing and vision. The tiers `simple`,
+`normal` and `frontier` say how hard a task is and not what kind it is: they
+weigh benchmark intelligence against cost at 0.1, 0.5 and 0.9, and are for a
+task that fits no workload. A tier and a workload can both describe one task
+(`frontier` and `reasoning`), so a route that publishes both leaves that
+choice to the decision model. Different quality/cost
 weights and capability requirements express execution preferences, not claims
 of measured task quality. Benchmark intelligence is a model observation; it is
 not a guarantee that a model solves a particular task.
@@ -75,7 +80,7 @@ host, after ingress rate/budget/capacity admission, with credentials fetched for
 that environment. An assigned OpenRouter key is required; operator keys are
 never a fallback.
 
-The twelve frozen terms are admitted and ranked against the actual request
+The frozen terms a route publishes are admitted and ranked against the actual request
 before sending any choices. All variants are recompiled from their fixed
 catalog version and constraints to reject altered terms or descriptions. The
 selected policy is rechecked immediately before execution. Every attempt keeps

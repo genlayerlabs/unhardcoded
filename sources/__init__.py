@@ -250,3 +250,45 @@ def start_verdicts_refresh(host: Any, registry: list[ProviderSource]) -> list[as
     """Keep model verdicts current without the full refreshers, which reread them too."""
     return [asyncio.create_task(_run_verdicts(host, s))
             for s in registry if callable(getattr(s, "refresh_verdicts", None))]
+
+
+# Model benchmarks (Artificial Analysis) and capabilities on OpenRouter /models
+# change infrequently; refreshing hourly keeps AntSeed traits current even when
+# RUN_SOURCE_REFRESHERS=0 (SaaS routers) without pushing live prices to the core.
+TRAITS_REFRESH_S = 3600
+
+
+async def refresh_traits_once(host: Any, trait_source: Any, consumers: list[Any]) -> None:
+    """Refresh a bound trait oracle's model metadata and nothing else, then
+    invalidate discovery for the sources that inherit traits from it. The oracle's
+    own discovery offers and prices are not touched (see its refresh_traits)."""
+    try:
+        await trait_source.refresh_traits()
+        for consumer in consumers:
+            for pid in getattr(consumer, "provider_ids", ()):
+                host.invalidate_discovery(pid)
+    except Exception as exc:  # noqa: BLE001 — isolation is the contract
+        _log.warning("traits refresh failed for %s: %s",
+                     getattr(trait_source, "name", trait_source), exc)
+
+
+async def _run_traits(host: Any, trait_source: Any, consumers: list[Any]) -> None:
+    while True:
+        await refresh_traits_once(host, trait_source, consumers)
+        await asyncio.sleep(TRAITS_REFRESH_S)
+
+
+def start_traits_refresh(host: Any, registry: list[ProviderSource]) -> list[asyncio.Task]:
+    """Keep bound trait oracles (e.g. OpenRouter /models benchmarks for AntSeed)
+    current without running full price refreshers."""
+    by_oracle: dict[int, tuple[Any, list[Any]]] = {}
+    for source in registry:
+        oracle = getattr(source, "_trait_source", None)
+        if oracle is None or not callable(getattr(oracle, "refresh_traits", None)):
+            continue
+        key = id(oracle)
+        if key not in by_oracle:
+            by_oracle[key] = (oracle, [])
+        by_oracle[key][1].append(source)
+    return [asyncio.create_task(_run_traits(host, oracle, consumers))
+            for oracle, consumers in by_oracle.values()]
