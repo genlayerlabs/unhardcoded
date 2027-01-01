@@ -19,7 +19,8 @@ def apply_contract(payload, published):
                 or not re.fullmatch(r'[0-9a-f]{64}', str(variant.get('policy_id', '')))):
             raise PreferenceNotAllowed('The published preference is unavailable. Republish the contract.')
         selected.update(policy_ir=variant['policy_ir'], policy_id=variant['policy_id'])
-    for field in ('policy_ir', 'flow_ir', 'timeout_ms', 'first_token_timeout_ms', 'task_policies', '_auto_contract'):
+    for field in ('policy_ir', 'flow_ir', 'timeout_ms', 'first_token_timeout_ms', 'fallback_max_price_ratio',
+                  'task_policies', '_auto_contract'):
         payload.pop(field, None)
     execution = published.get('execution') or {}
     if "automatic" in execution:
@@ -29,6 +30,7 @@ def apply_contract(payload, published):
         # are stripped above, including a forged _auto_contract.
         payload['_auto_contract'] = {key: execution[key] for key in (
             'automatic', 'automatic_mode', 'automatic_sample_percent') if key in execution}
-    payload.update({key: execution[key] for key in ('timeout_ms', 'first_token_timeout_ms') if key in execution})
+    payload.update({key: execution[key] for key in ('timeout_ms', 'first_token_timeout_ms', 'fallback_max_price_ratio')
+                    if key in execution})
     payload['policy_ir'] = selected['policy_ir']
     return payload, selected

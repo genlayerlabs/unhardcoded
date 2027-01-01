@@ -4,6 +4,8 @@ import re
 
 from lupa import LuaError
 
+import provider_spend
+
 KIND = "policy_ir"
 ERROR_CODE = "invalid_policy"
 MAX_TIMEOUT_SECONDS = 50  # shim.DEFAULT_REQUEST_DEADLINE_MS
@@ -12,7 +14,8 @@ _MAX_NODES = 256
 _MAX_DEPTH = 32
 _MAX_BYTES = 64 * 1024
 _MAX_NUMBER = 2 ** 63  # PostgreSQL returns larger floats as integers that Lua cannot hold.
-_FIELDS = {"kind", "policy_ir", "timeout_seconds", "first_token_timeout_seconds", "protocol"}
+_FIELDS = {"kind", "policy_ir", "timeout_seconds", "first_token_timeout_seconds", "protocol",
+           "fallback_max_price_ratio"}
 _PROTOCOLS = ("chat", "decisions")
 _TIMEOUTS = ("timeout_ms", "first_token_timeout_ms")
 _DATA = {"filter_text", "filter_image", "chain"}  # Their arguments are not operations.
@@ -120,6 +123,10 @@ def admit(host, intent):
     first_token = intent.get("first_token_timeout_seconds")
     first_token = timeout if first_token is None else _seconds(
         first_token, "first_token_timeout_seconds", timeout // 1000)
+    try:
+        price_ratio = provider_spend.price_ratio(intent.get("fallback_max_price_ratio"))
+    except ValueError as exc:
+        raise PolicyError(str(exc)) from None
     term = intent.get("policy_ir")
     if not isinstance(term, list) or not term or term[0] != "policy":
         raise PolicyError('The policy must be a JSON array that starts with "policy".')
@@ -131,4 +138,5 @@ def admit(host, intent):
     _check_fields(normalized["policy_ir"])
     _check_xform(normalized["policy_ir"][4])
     return normalized, {"timeout_ms": timeout, "first_token_timeout_ms": first_token,
-                        **({"protocol": protocol} if protocol != "chat" else {})}
+                        **({"protocol": protocol} if protocol != "chat" else {}),
+                        **({"fallback_max_price_ratio": price_ratio} if price_ratio is not None else {})}

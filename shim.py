@@ -118,6 +118,9 @@ class ChatRequest(BaseModel):
     # Hard timeout for each provider attempt. This is separate from the
     # server-side request deadline, which caps the complete fallback chain.
     timeout_ms: int | None = None
+    # A later candidate for a model is skipped when it costs more than this many
+    # times the first candidate ranked for that model.
+    fallback_max_price_ratio: float | None = Field(default=None, ge=1, le=provider_spend.MAX_PRICE_RATIO)
     # Σ_pol per-call policy: a TERM (plain JSON array, e.g.
     # ["policy", ["ev_zero"], ["meets_req"], ...]). Data, never code: the
     # core admits it (sorts/arity/depth/node bounds) and ∧-composes the
@@ -179,6 +182,7 @@ class ResponsesRequest(BaseModel):
     temperature: float | None = None
     first_token_timeout_ms: int | None = None
     timeout_ms: int | None = None
+    fallback_max_price_ratio: float | None = Field(default=None, ge=1, le=provider_spend.MAX_PRICE_RATIO)
     policy_ir: list | None = None
     session: str | None = None
     caller: str | None = None
@@ -1568,6 +1572,7 @@ def create_app(host, default_profile: str = DEFAULT_PROFILE_FALLBACK,
             max_tokens=req.max_output_tokens,
             first_token_timeout_ms=req.first_token_timeout_ms,
             timeout_ms=req.timeout_ms,
+            fallback_max_price_ratio=req.fallback_max_price_ratio,
             policy_ir=req.policy_ir,
             session=req.session,
         )
@@ -1942,6 +1947,8 @@ def _request_to_contract(
         contract["first_token_timeout_ms"] = req.first_token_timeout_ms
     if req.timeout_ms is not None:
         contract["timeout_ms"] = req.timeout_ms
+    if req.fallback_max_price_ratio is not None:
+        contract["fallback_max_price_ratio"] = req.fallback_max_price_ratio
     if req.policy_ir is not None:
         # Forwarded verbatim: the CORE is the admission boundary (check ->
         # normalize -> eval, bounded), and it ∧-applies the host envelope.
@@ -2500,7 +2507,7 @@ def _openai_error_from_router(result: dict) -> JSONResponse:
         status = 500
     elif kind == "shared_cost_denied":
         status = 402
-    elif kind in {"no_candidates", "provider_spend_denied"}:
+    elif kind in {"no_candidates", "provider_spend_denied", "fallback_price_denied"}:
         status = 503
     elif kind == "auth_error":
         status = 401

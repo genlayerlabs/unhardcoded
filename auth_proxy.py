@@ -474,6 +474,24 @@ def _prometheus_metrics() -> str:
                 lines.append(f'{name}{{account={account},state="{row["alert_state"]}"}} 1')
         except Exception:
             _metric_store_error("funding_alerts")
+    try:
+        # What the daily ceiling of each operator account holds today. The amount
+        # includes what attempts booked and never returned, so it can reach the
+        # ceiling long before the account has spent it.
+        limits = provider_spend.load(os.getenv("ROUTER_PROVIDER_DAILY_SPEND", "{}"))[0]
+        states = [host_store.provider_spend_state(account, *limit) for account, limit in sorted(limits.items())]
+    except Exception:
+        _metric_store_error("provider_daily_spend")
+    else:
+        for metric, value, help_text in (
+            ("committed_usd", lambda s: s["committed_usd"], "Booked against today's ceiling of the account."),
+            ("ceiling_usd", lambda s: s["ceiling_usd"], "Today's ceiling of the account, with its override."),
+            ("admits", lambda s: int(s["can_admit"]), "1 while the account can book another attempt today."),
+        ):
+            name = f"llm_router_provider_daily_spend_{metric}"
+            lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
+            for state in states:
+                lines.append(f'{name}{{account={json.dumps(state["provider_id"])}}} {value(state)}')
     for metric, field, help_text in (
         ("balance", "balance", "Latest operator balance in the units of kind."),
         ("balance_fetched_timestamp_seconds", "fetched_at", "Last successful balance observation."),
