@@ -162,7 +162,15 @@ Each admitted attempt commits its upper bound against the UTC day it starts,
 before sending anything upstream. A confirmed provider-reported cost on a
 successful response replaces the bound. Unmetered failures, cancellation,
 missing usage, and dropped settlement writes keep the full charge. Requests
-that cannot reserve take the next ranked candidate. The synchronous embedding
+that cannot reserve take the next ranked candidate.
+
+A call to a seller through the operator's buyer is the exception. When it ends
+without a confirmed cost, it keeps what the seller could still collect for it:
+every input token the request can hold and every output token it allows, at
+the advertised price times the buyer's tolerance. That amount replaces the
+bound only when it is lower, and only when the request sets `max_tokens`.
+Without it, a failed call keeps `max_attempt_usd`: at 0.30 USD, 3,334 failed
+calls fill a 1,000 USD ceiling that has spent almost nothing. The synchronous embedding
 requires the async driver to use capped providers.
 
 `tenant_daily_usd` limits each tenant on the account, and `tenants` overrides it
@@ -186,6 +194,44 @@ committed spend (including in-flight charges), and reset time. Use `PUT` on the
 same path with `{"override_usd":"75.00"}` to replace today's ceiling across
 replicas or `{"override_usd":null}` to restore its configured value. The
 override preserves all charges and expires at 00:00 UTC.
+
+The ingress reports the same state for each account, so a ceiling that fills
+can alert before the router stops using the provider:
+
+- `llm_router_provider_daily_spend_committed_usd{account}` is what today's
+  attempts booked, including what failed attempts never returned.
+- `llm_router_provider_daily_spend_ceiling_usd{account}` is today's ceiling,
+  with its override.
+- `llm_router_provider_daily_spend_admits{account}` is 1 while another attempt
+  fits, and 0 once the router skips the account until 00:00 UTC.
+
+```promql
+min by (account) (llm_router_provider_daily_spend_admits) == 0
+```
+
+## Price of a fallback
+
+A route can list the same model at several providers, or at several sellers of
+a marketplace. When the first one cannot serve (its attempt fails, its daily
+ceiling is full, or shared credits ran out), the policy moves to the next
+candidate, whatever it costs. The same model can cost 10 times more there.
+
+`fallback_max_price_ratio` limits that. The first candidate the policy ranks
+for a model sets the usual price of that model on the request, also when it is
+then skipped. A later candidate for the same model is skipped when its price
+is above the usual price times the ratio. Candidates for another model are not
+compared: the route moves on to them. The price is 0.8 times the input price
+plus 0.2 times the output price. A first candidate that is free sets no price.
+
+- A route written as JSON sets `fallback_max_price_ratio`, a number from 1 to
+  1000, next to `timeout_seconds`. The value of a published route replaces
+  what a caller sends.
+- `ROUTER_FALLBACK_MAX_PRICE_RATIO` sets it for every request without one.
+  Unset, nothing is limited.
+
+When every remaining candidate is skipped this way, the request ends with
+`503` and the error `exhausted: fallback_price_denied`, and each skipped
+candidate is in the decision path with that reason.
 
 ## Zero-downtime migration
 

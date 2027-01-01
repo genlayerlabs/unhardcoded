@@ -196,6 +196,8 @@ class LLMRouterHost:
         self._provider_spend_config = (provider_spend_config if provider_spend_config is not None
             else provider_spend.load(self._env.get("ROUTER_PROVIDER_DAILY_SPEND", "{}")))
         self._provider_spend_limits, self._provider_spend_ids, self._tenant_spend_limits = self._provider_spend_config
+        self._fallback_price_ratio_default = provider_spend.price_ratio(
+            self._env.get("ROUTER_FALLBACK_MAX_PRICE_RATIO") or None)
         self.provider_facts = provider_facts if provider_facts is not None else ProviderFacts()
         try:
             fact_max_age_s = int(self._env.get(_PROVIDER_FACT_MAX_AGE_ENV, "300"))
@@ -799,6 +801,8 @@ end
         provider_diagnostics = []
         spend_denials = {}
         provider_attempt = 0
+        price_ratio = self._fallback_price_ratio(contract)
+        family_prices = {}
         engine_contract = contract
         if contract.get('protocol') == 'decisions':
             # Lua tables cannot represent JSON null or distinguish [] from {}.
@@ -843,6 +847,18 @@ end
                     self._skip_candidate(handle, req, "model_unavailable")
                     step = self.router.execute_step(handle, None, None)
                     continue
+                if price_ratio is not None:
+                    # The first candidate the policy ranks for a model sets what
+                    # that model costs on this route, also when it is then denied.
+                    price = _blended_price(handle["pending_cand"])
+                    family = req.get("model_family")
+                    usual = family_prices.get(family)
+                    if usual is None:
+                        family_prices[family] = price
+                    elif usual > 0 and price is not None and price > usual * price_ratio:
+                        self._skip_candidate(handle, req, "fallback_price_denied")
+                        step = self.router.execute_step(handle, None, None)
+                        continue
                 attempt_call = call_override
                 if prepare_call is not None:
                     attempt_call = prepare_call(req)
@@ -881,6 +897,12 @@ end
                     req, resp, wait=contract.get("wait_for_seller_bill") is not False)
                 if day is not None:
                     actual = provider_spend.usd(seller_cost, reported=True) if seller_cost is not None else provider_spend.actual_cost(resp)
+                    if actual is None and not is_byo_buyer(req, self._env.get):
+                        # An attempt without a confirmed cost keeps what the seller
+                        # could still collect for it, when that is below the bound.
+                        signed = seller_bills.most_signed(req)
+                        if signed is not None and signed < spend[1]:
+                            actual = provider_spend.usd(signed, reported=True)
                     if actual is not None:
                         if actual > spend[1]:
                             _log.warning("Reported cost exceeds the configured attempt bound for %s", identity)
@@ -910,6 +932,14 @@ end
                 step = self.router.execute_step(handle, None, None)
             else:
                 return {"ok": False, "error": f"internal: bad step status {status}", "trace": {}}
+
+    def _fallback_price_ratio(self, contract):
+        """How many times the usual price of a model a later candidate for it may
+        cost. The route's own value comes first, then the operator's default."""
+        value = contract.get("fallback_max_price_ratio")
+        if value is None:
+            value = self._fallback_price_ratio_default
+        return value
 
     def funding_accounts(self, providers):
         return provider_spend.accounts(providers, self._provider_spend_ids)
@@ -1256,6 +1286,14 @@ end
 
 
 # ---- marshaling helpers -------------------------------------------------
+
+def _blended_price(candidate) -> float | None:
+    """One price for a candidate, weighted like the cost of a usual call."""
+    try:
+        return 0.8 * float(candidate["price_in"]) + 0.2 * float(candidate["price_out"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
 
 def _to_py(obj):
     """Recursively convert lupa Lua tables to Python dicts/lists."""

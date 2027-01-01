@@ -65,6 +65,24 @@ def load(raw: str) -> SpendConfig:
         raise ValueError("Invalid ROUTER_PROVIDER_DAILY_SPEND configuration") from exc
 
 
+MAX_PRICE_RATIO = 1000
+
+
+def price_ratio(value) -> float | None:
+    """A fallback price ratio from a route or the environment. None turns it off."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        ratio = float(value)
+    except (TypeError, ValueError):
+        ratio = 0.0
+    if not 1 <= ratio <= MAX_PRICE_RATIO:  # NaN fails both comparisons
+        raise ValueError(f"The fallback price ratio must be a number from 1 to {MAX_PRICE_RATIO}.")
+    return ratio
+
+
 def actual_cost(result: dict) -> Decimal | None:
     if result.get("seller_unreached"):
         return Decimal(0)
