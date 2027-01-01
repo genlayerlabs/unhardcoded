@@ -227,3 +227,33 @@ def test_the_ingress_keeps_its_other_metrics_when_the_ceilings_cannot_be_read(mo
     assert response.status_code == 200
     assert "llm_router_capacity_requests " in response.text
     assert "llm_router_provider_daily_spend_" not in response.text
+
+
+def test_skipped_candidates_do_not_use_up_the_attempts_of_a_request(host_store_clean, monkeypatch):
+    """With the daily ceiling of the marketplace full, every seller is skipped.
+    More sellers than the engine's attempt limit must not hide the next provider."""
+    monkeypatch.setenv("SAAS_SHARED_PROVIDERS", "antseed")
+    monkeypatch.setattr("llm_router_host._fold_route_outcome", lambda *args, **kwargs: None)
+
+    def discover(pid):
+        return {"ok": pid == "antseed", "offers": [{
+            "model_family": "shared-model", "wire_model_id": "peer.model", "peer_id": f"peer-{n}",
+            "seller_endpoint": "http://buyer.test/v1", "price_in_usd_per_mtok": 2, "price_out_usd_per_mtok": 10,
+            "seller_prices": SELLER["seller_prices"]} for n in range(40)] if pid == "antseed" else []}
+
+    host = LLMRouterHost(ROOT / "core/router.lua", ROOT / "tests/fixtures/managed.lua", discover=discover, env={
+        "ROUTER_PROVIDER_DAILY_SPEND": '{"antseed":{"daily_usd":"0","max_attempt_usd":"0.30"}}'})
+    host.init()
+    host.update_metrics("__credits", "antseed", {"free_credits_remaining_usd": 5})
+    asked = []
+
+    async def call(request):
+        asked.append(request["provider_id"])
+        return {"ok": True, "response": {"text": "served"}}
+
+    host.set_async_call_hook(call)
+    tenant = host.for_tenant(7, {"CUSTOM_CLOUD_SECRET": "fixture"}, ["antseed"])
+    result = asyncio.run(tenant.execute_async({
+        "policy_ir": compile_intent({"targets": ["antseed|shared-model", "custom_cloud|shared-model"]}),
+        "messages": [{"role": "user", "content": "hello"}]}))
+    assert result["ok"] and asked == ["custom_cloud"], result.get("error")

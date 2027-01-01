@@ -845,6 +845,7 @@ end
                 if snapshot and not snapshot.permits((req.get("offer") or {}).get("wire_model_id")
                                                      or req.get("served_model_id")):
                     self._skip_candidate(handle, req, "model_unavailable")
+                    provider_attempt -= 1  # never sent
                     step = self.router.execute_step(handle, None, None)
                     continue
                 if price_ratio is not None:
@@ -857,6 +858,7 @@ end
                         family_prices[family] = price
                     elif usual > 0 and price is not None and price > usual * price_ratio:
                         self._skip_candidate(handle, req, "fallback_price_denied")
+                        provider_attempt -= 1  # never sent
                         step = self.router.execute_step(handle, None, None)
                         continue
                 attempt_call = call_override
@@ -864,6 +866,7 @@ end
                     attempt_call = prepare_call(req)
                     if attempt_call is None:
                         self._skip_candidate(handle, req, "shared_cost_denied")
+                        provider_attempt -= 1  # never sent
                         step = self.router.execute_step(handle, None, None)
                         continue
                 identity = self._provider_spend_identity(req)
@@ -886,6 +889,7 @@ end
                             spend_denials[identity] = denial
                     if day is None:
                         self._skip_candidate(handle, req, spend_denials[identity])
+                        provider_attempt -= 1  # never sent
                         step = self.router.execute_step(handle, None, None)
                         continue
                 if on_attempt is not None:
@@ -999,6 +1003,10 @@ end
         handle["awaiting"] = None
         handle["cursor"] += 1
         handle["attempts"] = 0
+        # A skipped candidate was never sent. It must not count towards the
+        # engine's limit of calls per request, or a provider with more sellers
+        # than that limit hides every candidate ranked after it.
+        handle["calls"] -= 1
 
     def _pin_route(self, req: dict) -> dict:
         """Where a call goes and which credential it carries come from the
