@@ -527,6 +527,20 @@ def test_openrouter_discovery_stamps_capability_flags_for_meets_req():
     assert "supports_tools" not in offers["text-only"]["capabilities"]
 
 
+def test_openrouter_market_book_rows_carry_offer_capabilities():
+    body = {"data": [
+        {"id": "z-ai/glm-5.2", "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+         "architecture": {"input_modalities": ["text", "image"]}},
+        {"id": "plain/text-only", "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+    ]}
+    s = _or_source({"/models": FakeResponse(200, body)})
+    asyncio.run(s.pricing())
+    s.offers_sync("openrouter_market")
+    rows = {r["model_family"]: r for r in s.market_book()["rows"]}
+    assert rows["glm-5.2"]["capabilities"].get("supports_vision") is True
+    assert not rows["text-only"]["capabilities"].get("supports_vision")
+
+
 # ---- bedrock source --------------------------------------------------------
 
 BEDROCK_PRICE_BODY = {
