@@ -41,6 +41,8 @@ os.environ.setdefault("ROUTER_SKIP_SETTINGS_IMPORT_RELOAD", "1")
 # Local runs without Postgres should skip store-backed tests quickly instead of
 # waiting on psycopg_pool's 30s default connection checkout timeout.
 os.environ.setdefault("HOST_STORE_POOL_TIMEOUT", "1")
+# Tests write an observation and read the health at once.
+os.environ.setdefault("ROUTER_ROUTE_HEALTH_CACHE_S", "0")
 
 # Test HTTP endpoints are local/fake; production requires TLS by default.
 os.environ["CP_ALLOW_INSECURE_HTTP"] = "1"
