@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import math
 import re
 from functools import cache
@@ -15,6 +16,19 @@ import raw_policy
 import shared_cost
 
 from llm_router_host import ManagedProviderUnavailable
+
+_log = logging.getLogger(__name__)
+
+
+def _unavailable_reason(exc: Exception) -> str:
+    """Why a tenant got no credentials, without the URL or the body of the answer."""
+    cause = exc.__cause__ or exc
+    response = getattr(cause, "response", None)
+    if response is not None:
+        return f"control plane answered {response.status_code}"
+    if isinstance(cause, ManagedProviderUnavailable):
+        return "managed provider grant"
+    return f"control plane: {type(cause).__name__}"
 from policy_schema import render as render_policy_schema
 from provider_connections import connections, credential_names, label
 
@@ -388,7 +402,11 @@ def install(app, scoped, handle_chat, chat_request, handle_decisions, decisions_
         except (cp.RouteUnavailable, ManagedProviderUnavailable) as exc:
             if own_keys_only and isinstance(exc, cp.CredentialsWithheld):
                 return no_own_credential()
-            return JSONResponse({"error": {"message": "Scoped credentials unavailable"}}, status_code=503)
+            # Every call of the tenant fails while this lasts, and nothing else
+            # records why: the answer carries no detail and no provider is tried.
+            _log.warning("scoped credentials unavailable for tenant %s (%s)", tenant_id, _unavailable_reason(exc))
+            return JSONResponse({"error": {"message": "Scoped credentials unavailable", "type": "unavailable",
+                                           "code": "scoped_credentials_unavailable"}}, status_code=503)
         if own_keys_only and not child._tenant_allowed:
             return no_own_credential()
         if request.url.path not in {'/x/saas/connections', shared_cost.PATH}:

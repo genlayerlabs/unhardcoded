@@ -279,6 +279,7 @@ def test_own_keys_only_distinguishes_withheld_credentials_from_outages(
     else:
         assert cp.OWN_KEYS_UNAVAILABLE_HEADER not in response.headers
         assert response.json()['error']['message'] == 'Scoped credentials unavailable'
+        assert response.json()['error']['code'] == 'scoped_credentials_unavailable'
     assert len(fake.calls) == 1 and calls == []
 
 
@@ -309,3 +310,24 @@ def test_tenant_hosts_gate_on_the_base_hosts_current_credits(managed_host):
     assert {r['provider'] for r in choices(managed_host.for_tenant(7, {}, ['antseed', 'bedrock']))} == {'bedrock'}
     managed_host.update_metrics('__credits', 'antseed', {'free_credits_remaining_usd': 6.89})
     assert {r['provider'] for r in choices(managed_host.for_tenant(7, {}, ['antseed', 'bedrock']))} == {'antseed', 'bedrock'}
+
+
+def test_the_log_says_why_a_tenant_got_no_credentials():
+    """The answer to the client carries no detail, and no provider is tried, so
+    the log line is the only record of the cause."""
+    import httpx
+    import saas_routes
+    from llm_router_host import ManagedProviderUnavailable
+
+    def unavailable(cause):
+        try:
+            raise cp.RouteUnavailable('Scoped credentials unavailable.') from cause
+        except cp.RouteUnavailable as exc:
+            return saas_routes._unavailable_reason(exc)
+
+    request = httpx.Request('GET', 'https://cp.test/internal/tenants/3/provider-env')
+    answered = httpx.HTTPStatusError('bad gateway', request=request, response=httpx.Response(502, request=request))
+    assert unavailable(answered) == 'control plane answered 502'
+    assert unavailable(httpx.ConnectError('refused')) == 'control plane: ConnectError'
+    assert unavailable(ValueError('invalid connection scope')) == 'control plane: ValueError'
+    assert saas_routes._unavailable_reason(ManagedProviderUnavailable('x')) == 'managed provider grant'
