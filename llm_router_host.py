@@ -1149,8 +1149,11 @@ end
             pid for pid, provider in providers.items()
             if isinstance(provider, dict) and not self._provider_auth_configured(pid, provider)
         }
-        state = self.dump_state() or {}
-        disabled = dict(state.get("disabled_providers") or {})
+        # This runs before every request. Only the disabled set crosses into
+        # Python: the whole state holds one entry per provider, model and
+        # seller, and converting it took longer than ranking the request.
+        state = self.router.dump_state()
+        disabled = dict(_to_py(state["disabled_providers"]) or {}) if state is not None else {}
         changed = False
         now = self._now_ms()
 
@@ -1173,8 +1176,8 @@ end
                 changed = True
 
         if changed:
-            state["disabled_providers"] = disabled
-            self.restore_state(state)
+            # restore_state replaces only the keys it is given.
+            self.restore_state({"disabled_providers": disabled})
 
     def catalog(self) -> dict:
         """The loaded config as plain Python (providers/models/profiles)."""

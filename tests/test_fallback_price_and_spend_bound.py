@@ -257,3 +257,27 @@ def test_skipped_candidates_do_not_use_up_the_attempts_of_a_request(host_store_c
         "policy_ir": compile_intent({"targets": ["antseed|shared-model", "custom_cloud|shared-model"]}),
         "messages": [{"role": "user", "content": "hello"}]}))
     assert result["ok"] and asked == ["custom_cloud"], result.get("error")
+
+
+def test_the_check_before_each_request_does_not_copy_the_state_of_the_engine(monkeypatch):
+    """Providers without a credential are marked before every request. The state
+    of the engine has one entry per provider, model and seller: copying it into
+    Python and back on each request took longer than ranking the request."""
+    import llm_router_host
+
+    host = priced_host(monkeypatch, {"CUSTOM_CLOUD_SECRET": ""})
+    for n in range(200):
+        host.update_metrics("bedrock", f"model-{n}", {"price_in": 1, "latency_ms": 100})
+    converted, restored = [], []
+    to_py = llm_router_host._to_py
+    monkeypatch.setattr(llm_router_host, "_to_py", lambda value: converted.append(to_py(value)) or converted[-1])
+    restore = host.restore_state
+    monkeypatch.setattr(host, "restore_state", lambda state: restored.append(set(state)) or restore(state))
+
+    host._sync_provider_auth_state()
+
+    assert restored == [{"disabled_providers"}]
+    assert not any(isinstance(value, dict) and "ema_metrics" in value for value in converted)
+    state = host.dump_state()
+    assert state["disabled_providers"]["custom_cloud"]["kind"] == llm_router_host._AUTH_UNCONFIGURED
+    assert len(state["ema_metrics"]) >= 200  # what the engine learned is kept
