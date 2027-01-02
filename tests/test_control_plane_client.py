@@ -410,3 +410,25 @@ def test_route_not_found_with_a_malformed_route_names_nothing(monkeypatch):
     with pytest.raises(cpc.RouteRequestInvalid) as caught:
         asyncio.run(cpc.resolve_route(7, "__key_default__", project_id=4, environment_id=9, key_digest=DIGEST))
     assert "Slug" not in str(caught.value) and "__key_default__" not in str(caught.value)
+
+
+def test_credentials_are_read_again_when_the_pod_that_answered_is_going_away(monkeypatch):
+    """A stopping control-plane pod answers 502 on a connection the router
+    holds, or the connection fails. One more try reaches a pod that serves."""
+    identity = {'scope_version': 2, 'tenant_id': 7, 'project_id': 4, 'environment_id': 9}
+    good = _FakeResp(200, {**identity, 'env': {'OPENAI_API_KEY': 'private'}, 'connections': {}})
+
+    fake = _install(monkeypatch, [_FakeResp(502, {}), good])
+    assert asyncio.run(cpc.tenant_connections(7, {'OPENAI_API_KEY'}, project_id=4, environment_id=9))[0] == {'OPENAI_API_KEY': 'private'}
+    assert len(fake.calls) == 2
+
+    fake = _install(monkeypatch, [_FakeResp(502, {}), _FakeResp(502, {})])
+    with pytest.raises(cpc.RouteUnavailable):
+        asyncio.run(cpc.tenant_connections(7, set(), project_id=4, environment_id=9))
+    assert len(fake.calls) == 2  # once more, not a loop
+
+    fake = _install(monkeypatch, [_FakeResp(403, {})])
+    with pytest.raises(cpc.CredentialsWithheld):
+        asyncio.run(cpc.tenant_connections(7, set(), project_id=4, environment_id=9))
+    assert len(fake.calls) == 1  # a refusal is an answer
+

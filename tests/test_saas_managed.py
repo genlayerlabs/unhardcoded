@@ -269,7 +269,9 @@ def test_own_keys_only_distinguishes_withheld_credentials_from_outages(
         return {'ok': True, 'latency_ms': 1, 'response': {'text': 'done', 'tokens_in': 1, 'tokens_out': 1}}
 
     managed_host.set_async_call_hook(provider)
-    fake = _install(monkeypatch, [failure])
+    # A pod that is going away is asked once more; any other answer is final.
+    tries = 2 if isinstance(failure, Exception) or failure.status_code in (502, 503, 504) else 1
+    fake = _install(monkeypatch, [failure] * tries)
     response = client.post(cp.OWN_KEYS_PREFIX + '/v1/chat/completions', headers=headers, json={
         'model': 'route:own', 'stream': stream, 'messages': [{'role': 'user', 'content': 'Hi'}]})
     assert response.status_code == expected_status, response.text
@@ -280,7 +282,7 @@ def test_own_keys_only_distinguishes_withheld_credentials_from_outages(
         assert cp.OWN_KEYS_UNAVAILABLE_HEADER not in response.headers
         assert response.json()['error']['message'] == 'Scoped credentials unavailable'
         assert response.json()['error']['code'] == 'scoped_credentials_unavailable'
-    assert len(fake.calls) == 1 and calls == []
+    assert len(fake.calls) == tries and calls == []
 
 
 def test_unavailable_managed_provider_is_rejected_without_usable_tenant_credentials(managed_host, monkeypatch):

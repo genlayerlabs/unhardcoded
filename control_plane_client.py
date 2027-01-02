@@ -434,6 +434,26 @@ def _connection_refs(value) -> dict[str, str]:
             if isinstance(ref, str) and CONNECTION_REF_RE.fullmatch(ref)}
 
 
+_GONE = frozenset({502, 503, 504})
+
+
+async def _get_again_if_gone(url: str, *, headers: dict) -> httpx.Response:
+    """One more try when the pod that answered is going away.
+
+    While a control-plane pod stops, its proxy can still answer on a connection
+    the router holds, with 502 because the application behind it has ended, or
+    the connection fails. The second try opens a connection to a pod that
+    serves. Without it, every call of the tenant fails until the pod is gone."""
+    try:
+        response = await _get_client().get(url, headers=headers)
+        if response.status_code not in _GONE:
+            return response
+    except httpx.TransportError:
+        pass
+    await asyncio.sleep(0.2)
+    return await _get_client().get(url, headers=headers)
+
+
 async def tenant_connections(
     tenant_id: int, allowed_env: set[str], *, project_id=None, environment_id=None, require_fresh=False,
 ) -> tuple[dict, dict, tuple[str, ...], dict[str, str]]:
@@ -450,7 +470,7 @@ async def tenant_connections(
     path = (f"/internal/tenants/{tenant_id}/projects/{project_id}/environments/{environment_id}/provider-env"
             if scoped else f"/internal/tenants/{int(tenant_id)}/provider-env")
     try:
-        response = await _get_client().get(
+        response = await _get_again_if_gone(
             f"{CONTROL_PLANE_URL}{path}",
             headers={"x-internal-secret": CONTROL_PLANE_INTERNAL_SECRET})
         if response.status_code == 403 and (scoped or require_fresh):
