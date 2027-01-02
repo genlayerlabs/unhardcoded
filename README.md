@@ -1,5 +1,8 @@
 # unhardcoded
 
+> **This repository is no longer maintained.** It stays here as it was on 2027-01-02.
+> Issues and pull requests are not followed, and it receives no fixes.
+
 An OpenAI-compatible **LLM router**. Instead of hardcoding a model, a caller
 sends a **policy** with each request: the host filters the candidate models to
 those that qualify, ranks the survivors and picks one (e.g. the cheapest that
