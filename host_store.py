@@ -1931,9 +1931,42 @@ def _fold_health_rows(rows: list[tuple], provider_id: str, *, peer: bool) -> dic
     return out
 
 
+# One reading of the health of a marketplace is shared for this long. Every
+# request reads it, and each reading sorts a day of observations: at 130 calls
+# a minute the readings alone held the connections of the pool.
+_ROUTE_HEALTH_CACHE_S = float(os.getenv("ROUTER_ROUTE_HEALTH_CACHE_S", "5"))
+_route_health_cache: dict[tuple, tuple[float, dict]] = {}
+_route_health_locks: dict[tuple, threading.Lock] = {}
+_route_health_guard = threading.Lock()
+
+
 def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
                              sample_limit: int = 64) -> dict[str, dict]:
-    """Bounded durable health for one marketplace provider.
+    """The health of one marketplace provider, read at most once per
+    ROUTER_ROUTE_HEALTH_CACHE_S seconds in this process. Callers must not
+    change what it returns. A failed reading is not kept."""
+    if _ROUTE_HEALTH_CACHE_S <= 0:
+        return _read_marketplace_route_health(provider_id, window_ms, sample_limit)[0]
+    key = (provider_id, window_ms, sample_limit)
+    cached = _route_health_cache.get(key)
+    if cached is not None and time.monotonic() - cached[0] < _ROUTE_HEALTH_CACHE_S:
+        return cached[1]
+    with _route_health_guard:
+        lock = _route_health_locks.setdefault(key, threading.Lock())
+    # Requests that arrive during a reading wait for it instead of starting theirs.
+    with lock:
+        cached = _route_health_cache.get(key)
+        if cached is not None and time.monotonic() - cached[0] < _ROUTE_HEALTH_CACHE_S:
+            return cached[1]
+        health, read = _read_marketplace_route_health(provider_id, window_ms, sample_limit)
+        if read:
+            _route_health_cache[key] = (time.monotonic(), health)
+        return health
+
+
+def _read_marketplace_route_health(provider_id: str, window_ms: int,
+                                   sample_limit: int) -> tuple[dict[str, dict], bool]:
+    """Bounded durable health for one marketplace provider, and whether it was read.
 
     Returns ``{"routes": {provider|family|peer: state}, "peers": {peer: state}}``.
     Route state drives service-specific cooldowns; peer state is restricted to
@@ -1962,10 +1995,10 @@ def marketplace_route_health(provider_id: str, window_ms: int = 86_400_000,
         return {
             "routes": _fold_health_rows(route_rows, provider_id, peer=False),
             "peers": _fold_health_rows(peer_rows, provider_id, peer=True),
-        }
+        }, True
     except Exception as exc:  # noqa: BLE001 — admission degrades to legacy behavior
         _log.warning("host_store marketplace_route_health failed: %s", exc)
-        return {"routes": {}, "peers": {}}
+        return {"routes": {}, "peers": {}}, False
 
 
 def provider_attempt_counts(provider_id: str, window_ms: int = 3_600_000) -> dict[str, int]:
@@ -4119,6 +4152,7 @@ def reset() -> None:
         _pool = None
     with _prune_lock:
         _inserts_since_prune = 0
+    _route_health_cache.clear()
 
 
 def truncate_all_for_tests() -> None:

@@ -615,3 +615,32 @@ def test_provider_recent_ok_returns_newest_first(store):
     seed_route_obs("antseed", "m", "peerA", ok=False, n=2, ts=now - 1000)
     assert store.provider_recent_ok("antseed", limit=3) == [False, False, True]
     assert store.provider_recent_ok("antseed", limit=1) == [False]
+
+
+def test_the_health_of_a_marketplace_is_read_once_for_requests_close_in_time(store, monkeypatch):
+    """Every request reads the health, and each reading sorts a day of
+    observations. Requests close in time share one reading; a failed reading
+    is not kept."""
+    readings = []
+    answers = [({"routes": {}, "peers": {}}, False), ({"routes": {"antseed|m|peerA": {}}, "peers": {}}, True)]
+
+    def read(provider_id, window_ms, sample_limit):
+        readings.append(provider_id)
+        return answers[min(len(readings), len(answers)) - 1]
+
+    monkeypatch.setattr(store, "_read_marketplace_route_health", read)
+    monkeypatch.setattr(store, "_ROUTE_HEALTH_CACHE_S", 5.0)
+    store._route_health_cache.clear()
+
+    assert store.marketplace_route_health("antseed") == {"routes": {}, "peers": {}}
+    first = store.marketplace_route_health("antseed")
+    assert first["routes"] == {"antseed|m|peerA": {}}
+    assert store.marketplace_route_health("antseed") is first
+    assert readings == ["antseed", "antseed"]
+    store.marketplace_route_health("other")
+    assert readings == ["antseed", "antseed", "other"]  # one reading per provider
+
+    monkeypatch.setattr(store.time, "monotonic", lambda: 1e12)
+    store.marketplace_route_health("antseed")
+    assert readings.count("antseed") == 3
+    store._route_health_cache.clear()
