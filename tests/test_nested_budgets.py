@@ -105,7 +105,8 @@ def test_exhausted_level_is_named_and_not_forwarded(monkeypatch, level):
     assert denied.status_code == 402
     assert denied.json()["error"] == {
         "message": f"{level} budget exhausted", "type": "budget_error",
-        "code": f"{level}_budget_exhausted", "budget_usd": 0.1, "spent_usd": 0.08}
+        "code": f"{level}_budget_exhausted", "budget_usd": 0.1, "budget_period": "monthly",
+        "spent_usd": 0.08}
     assert len(up.requests) == 2
     assert _spent() == _everywhere(0.08)
     assert _live_reservations() == 0
@@ -372,24 +373,26 @@ def test_the_organization_row_is_locked_last_and_briefly(host_store_clean, monke
     assert under_lock() == (1, True)
 
 
-def test_concurrent_mixed_caps_never_exceed_a_limit_or_deadlock(host_store_clean):
+@pytest.mark.parametrize("days, total", [(["2030-01"], "2030-01"), (["2026-12-31", "2027-01-01"], "2026-W53")])
+def test_concurrent_mixed_caps_never_exceed_a_limit_or_deadlock(host_store_clean, days, total):
     hs = host_store_clean
     outcomes, barrier = [], threading.Barrier(24)
     hs.shared_budget_account(1, "team", change=(0, Decimal("100"), Decimal(0), None))
 
     def worker(i):
-        key, env = f"k:{i % 3 + 1}", f"e:{i % 2 + 1}"
-        levels = (1, "2030-01", ["o:1", "p:1", env, key])
+        key, env, day = f"k:{i % 3 + 1}", f"e:{i % 2 + 1}", days[i // 4 % len(days)]
+        periods = {"o:1": "weekly"} if len(days) > 1 else {}
+        levels = (1, day, ["o:1", "p:1", env, key])
         caps = [("o:1", Decimal("1")), (env, Decimal("50"))][i % 2:]
         barrier.wait()
         for n in range(6):
             rid = f"c{i}-{n}"
             if i % 4 < 2:
                 rejected, ok, *_ = hs.reserve_subject_budget(
-                    1, key, "2030-01", Decimal("50"), Decimal("0.05"), rid, scope_caps=caps)
+                    1, key, day, Decimal("50"), Decimal("0.05"), rid, scope_caps=caps, limit_periods=periods)
             else:
                 rejected, ok, *_ = hs.reserve_scoped_budget(
-                    1, key, "2030-01", None, "team", None, Decimal("0.05"), rid, 900, flat=True, scope_caps=caps)
+                    1, key, day, None, "team", None, Decimal("0.05"), rid, 900, flat=True, scope_caps=caps, limit_periods=periods)
             outcomes.append((ok, rejected))
             if ok and rejected is None:
                 outcomes.append((hs.settle_subject_budget(rid, Decimal("0.05"), levels)[1], None))
@@ -403,10 +406,26 @@ def test_concurrent_mixed_caps_never_exceed_a_limit_or_deadlock(host_store_clean
     assert len(outcomes) > 24 * 6 and all(ok for ok, _ in outcomes)
     admitted = sum(1 for ok, rejected in outcomes if rejected is None) / 2
     spent = {row["subject"]: row["spent_usd"] for row in hs.subject_budgets(
-        1, "2030-01", ["o:1", "p:1", "e:1", "e:2", "k:1", "k:2", "k:3"])}
+        1, total, ["o:1", "p:1", "e:1", "e:2", "k:1", "k:2", "k:3"])}
     assert spent["o:1"] == spent["p:1"] == pytest.approx(admitted * 0.05)
     assert spent["e:1"] + spent["e:2"] == pytest.approx(admitted * 0.05)
     assert sum(spent[f"k:{i}"] for i in (1, 2, 3)) == pytest.approx(admitted * 0.05)
+
+
+def test_concurrent_calls_of_adjacent_days_never_exceed_a_weekly_limit(host_store_clean):
+    barrier, admitted = threading.Barrier(20), []
+
+    def worker(i):
+        barrier.wait()
+        day = ("2026-12-31", "2027-01-01")[i % 2]
+        if _reserve(host_store_clean, f"w{i}", day, "weekly", limit="0.50") is None:
+            admitted.append(i)
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(admitted) == 10
 
 
 def test_budgets_endpoint_reports_every_level(monkeypatch):
@@ -419,3 +438,116 @@ def test_budgets_endpoint_reports_every_level(monkeypatch):
     rows = client.get("/internal/budgets", headers=SECRET, params=[
         ("tenant_id", 5), ("period", period), *(("subject", s) for s in SUBJECTS.values())]).json()["subjects"]
     assert [row["spent_usd"] for row in rows] == [0.02] * 3
+
+
+# ---- daily and weekly limits ------------------------------------------------------
+
+FRIDAY = "2027-01-01"   # ISO week 2026-W53
+
+
+def _reserve(hs, rid, day, kind, limit="0.10", **options):
+    return hs.reserve_subject_budget(1, "k:1", day, Decimal(limit), Decimal("0.05"), rid,
+                                     limit_periods={"k:1": kind}, **options)[0]
+
+
+@pytest.mark.parametrize("kind, same, following", [
+    ("daily", FRIDAY, "2027-01-02"),
+    ("weekly", "2026-12-28", "2027-01-04"),    # the week spans 2 months and 2 years
+    ("monthly", "2027-01-31", "2027-02-01"),
+])
+def test_a_limit_counts_its_own_period(host_store_clean, kind, same, following):
+    hs = host_store_clean
+    assert _reserve(hs, "held", FRIDAY, kind) is None
+    assert _reserve(hs, "settled", FRIDAY, kind) is None
+    assert _reserve(hs, "over", same, kind) == "k:1"      # both are still in flight
+    for rid in ("held", "settled"):
+        assert hs.settle_subject_budget(rid, Decimal("0.05"), (1, FRIDAY, ["k:1"])) == (True, True)
+    assert _reserve(hs, "spent", same, kind) == "k:1"
+    assert _reserve(hs, "next", following, kind) is None
+
+
+def test_every_period_reports_the_spend_and_holds_of_a_call(host_store_clean):
+    hs = host_store_clean
+    levels = (1, FRIDAY, ["o:1", "k:1"])
+    assert _reserve(hs, "r1", FRIDAY, "daily") is None
+    periods = (FRIDAY, "2026-W53", "2027-01")
+    assert [hs.subject_budgets(1, p, ["k:1"])[0]["reserved_usd"] for p in periods] == [0.05] * 3
+    assert hs.settle_subject_budget("r1", Decimal("0.03"), levels) == (True, True)
+    assert hs.book_unreserved_spend("c1", Decimal("0.01"), levels) == (True, True)
+    for period in periods:
+        assert hs.subject_budgets(1, period, ["o:1", "k:1"]) == [
+            {"subject": s, "spent_usd": 0.04, "reserved_usd": 0.0} for s in ("o:1", "k:1")]
+
+
+def test_a_hold_of_an_older_replica_counts_in_its_month_only(host_store_clean):
+    hs = host_store_clean
+    assert hs.reserve_subject_budget(1, "k:1", "2027-01", Decimal("1"), Decimal("0.05"), "old")[0] is None
+    assert hs.subject_budgets(1, "2027-01", ["k:1"])[0]["reserved_usd"] == 0.05
+    assert hs.subject_budgets(1, FRIDAY, ["k:1"])[0]["reserved_usd"] == 0
+    assert hs.subject_budgets(1, "2026-W53", ["k:1"])[0]["reserved_usd"] == 0
+
+
+def test_levels_with_different_periods_are_enforced_together(host_store_clean):
+    hs = host_store_clean
+
+    def reserve(rid, day):
+        return hs.reserve_subject_budget(
+            1, "k:1", day, Decimal("0.05"), Decimal("0.05"), rid, scope_caps=[("o:1", Decimal("0.10"))],
+            limit_periods={"k:1": "daily", "o:1": "weekly"})[0]
+    assert reserve("r1", "2027-01-01") is None
+    assert reserve("r2", "2027-01-01") == "k:1"
+    assert reserve("r3", "2027-01-02") is None
+    assert reserve("r4", "2027-01-03") == "o:1"
+    assert reserve("r5", "2027-01-04") is None
+
+
+def test_old_day_and_week_totals_are_pruned_but_months_stay(host_store_clean):
+    hs = host_store_clean
+    assert hs.book_unreserved_spend("c1", Decimal("1"), (1, FRIDAY, ["k:1"])) == (True, True)
+    with hs._get_pool().connection() as conn:
+        conn.execute("UPDATE subject_budget_usage SET updated_at = updated_at - 40 * 86400")
+    hs._prune()
+    assert [hs.subject_budgets(1, p, ["k:1"])[0]["spent_usd"]
+            for p in (FRIDAY, "2026-W53", "2027-01")] == [0, 0, 1]
+
+
+def test_budget_periods_are_parsed_and_announced(monkeypatch):
+    seen = []
+    data = _resolve(monkeypatch, {"monthly_budget_usd": "1", "scope_budgets": {"organization": "2"},
+                                  "budget_periods": {"key": "daily", "organization": "weekly"}}, seen=seen)
+    assert data["limits"]["budget_periods"] == {"key": "daily", "organization": "weekly"}
+    assert seen[0]["budget_periods"] == "1"
+    assert "budget_periods" not in _resolve(monkeypatch, {"monthly_budget_usd": "1"})["limits"]
+
+
+@pytest.mark.parametrize("periods", [{"key": "yearly"}, {"key": None}, {"team": "daily"}, {"key": ["daily"]}, ["daily"], "daily"])
+def test_invalid_budget_periods_make_the_route_unavailable(monkeypatch, periods):
+    with pytest.raises(cpc.RouteUnavailable):
+        _resolve(monkeypatch, {"monthly_budget_usd": "1", "budget_periods": periods})
+
+
+@pytest.mark.parametrize("level", ["key", *LEVELS])
+@pytest.mark.parametrize("shared", [{}, {"shared_budget": SHARED}])
+def test_a_refusal_names_the_period_of_the_limit(monkeypatch, level, shared):
+    require_host_store()
+    caps = {} if level == "key" else {level: "0.05"}
+    _nested(monkeypatch, caps, monthly_budget_usd=Decimal("0.05") if level == "key" else None,
+            budget_periods={level: "daily"}, **shared)
+    client = TestClient(auth_proxy.app)
+    assert _post(client).status_code == 200
+    auth_proxy.drain_settles()
+    refused = _post(client)
+    assert refused.status_code == 402
+    assert refused.json()["error"]["code"] == f"{level}_budget_exhausted"
+    assert refused.json()["error"]["budget_period"] == "daily"
+
+
+def test_budgets_endpoint_accepts_days_and_weeks(monkeypatch):
+    require_host_store()
+    client = TestClient(auth_proxy.app)
+
+    def status(period):
+        return client.get("/internal/budgets", headers=SECRET, params={
+            "tenant_id": 5, "period": period, "subject": "g:7"}).status_code
+    assert [status(p) for p in ("2026-12", "2026-12-31", "2026-W53")] == [200] * 3
+    assert [status(p) for p in ("2026-12-32", "2026-02-30", "2025-W53", "2026-W00", "2026-13", "2026-1-1")] == [400] * 6

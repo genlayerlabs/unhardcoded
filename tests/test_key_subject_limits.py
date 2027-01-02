@@ -340,7 +340,8 @@ def test_shared_budget_composes_and_updates_on_next_resolve(monkeypatch):
     assert response.status_code == 402
     assert response.json()["error"] == {
         "message": "shared budget exhausted", "type": "budget_error",
-        "code": "shared_budget_exhausted", "budget_usd": 0.0, "spent_usd": 0.02,
+        "code": "shared_budget_exhausted", "budget_usd": 0.0, "budget_period": "monthly",
+        "spent_usd": 0.02,
         "guidance": shared["guidance"], "help_url": shared["help_url"],
     }
     assert _budget()["spent_usd"] == 0.02

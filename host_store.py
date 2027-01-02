@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 import functools
 from decimal import Decimal, ROUND_CEILING, localcontext
@@ -875,6 +875,9 @@ def _prune() -> None:
             conn.execute("DELETE FROM subject_budget_reservations"
                          " WHERE released AND expires_at < %s AND NOT (refundable AND amount_usd > 0)",
                          (now - 86400,))
+            # Only months are kept for reporting; a day or a week ends well before this.
+            conn.execute("DELETE FROM subject_budget_usage WHERE length(period) > 7 AND updated_at < %s",
+                         (int(now) - 35 * 86400,))
             conn.execute("DELETE FROM request_allowance_periods WHERE period_end <= %s",
                          (int(now),))
     except Exception as exc:  # noqa: BLE001
@@ -2629,10 +2632,23 @@ def settle_request_allowance_async(reservation_id: str, success: bool) -> None:
     _enqueue(lambda: _settle_request_allowance(reservation_id, success))
 
 
-# ---- per-subject monthly budgets (control-plane key limits) ---------------------
+# ---- per-subject budgets (control-plane key limits) -----------------------------
 
 
 _BUDGET_UNIT = Decimal("0.000000000001")
+# Whether the reservation `r` holds against the total `u`. The hold of an older replica names a month only.
+_HOLDS = ("r.tenant_id=u.tenant_id AND r.subject=u.subject AND (u.period IN (r.period, left(r.period, 7))"
+          " OR length(r.period)=10 AND u.period=to_char(to_date(r.period,'YYYY-MM-DD'),'IYYY-\"W\"IW'))")
+
+
+def budget_totals(period: str) -> dict[str, str]:
+    """The totals that a call of this UTC day (YYYY-MM-DD) counts in, by kind of
+    period. A month (YYYY-MM) counts in its own total only."""
+    totals = {"monthly": period[:7]}
+    if len(period) > 7:
+        year, week, _ = date.fromisoformat(period).isocalendar()
+        totals |= {"weekly": f"{year}-W{week:02d}", "daily": period}
+    return totals
 
 
 @_wide
@@ -2655,16 +2671,18 @@ def _capped_budgets(subject, limit, scope_caps, reservation_id):
 
 def reserve_subject_budget(tenant_id: int, subject: str, period: str, limit_usd: float | None,
                            amount_usd: float, reservation_id: str, ttl_s: float = 900.0, *,
-                           now: float | None = None, scope_caps: Sequence[tuple[str, Decimal]] = ()
+                           now: float | None = None, scope_caps: Sequence[tuple[str, Decimal]] = (),
+                           limit_periods: Mapping[str, str] | None = None
                            ) -> tuple[str | None, bool, float, float]:
     """Admission against a key or group limit and the caps above it.
 
     `scope_caps` lists (subject, limit) for the organization, project and
-    environment, in that order. Returns the exhausted subject (or None), the
+    environment, in that order. `limit_periods` maps a subject to "daily" or
+    "weekly"; the other limits are monthly. Returns the exhausted subject (or None), the
     store status, and the spent and reserved amounts of the last subject checked."""
     rejected, ok, spent, reserved, _ = _reserve_budgets(
         tenant_id, _capped_budgets(subject, limit_usd, scope_caps, reservation_id), period,
-        amount_usd, ttl_s, precharge=False, now=now)
+        amount_usd, ttl_s, precharge=False, now=now, limit_periods=limit_periods)
     return rejected, ok, float(spent), float(reserved)
 
 
@@ -2673,7 +2691,8 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
                           reservation_id: str, ttl_s: float, *,
                           flat: bool = False, strict: bool = False, refundable: bool = False,
                           fallback: Decimal | None = None, own_keys: bool = False,
-                          scope_caps: Sequence[tuple[str, Decimal]] = ()
+                          scope_caps: Sequence[tuple[str, Decimal]] = (),
+                          limit_periods: Mapping[str, str] | None = None
                           ) -> tuple[str | None, bool, Decimal, Decimal]:
     """Precharge the shared scope and every limit in `reserve_subject_budget`,
     using PostgreSQL UTC time when period is omitted.
@@ -2707,7 +2726,7 @@ def reserve_scoped_budget(tenant_id: int, subject: str, period: str | None, key_
     def admit():
         return _reserve_budgets(
             tenant_id, budgets, period, ceiling, ttl_s, precharge=True, flat=flat, strict=strict,
-            refundable=refundable, fallback=fallback, own_keys=own_keys)
+            refundable=refundable, fallback=fallback, own_keys=own_keys, limit_periods=limit_periods)
     rejected, ok, spent, _, held = admit()
     if rejected is not None and refundable and _release_lost_holds(tenant_id, f"s:{scope}"):
         if own_keys and rejected in (SHARED_ALLOWANCE_EXHAUSTED, f"s:{scope}"):
@@ -2765,7 +2784,8 @@ def shared_budget_account(tenant_id, scope, *, change=None):
 
 @_wide
 def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge, now=None,
-                     flat=False, strict=False, refundable=False, fallback=None, own_keys=False):
+                     flat=False, strict=False, refundable=False, fallback=None, own_keys=False,
+                     limit_periods=None):
     try:
         stamp = float(time.time() if now is None else now)
         amount = _budget_cost(amount_usd) or Decimal(0)
@@ -2807,16 +2827,16 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                                      account[1] if account else Decimal(0), Decimal(0), Decimal(0))
                 if period is None:
                     period, stamp = conn.execute(
-                        "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM'),"
+                        "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD'),"
                         " EXTRACT(EPOCH FROM statement_timestamp())::float8").fetchone()
                 # The reservation lifetime is shorter than any UTC month.
                 if scope_refusal is None and (account is None or account[0] is None):
                     pending = conn.execute(
                         "SELECT 1 FROM subject_budget_reservations"
                         " WHERE tenant_id=%s AND subject=%s"
-                        " AND period=to_char(to_date(%s,'YYYY-MM') - interval '1 month','YYYY-MM')"
+                        " AND left(period, 7)=to_char(to_date(%s,'YYYY-MM') - interval '1 month','YYYY-MM')"
                         " AND precharged AND expires_at > %s LIMIT 1",
-                        (tenant_id, scope_subject, period, stamp)).fetchone()
+                        (tenant_id, scope_subject, period[:7], stamp)).fetchone()
                     if pending:
                         scope_refusal = (scope_subject, True, Decimal(0), Decimal(0), Decimal(0))
                 if scope_refusal is not None:
@@ -2828,14 +2848,19 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
             if scope_refusal is not None and not budgets:
                 return scope_refusal
             subjects = [subject for subject, _, _ in budgets]
-            spent = _book_usage(conn, tenant_id, period, dict.fromkeys(subjects, Decimal(0)), stamp)
+            totals = budget_totals(period)
+            counted = {subject: totals[(limit_periods or {}).get(subject, "monthly")] for subject in subjects}
+            booked = _book_usage(conn, tenant_id, period, dict.fromkeys(subjects, Decimal(0)), stamp)
             # A new statement, so that it sees what the previous lock holder wrote.
-            reserved = dict.fromkeys(subjects, Decimal(0)) | dict(conn.execute(
+            holds = dict.fromkeys(booked, Decimal(0)) | {(subject, total): held for subject, total, held in conn.execute(
                 "WITH swept AS (UPDATE subject_budget_reservations SET released=TRUE"
-                " WHERE tenant_id=%s AND subject=ANY(%s) AND period=%s AND NOT released AND expires_at <= %s)"
-                " SELECT subject, sum(amount_usd) FROM subject_budget_reservations"
-                " WHERE tenant_id=%s AND subject=ANY(%s) AND period=%s AND NOT released AND expires_at > %s"
-                " GROUP BY subject", (tenant_id, subjects, period, stamp) * 2).fetchall())
+                " WHERE tenant_id=%s AND subject=ANY(%s) AND NOT released AND expires_at <= %s)"
+                " SELECT u.subject, u.period, sum(r.amount_usd) FROM subject_budget_usage u"
+                f" JOIN subject_budget_reservations r ON {_HOLDS} AND NOT r.released AND r.expires_at > %s"
+                " WHERE u.tenant_id=%s AND u.subject=ANY(%s) AND u.period=ANY(%s) GROUP BY u.subject, u.period",
+                (tenant_id, subjects, stamp, stamp, tenant_id, subjects, list(totals.values()))).fetchall()}
+            spent = {subject: booked[subject, counted[subject]] for subject in subjects}
+            reserved = {subject: holds[subject, counted[subject]] for subject in subjects}
 
             def exhausted_budget():
                 return next((subject for subject, limit, _ in budgets if limit is not None and (
@@ -2859,6 +2884,8 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
             # Held without the shared scope when it refused and own keys serve the call.
             precharge = precharge and scope_refusal is None
 
+            held_keys = [(subject, total) for subject in subjects for total in totals.values()]
+            held_subjects, held_totals = zip(*held_keys)
             if precharge:
                 conn.execute(
                     "INSERT INTO shared_budget_accounts (tenant_id, subject, precharged_usd)"
@@ -2866,17 +2893,17 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
                     " SET precharged_usd=shared_budget_accounts.precharged_usd+EXCLUDED.precharged_usd",
                     (tenant_id, scope_subject, amount))
             conn.execute(
-                "WITH held AS (SELECT * FROM unnest(%s::text[], %s::text[], %s::numeric[])"
-                "  AS h(id, subject, reserved)),"
-                " inserted AS (INSERT INTO subject_budget_reservations"
+                "WITH inserted AS (INSERT INTO subject_budget_reservations"
                 "  (id,tenant_id,subject,period,amount_usd,expires_at,released,precharged,refundable,tracked_scope)"
-                "  SELECT id, %s, subject, %s, %s, %s, %s, %s, %s, %s AND subject LIKE 's:%%' FROM held)"
+                "  SELECT id, %s, subject, %s, %s, %s, %s, %s, %s, %s AND subject LIKE 's:%%'"
+                "  FROM unnest(%s::text[], %s::text[]) AS h(id, subject))"
                 " UPDATE subject_budget_usage u SET reserved_usd=held.reserved, spent_usd=u.spent_usd+%s"
-                " FROM held WHERE u.tenant_id=%s AND u.subject=held.subject AND u.period=%s",
-                ([reservation_id for _, _, reservation_id in budgets], subjects,
-                 [reserved[s] + (0 if precharge else amount) for s in subjects],
-                 tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable and precharge, precharge,
-                 amount if precharge else 0, tenant_id, period))
+                " FROM unnest(%s::text[], %s::text[], %s::numeric[]) AS held(subject, period, reserved)"
+                " WHERE u.tenant_id=%s AND u.subject=held.subject AND u.period=held.period",
+                (tenant_id, period, amount, stamp + ttl_s, precharge, precharge, refundable and precharge, precharge,
+                 [reservation_id for _, _, reservation_id in budgets], subjects, amount if precharge else 0,
+                 list(held_subjects), list(held_totals), [holds[key] + (0 if precharge else amount) for key in held_keys],
+                 tenant_id))
         if scope_refusal is not None:
             return scope_refusal
         last = subjects[-1]
@@ -2887,17 +2914,20 @@ def _reserve_budgets(tenant_id, budgets, period, amount_usd, ttl_s, *, precharge
 
 
 def _book_usage(conn, tenant_id, period, spend, stamp):
-    """Add spend by subject and return the new totals. Locks every row until
-    the transaction ends, the most shared one (the organization) last."""
-    ordered = sorted(spend, key=lambda subject: "gkepos".index(subject[0]))
-    return dict(conn.execute(
+    """Add spend by subject to every total of the period, and return the new ones
+    by (subject, total). Locks every row until the transaction ends, those of the
+    most shared subject (the organization) last."""
+    rows = [(subject, total, spend[subject]) for subject in sorted(spend, key=lambda s: "gkepos".index(s[0]))
+            for total in budget_totals(period).values()]
+    subjects, totals, amounts = map(list, zip(*rows))
+    return {(subject, total): spent for subject, total, spent in conn.execute(
         "INSERT INTO subject_budget_usage AS u (tenant_id,subject,period,spent_usd,updated_at)"
-        " SELECT %s, l.subject, %s, l.spend, %s"
-        " FROM unnest(%s::text[], %s::numeric[]) WITH ORDINALITY AS l(subject, spend, n)"
+        " SELECT %s, l.subject, l.period, l.spend, %s"
+        " FROM unnest(%s::text[], %s::text[], %s::numeric[]) WITH ORDINALITY AS l(subject, period, spend, n)"
         " ORDER BY l.n ON CONFLICT (tenant_id, subject, period) DO UPDATE"
         " SET spent_usd=u.spent_usd+EXCLUDED.spent_usd, updated_at=EXCLUDED.updated_at"
-        " RETURNING subject, spent_usd",
-        (tenant_id, period, int(stamp), ordered, [spend[s] for s in ordered])).fetchall())
+        " RETURNING subject, period, spent_usd",
+        (tenant_id, int(stamp), subjects, totals, amounts)).fetchall()}
 
 
 @_wide
@@ -2912,9 +2942,9 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
     unless the reservation is refundable.
     Legacy reservations continue to release on expiry.
 
-    `levels` is (tenant, period, subjects) of everything the call spends from.
-    Subjects without a reservation book the same cost, in the month of the
-    reservation, so a limit set later counts the whole month.
+    `levels` is (tenant, UTC day, subjects) of everything the call spends from.
+    Subjects without a reservation book the same cost, on the day of the
+    reservation, so a limit set later counts its whole period.
 
     `scope_cost_usd` is what the shared scope pays, when that is not `cost_usd`.
 
@@ -2963,10 +2993,9 @@ def settle_subject_budget(reservation_id: str, cost_usd: float | Decimal | None,
                 f"WITH gone AS ({close} WHERE id = ANY(%s) RETURNING subject)"
                 " UPDATE subject_budget_usage u SET reserved_usd="
                 "  (SELECT COALESCE(sum(r.amount_usd),0) FROM subject_budget_reservations r"
-                "   WHERE r.tenant_id=u.tenant_id AND r.subject=u.subject AND r.period=u.period"
-                "   AND NOT r.released AND r.id <> ALL(%s))"
-                " FROM gone WHERE u.tenant_id=%s AND u.subject=gone.subject AND u.period=%s",
-                (ids, ids, tenant_id, period)).rowcount
+                f"   WHERE {_HOLDS} AND NOT r.released AND r.id <> ALL(%s))"
+                " FROM gone WHERE u.tenant_id=%s AND u.subject=gone.subject AND u.period=ANY(%s)",
+                (ids, ids, tenant_id, list(budget_totals(period).values()))).rowcount
             if not settled:
                 # Another settlement of this call won the locks.
                 conn.rollback()
@@ -3008,7 +3037,8 @@ def book_unreserved_spend(call_id: str, cost_usd: float | Decimal | None,
 
 def subject_budgets(tenant_id: int, period: str, subjects: list[str], *,
                     now: "float | None" = None) -> list[dict[str, Any]]:
-    """Spent and live-reserved USD per requested subject for one tenant/period
+    """Spent and live-reserved USD per requested subject for one tenant and a
+    UTC day (YYYY-MM-DD), ISO week (YYYY-Www) or month (YYYY-MM)
     (zeros for a subject with no activity). Reserved excludes expired holders
     even before a sweep. Raises on a store error."""
     stamp = float(time.time() if now is None else now)
@@ -3020,10 +3050,10 @@ def subject_budgets(tenant_id: int, period: str, subjects: list[str], *,
             " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)",
             (int(tenant_id), str(period), subjects)).fetchall())
         reserved = dict(conn.execute(
-            "SELECT subject, sum(amount_usd) FROM subject_budget_reservations"
-            " WHERE tenant_id=%s AND period=%s AND subject = ANY(%s)"
-            " AND NOT released AND expires_at > %s GROUP BY subject",
-            (int(tenant_id), str(period), subjects, stamp)).fetchall())
+            "SELECT u.subject, sum(r.amount_usd) FROM subject_budget_usage u"
+            f" JOIN subject_budget_reservations r ON {_HOLDS} AND NOT r.released AND r.expires_at > %s"
+            " WHERE u.tenant_id=%s AND u.period=%s AND u.subject = ANY(%s) GROUP BY u.subject",
+            (stamp, int(tenant_id), str(period), subjects)).fetchall())
     return [{"subject": s, "spent_usd": round(float(spent.get(s) or 0.0), 6),
              "reserved_usd": round(float(reserved.get(s) or 0.0), 6)} for s in subjects]
 
